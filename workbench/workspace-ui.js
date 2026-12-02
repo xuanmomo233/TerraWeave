@@ -1,4 +1,5 @@
 import {openAppearance} from './appearance.js';
+import {mountModelLibrary} from './model-library-ui.js';
 import {invoke} from '@tauri-apps/api/core';
 import {documentKey,openDocument,closeDocument,editorShortcut} from './editor-state.js';
 import {beginWorkbenchView,callWorkbench,invokeProject,workbenchViewEpoch} from './workbench-api.js';
@@ -35,6 +36,7 @@ export function mountWorkspaceUI(context){
  }
  function usesPlanningHistory(){return macro?.active||historyScope==='plan'||historyScope===null&&activeTool.startsWith('plan-');}
  const say=message=>{$('status').textContent=message;$('status').title=message;};
+ const openModels=mountModelLibrary({picked:()=>picked?.coordinate.map((v,i)=>v+(i===1?1:.5)),changed:refresh});
  let sessionRestored=false,sessionLoading=false;
  const recovery=editorPersistence(call,say,()=>{
   if(!sessionRestored||sessionLoading)return null;
@@ -426,6 +428,7 @@ export function mountWorkspaceUI(context){
  }
  async function refresh(){
   const data=await call('ui_snapshot'),{drafts:dd,history:hh,captures:cc,status:ss,workspace:ww}=data;
+  context.modelsChanged?.(data.models,data.planning);
   drafts=dd;history=hh;captures=cc;if(!history.some(h=>h.id===selectedHistory))selectedHistory=history[0]?.id??'';
   const labels=new Map(dd.map(d=>[d.id,d.label]));
   documents=documents.map(d=>labels.has(d.region.draft_id)?{...d,label:labels.get(d.region.draft_id)}:d);
@@ -950,7 +953,7 @@ export function mountWorkspaceUI(context){
   ['打开导出目录',()=>openProjectFolder(currentProjectId,'exports')],
   ['打开存档目录',()=>openProjectFolder(currentProjectId,'save')],
   ['打开预览图片目录',()=>openProjectFolder(currentProjectId,'captures')],
-  ['备份当前工程',backupCurrentProject],['恢复工程备份',restoreBackup],null,['新建世界',openNewWorld]);
+  ['备份当前工程',backupCurrentProject],['恢复工程备份',restoreBackup],null,['模型库',openModels],['新建世界',openNewWorld]);
  menus.view.unshift(['全屏预览',toggleFullscreen,'F11'],['新建三维视图',newPanorama]);
  menus.view.push(['外观与主题',openAppearance],['渲染设置',context.openRenderSettings]);
  document.querySelectorAll('[data-menu]').forEach(button=>{

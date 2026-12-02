@@ -131,7 +131,7 @@ export function projectStore(root){
  function summary(){
   const data=state(),counts={};
   for(const name of ['regions','snapshots','drafts','history']){const names=files(name);counts[name]={count:names.length,bytes:names.reduce((n,f)=>n+fs.statSync(path.join(root,name,f)).size,0)};}
-  for(const name of ['map-cache','volume-cache','model-cache']){const dir=path.join(root,name),names=fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(f=>f.isFile()):[];counts[name]={count:names.length,bytes:names.reduce((n,f)=>n+fs.statSync(path.join(dir,f.name)).size,0)};}
+  for(const name of ['map-cache','volume-cache','model-cache','models']){const dir=path.join(root,name),names=fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(f=>f.isFile()):[];counts[name]={count:names.length,bytes:names.reduce((n,f)=>n+fs.statSync(path.join(dir,f.name)).size,0)};}
   const planningFile=path.join(root,'planning.json');counts.planning={count:fs.existsSync(planningFile)?1:0,bytes:fs.existsSync(planningFile)?fs.statSync(planningFile).size:0};
   const captureRoot=path.join(root,'captures');if(fs.existsSync(captureRoot)){const dirs=fs.readdirSync(captureRoot,{withFileTypes:true}).filter(e=>e.isDirectory()&&valid(e.name));counts.captures={count:dirs.length,bytes:dirs.reduce((n,e)=>n+fs.readdirSync(path.join(captureRoot,e.name),{withFileTypes:true}).filter(f=>f.isFile()).reduce((s,f)=>s+fs.statSync(path.join(captureRoot,e.name,f.name)).size,0),0)};}
   return {schema:data.schema,label:data.label,region_items:Object.values(data.regions).filter(e=>!e.archived).length,archived_regions:Object.values(data.regions).filter(e=>e.archived).length,checkpoints:data.checkpoints.length,retention:data.retention,files:counts};

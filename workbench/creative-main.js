@@ -22,6 +22,7 @@ import {readWheelSensitivity,saveWheelSensitivity,wheelZoomFactor,wheelTravel} f
 import {callWorkbench,finishWorkbenchWrites,invokeProject,readWorkbenchSnapshot,workbenchViewEpoch} from './workbench-api.js';
 import {mountRenderSettings} from './render-settings-ui.js';
 import {OfflineIrisView} from './offline-iris-view.js';
+import {modelLayer,visibleModels} from './bbmodel-view.js';
 
 const $=id=>document.getElementById(id),view=$('view'),scene=new THREE.Scene();
 scene.background=new THREE.Color('#14171c');
@@ -87,10 +88,17 @@ const openRenderSettings=mountRenderSettings({
  selected:sceneView,
  apply:async(_config,pose)=>{await ui.recovery.flush();reloadRenderSettings(pose);}
 });
-const ui=mountWorkspaceUI({getRegion:()=>region,getSnapshot:()=>snapshot,getView:()=>({...settings}),getCamera:()=>sceneView(),isCapturing:()=>capturing,setView,frame:name=>{if(region&&!capturing)frame(name);},setTool,undoSketch,cancelActiveSketch,clear:clearDocument,openRenderSettings,switchProject,presentTabView,tabPrefetchReady:()=>!capturing&&!sceneChanging&&!lod.loading&&!preparingVolumeFor&&!document.hidden});
+const placedModels=modelLayer(scene,id=>callWorkbench('read_bbmodel',{model_id:id}),requestDraw,error=>ui.say('模型加载失败：'+String(error)));
+let modelLibrary;
+const updateModels=(library,planning)=>{
+ modelLibrary=library;
+ placedModels.update(library,planning);
+};
+const ui=mountWorkspaceUI({getRegion:()=>region,getSnapshot:()=>snapshot,getView:()=>({...settings}),getCamera:()=>sceneView(),isCapturing:()=>capturing,setView,frame:name=>{if(region&&!capturing)frame(name);},setTool,undoSketch,cancelActiveSketch,clear:clearDocument,openRenderSettings,switchProject,presentTabView,modelsChanged:updateModels,tabPrefetchReady:()=>!capturing&&!sceneChanging&&!lod.loading&&!preparingVolumeFor&&!document.hidden});
 const iris=new OfflineIrisView(view,ui.say,()=>requestPlanOverlay(true));
 const api=callWorkbench;
 const macro=mountMapWorkspace({editor:ui,canvas:renderer.domElement,getRegion:()=>region,getPlanSnap,sketchChanged:refreshPlanningControls,syncConstruction,
+ planningChanged:planning=>placedModels.update(modelLibrary,planning),
  paintDraftVisibility(id,visible){
   if(region?.draft_id!==id||region.reveal_changes)return;
   const next=visible&&settings.display_mode==='editor';
@@ -134,10 +142,11 @@ function moveSpeed(){return THREE.MathUtils.clamp(Number($('camera-speed').value
 function resetNavigation(){heldKeys.clear();flyLook=null;}
 function cameraMode(){controls.enabled=!fly&&!capturing;$('fly-toggle').classList.toggle('active',fly);$('fly-toggle').textContent=fly?'自由相机':'环绕相机';$('control-hint').textContent=fly?'右键转头 · WASD 移动 · 空格 上升 · Q/C 下降 · Shift 加速 · 中键平移':'右键环绕 · 中键平移 · 滚轮缩放';}
 function atmosphere(){scene.background.set(settings.display_mode==='editor'?'#14171c':'#b8d4ed');if(grid)grid.visible=settings.show_grid;if(outline)outline.visible=settings.show_selection;diffGroup.visible=settings.display_mode==='editor';requestDraw();}
-const usesIris=()=>iris.active&&settings.display_mode==='scene'&&!!snapshot&&!!region;
+const usesIris=()=>iris.active&&settings.display_mode==='scene'&&!!snapshot&&!!region&&!placedModels.visible;
 const sceneKey=()=>[region.snapshot_hash??region.id,region.environment_revision??(lod.enabled?lod.info?.environment_revision:undefined),geometryBuilds,lod.enabled?lod.signature:'',lod.enabled?lod.coverageKey:''].join(':');
 const displayedCamera=()=>!usesIris()||iris.canvas.hidden?camera:iris.presented?.key===sceneKey()?iris.presented.camera:null;
 function drawViewport(){
+ placedModels.view(region?.world_uuid,snapshot?.bounds.slice(0,3),settings.min_y,settings.max_y);
  const shaded=usesIris();
  view.classList.toggle('iris-active',shaded);
  if(shaded){
@@ -165,6 +174,7 @@ function clearDocument({keepWorld=false,keepLocal=false}={}){
  resetNavigation();
  completePreviewButton.hidden=true;
  region=null;snapshot=null;showGeometry(localGeometry,false);showGeometry(worldGeometry,false);
+ placedModels.view(null,null,settings.min_y,settings.max_y);
  if(!keepLocal){
   residentGeometry=null;chunks.reset({chunks:[]},319);
   for(const {renderer} of cachedLocalGeometry.values())renderer.reset({chunks:[]},319);
@@ -658,11 +668,17 @@ function snapshotHeight(data,x,z){
  }
  return data.region.surface_y??b[1];
 }
+async function captureModels(q,data,plans){
+ const library=await api('model_library'),origin=data.snapshot.bounds.slice(0,3);
+ const placements=visibleModels(library,plans,data.region.world_uuid,q.min_y,q.max_y);
+ const {capture,poses}=await placedModels.capture(data.scene,placements,origin,captureAnimationTime);
+ return {group:capture,revision:library.revision,placements:poses};
+}
 async function exportViews(q,data,frozenPlans,views){
  const origin=data.snapshot.bounds;
  const overlay=new PlanningOverlay(document.createElement('div'));
  overlay.update(frozenPlans,q.show_plans,(x,z)=>snapshotHeight(data,x,z),data.key);
- const shaded=iris.active&&q.display_mode!=='editor',images=[];
+ const shaded=iris.active&&q.display_mode!=='editor'&&!data.models?.placements.length,images=[];
  data.chunks.animate(captureAnimationTime);
  data.lod.animate(captureAnimationTime);
  for(const {camera:renderCamera,pose,name} of views){
@@ -686,6 +702,7 @@ async function exportPanoramaBatches(q,data,plans,views,entries,batches){
   let first=true;
   for(const batch of batches){
    await staged.withCaptureBatch(batch,origin,()=>paintCaptureBatch(renderer,scene,targets,first),'opaque');
+   data.models.group.visible=false;
    first=false;
    await yieldFrame();
   }
@@ -743,6 +760,7 @@ async function capturePanorama(q){
    const origin=bounds.slice(0,3),entries=await staged.prepareCapture(origin,views.map(v=>captureFrustum(v.camera)));
    const batches=[...staged.captureBatches(entries)];
    const data={scene,lod:staged,chunks,snapshot:snap,region:placed,key:'export:'+q.scene.revision};
+   data.models=await captureModels(q,data,plans);
    const {images,report}=batches.length<=1
     ?await staged.withCaptureBatch(batches[0]??[],origin,()=>exportViews(q,data,plans,views))
     :await exportPanoramaBatches(q,data,plans,views,entries,batches);
@@ -751,7 +769,7 @@ async function capturePanorama(q){
    return {images,world_uuid:q.scene.world_uuid,world_revision:q.scene.revision,bounds,
     planning_revision:plans.revision,planning_snapshot:plans,
     view:{iris:report,panoramic:true,includes_background:true,capture_batches:batches.length,show_plans:q.show_plans,show_invisible:!!q.show_invisible},
-    scene_geometry:{...evidence,world_uuid:q.scene.world_uuid},source:'saved_anvil_textured_render',created_at:new Date().toISOString(),minecraft_client_screenshot:false};
+    scene_geometry:{...evidence,world_uuid:q.scene.world_uuid,model_library_revision:data.models.revision,model_placements:data.models.placements},source:'saved_anvil_textured_render',created_at:new Date().toISOString(),minecraft_client_screenshot:false};
   }finally{staged.clear();staged.markerMaterial.dispose();}
  });
 }
@@ -852,13 +870,16 @@ async function captures(q){
    const views=requested.map(spec=>({...captureCamera(q.width,q.height,origin,focus,spec),name:spec.name}));
    const plans=await api('planning_state');
    const environment=await api('world_scene_info');
-   const {images,report}=await exportViews(q,{scene,lod:staged,chunks:localChunks,snapshot:snap,region:r,
+   const data={scene,lod:staged,chunks:localChunks,snapshot:snap,region:r,
     key:'capture:'+r.snapshot_hash+':'+q.min_y+':'+q.max_y+':'+q.show_invisible,
-    world_revision:environment.revision,environment_revision:environment.environment_revision},plans,views);
+    world_revision:environment.revision,environment_revision:environment.environment_revision};
+   data.models=await captureModels(q,data,plans);
+   const {images,report}=await exportViews(q,data,plans,views);
    return {region_id:r.id,snapshot_hash:r.snapshot_hash,bounds:r.bounds,loaded_bounds:b,positions:Object.keys(snap.blocks).length,
     unknown_chunks:r.unknown_chunks??[],unsupported_states:[...states].filter(s=>unsupported.has(s)),far_terrain_included:false,world_uuid:r.world_uuid,images,
     view:{iris:report,min_y:q.min_y,max_y:q.max_y,show_selection:q.show_selection,show_grid:!!q.show_grid,show_plans:!!q.show_plans,display_mode:q.display_mode??'scene'},
     planning_revision:q.show_plans?plans.revision:undefined,draft_id:r.draft_id,draft_revision:r.draft_revision,preview_mode:r.preview_mode,
+    model_library_revision:data.models.revision,model_placements:data.models.placements,
     created_at:new Date().toISOString(),source:report?'workbench_iris_render':'workbench_webgl_render',minecraft_client_screenshot:false};
   }finally{
    localChunks.reset({chunks:[]},319);
@@ -882,16 +903,21 @@ async function captureViewport(q){
   const plans=await api('planning_state');
   const viewCamera=captureCamera(q.width,q.height,snap.bounds,r.bounds,pose);
   const data={scene,lod,chunks,snapshot:snap,region:r,key:sceneKey()};
-  const {images,report}=await exportViews({...q,...viewSettings},data,plans,[{...viewCamera,name:'当前完整实景'}]);
+  data.models=await captureModels(viewSettings,data,plans);
+  placedModels.showLive(false);
+  let images,report;
+  try{({images,report}=await exportViews({...q,...viewSettings},data,plans,[{...viewCamera,name:'当前完整实景'}]));}
+  finally{data.models.group.removeFromParent();placedModels.showLive(true);}
   return {images,region_id:r.panorama?undefined:r.id,snapshot_hash:r.snapshot_hash,world_uuid:r.world_uuid,world_revision:lod.enabled?lod.info?.revision:r.world_revision,
    bounds:snap.bounds,draft_id:r.draft_id,draft_revision:r.draft_revision,preview_mode:r.preview_mode,
    view:{...viewSettings,iris:report,includes_background:lod.enabled&&!!lod.meshes.size},planning_snapshot:plans,
    scene_geometry:{...(lod.enabled&&lod.atlas?lod.evidence():{tiles:[],models:{}}),representation:'minecraft_block_models_composite',
+    model_library_revision:data.models.revision,model_placements:data.models.placements,
     local_region:r.panorama?undefined:{id:r.id,snapshot_hash:r.snapshot_hash,bounds:snap.bounds,context_included:!!snap.context_blocks,view:viewSettings}},
    created_at:new Date().toISOString(),source:'workbench_composite_render',minecraft_client_screenshot:false};
  });
 }
-const nonBlockingRequests=new Set(['scene_view','show','ui_diagnostics','planning_update']);
+const nonBlockingRequests=new Set(['scene_view','show','ui_diagnostics','planning_update','models_update']);
 function planningLayoutDiagnostics(){
  const actionIds=['save-plan','delete-plan','plan-detail'];
  const actions=Object.fromEntries(actionIds.map(id=>{
@@ -952,6 +978,7 @@ async function poll(){
    else if(q.kind==='capture_scene')result=await capturePanorama(q);
    else if(q.kind==='capture_viewport')result=await captureViewport(q);
    else if(q.kind==='planning_update'){await macro.refresh(await readWorkbenchSnapshot({fresh:true}));result={planning_updated:true};}
+   else if(q.kind==='models_update'){const data=await readWorkbenchSnapshot({fresh:true});updateModels(data.models,data.planning);result={models_updated:true};}
    else if(q.kind==='render_settings_changed'){await ui.recovery.flush();result={reload:true};}
    else if(q.kind==='draft_deleted')result=await ui.draftDeleted(q.draft_id);
    else if(q.kind==='capture_map')result=await macro.capture(q);
@@ -981,7 +1008,7 @@ async function poll(){
   await invokeProject('workbench_complete',{id:q.id,result:response});
   if(q.kind==='render_settings_changed'&&response.ok){reloadRenderSettings(sceneView());return;}
   if(initialiseSession)restoreEditorSession(openOnShow);
-  if(!q.expected_region_id&&!['scene_view','show','planning_update'].includes(q.kind)&&!response.result?.cache_miss&&!response.result?.cancelled)ui.refresh();
+  if(!q.expected_region_id&&!['scene_view','show','planning_update','models_update'].includes(q.kind)&&!response.result?.cache_miss&&!response.result?.cancelled)ui.refresh();
  }catch(e){ui.say('工作台连接错误：'+String(e));}
  finally{polling=false;working=false;}
 }
@@ -1172,15 +1199,15 @@ function updatePlanningTarget(now){
 let lastSessionPersist=0;
 renderer.setAnimationLoop(()=>{
  const now=performance.now(),delta=Math.min(.1,(now-lastFrame)/1000);lastFrame=now;if(capturing||macro.active)return;
- const localAnimation=!!localGeometry.parent&&chunks.animate(now),sceneAnimation=lod.animate(now);
+ const localAnimation=!!localGeometry.parent&&chunks.animate(now),sceneAnimation=lod.animate(now),modelAnimation=placedModels.animate(now);
  if(fly&&region&&heldKeys.size){const direction=camera.getWorldDirection(new THREE.Vector3()),side=new THREE.Vector3().crossVectors(direction,camera.up).normalize(),move=new THREE.Vector3(),speed=delta*moveSpeed()*(heldKeys.has('ShiftLeft')||heldKeys.has('ShiftRight')?4:1);if(heldKeys.has('KeyW'))move.add(direction);if(heldKeys.has('KeyS'))move.sub(direction);if(heldKeys.has('KeyD'))move.add(side);if(heldKeys.has('KeyA'))move.sub(side);if(heldKeys.has('Space'))move.y++;if(heldKeys.has('KeyC')||heldKeys.has('KeyQ'))move.y--;if(move.lengthSq())move.normalize().multiplyScalar(speed);camera.position.add(move);controls.target.add(move);}
  if(!fly)controls.update();
  updatePlanningOverlay();
  const cameraChanged=drawnPosition.distanceToSquared(camera.position)>1e-12||1-Math.abs(drawnRotation.dot(camera.quaternion))>1e-12;
  if(cameraChanged&&region&&now-lastSessionPersist>350){lastSessionPersist=now;ui.recovery.schedule();}
  scheduleVolumeRefresh(now,cameraChanged);
- if(needsDraw||cameraChanged||localAnimation||sceneAnimation){
-  if(!needsDraw&&!cameraChanged)textureAnimationFrames++;
+ if(needsDraw||cameraChanged||localAnimation||sceneAnimation||modelAnimation){
+  if(!needsDraw&&!cameraChanged&&(localAnimation||sceneAnimation))textureAnimationFrames++;
   camera.far=Math.max(5000,camera.position.distanceTo(controls.target)*4+1024);
   camera.updateProjectionMatrix();
   requestPlanOverlay(!usesIris());

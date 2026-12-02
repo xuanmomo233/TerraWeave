@@ -104,6 +104,7 @@ export function mountMapWorkspace(context){
   if(!state)return;
   $('map-welcome').hidden=welcomeDismissed||!info||!!info.world_uuid;
   displayedState=shownPlanning();
+  context.planningChanged?.(displayedState);
   tree();
   viewport.setPlanning(displayedState,active);
   properties();

@@ -129,6 +129,13 @@ async fn pick_design_export(window:tauri::Window)->Result<Option<String>,String>
   path.into_os_string().into_string().map_err(|_|"该文件路径无法转换为文本".into()))).transpose()
 }
 #[tauri::command]
+async fn pick_bbmodel(window:tauri::Window)->Result<Option<String>,String>{
+ let dialog=window.dialog().file().set_title("导入 Blockbench 模型").add_filter("Blockbench", &["bbmodel"]).set_parent(&window);
+ let picked=tauri::async_runtime::spawn_blocking(move||dialog.blocking_pick_file()).await.map_err(|e|e.to_string())?;
+ picked.map(|entry|entry.into_path().map_err(|e|e.to_string()).and_then(|path|
+  path.into_os_string().into_string().map_err(|_|"该文件路径无法转换为文本".into()))).transpose()
+}
+#[tauri::command]
 async fn pick_world_directory(window: tauri::Window, initial_path: String, title: Option<String>) -> Result<Option<String>, String> {
  let title=title.unwrap_or_else(||"选择 Minecraft 世界存档目录".into());
  let dialog = window.dialog().file().set_title(title).set_parent(&window);
@@ -156,7 +163,7 @@ fn main(){
  tauri::Builder::default().plugin(tauri_plugin_dialog::init()).setup(|app|{
   if let Some(window)=app.get_webview_window("main"){workbench::monitor_window(window);}
   Ok(())
- }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_draw,iris_native::iris_report,read_asset,open_pack_folder,open_project_folder,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
+ }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_draw,iris_native::iris_report,read_asset,open_pack_folder,open_project_folder,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
 }
 #[cfg(test)]mod tests{
  use super::*;

@@ -18,6 +18,7 @@ import {normalizeBlockState} from './block-states.mjs';
 import {DESIGN_TOOLS,designService} from './design-service.mjs';
 import {projectStore,snapshotBytes} from './project-store.mjs';
 import {planningService,PLANNING_TOOLS} from './planning-service.mjs';
+import {projectModels,MODEL_TOOLS} from './project-models.mjs';
 import {mapService,MAP_TOOLS} from './map-service.mjs';
 import {worldIndex} from './world-surface.mjs';
 import {ensurePackAnimationMetadata,readRenderSettings,saveRenderSettings} from './render-packs.mjs';
@@ -28,8 +29,10 @@ import {snapshotDelta} from '../snapshot-delta.js';
 export {PROJECT,ROOT};
 const store=projectStore(ROOT);
 const planning=planningService(ROOT,()=>store.listRegions(),()=>worldSource()?.world_uuid);
+const models=projectModels(ROOT,planning,()=>worldSource()?.world_uuid);
 const invocation=new AsyncLocalStorage();
 const metadataWrites=new Set([...PLANNING_TOOLS.filter(t=>!t.annotations?.readOnlyHint).map(t=>t.name),'save_map_view','save_workspace','update_draft','backup_project','relocate_world_source','convert_design_export','open_region','commit_tab_view']);
+for(const tool of MODEL_TOOLS)if(!tool.annotations?.readOnlyHint)metadataWrites.add(tool.name);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const snapshotPins=snapshot=>{const digest=hash(snapshotBytes(snapshot));return {snapshot_id:digest,snapshot_hash:digest};};
@@ -168,6 +171,7 @@ const integer={type:'integer'},bounds={type:'array',items:integer,minItems:6,max
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const regionId={type:'string'};
 export const TOOLS=[
+ ...MODEL_TOOLS,
  {name:'workspace_status',description:'Read project name, logical region items, content-addressed storage usage and retention settings.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'save_workspace',description:'Save project metadata and optional project name. Does not duplicate snapshots.',inputSchema:schema({label:{type:'string'}})},
  {name:'list_region_versions',description:'List retained internal versions for one logical region, separate from the region tree.',inputSchema:schema({region_id:regionId}) ,annotations:{readOnlyHint:true}},
@@ -395,7 +399,14 @@ async function execute(name,args){
  }
  if(name==='ui_snapshot'){
   const {id,name:projectName}=currentProject();
-  return {project:{id,name:projectName},backend_pid:process.pid,regions:store.listRegions(true).map(publicRegion),drafts:await designs.execute('list_drafts',{include_archived:true}),history:await designs.execute('list_history',{}),captures:listCaptureRecords(),status:workbenchStatus(),workspace:store.summary(),planning:planning.execute('planning_state',{})};
+  return {project:{id,name:projectName},backend_pid:process.pid,regions:store.listRegions(true).map(publicRegion),drafts:await designs.execute('list_drafts',{include_archived:true}),history:await designs.execute('list_history',{}),captures:listCaptureRecords(),status:workbenchStatus(),workspace:store.summary(),planning:planning.execute('planning_state',{}),models:models.summary()};
+ }
+ if(MODEL_TOOLS.some(tool=>tool.name===name)){
+  const result=models.execute(name,args);
+  if(metadataWrites.has(name)&&invocation.getStore()?.origin!=='desktop'){
+   await desktopRequest({kind:'models_update'},{start:false}).catch(()=>null);
+  }
+  return result;
  }
  if(MAP_TOOLS.some(t=>t.name===name))return maps.execute(name,args);
  if(PLANNING_TOOLS.some(t=>t.name===name)){const result=planning.execute(name,args);if(name==='inspect_plan')result.designs=(await designs.execute('list_drafts',{})).filter(d=>d.plan_id===result.plan.id||!d.plan_id&&result.plan.detail_entity_id&&d.base_entity_id===result.plan.detail_entity_id);if(!PLANNING_TOOLS.find(t=>t.name===name).annotations?.readOnlyHint&&invocation.getStore()?.origin!=='desktop'){await desktopRequest({kind:'planning_update'});}return result;}
@@ -485,7 +496,7 @@ async function invokeTool(name,args={}){
 }
 async function handle(q){
  if(q.id===undefined)return null;const ok=result=>({jsonrpc:'2.0',id:q.id,result});
- if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'0.7.10'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
+ if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'0.7.11'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
  if(q.method==='ping')return ok({});if(q.method==='tools/list')return ok({tools:TOOLS});
  if(q.method==='tools/call')try{
   const r=await callTool(q.params.name,q.params.arguments??{}),content=[{type:'text',text:JSON.stringify(r)}];

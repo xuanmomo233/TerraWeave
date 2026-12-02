@@ -6,7 +6,7 @@ import {createRestoredProject,projectLocations} from './project-catalog.mjs';
 
 const manifestName='terraweave-backup.json';
 const dataFiles=new Set(['workspace.json','planning.json','current-region.json','map-view.json','editor-state.json']);
-const dataFolders=new Set(['regions','snapshots','drafts','history','captures','exports','worlds']);
+const dataFolders=new Set(['regions','snapshots','drafts','history','captures','exports','worlds','models']);
 const authoringFiles=new Set(['generated-construction.json','construction.json','expanded-construction.json']);
 const authoringFolders=new Set(['generated-construction','writer-state']);
 const format='terraweave-project-backup';

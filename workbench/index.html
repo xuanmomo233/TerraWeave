@@ -262,6 +262,42 @@
   </div>
  </form>
 </dialog>
+<dialog id="model-library" aria-labelledby="model-library-title">
+ <header class="panel-dialog-heading"><h2 id="model-library-title">模型库</h2><button id="model-import" class="accent" type="button">导入 .bbmodel</button></header>
+ <form id="model-form">
+  <div class="model-library-layout">
+   <div>
+    <label>模型<select id="model-asset"></select></label>
+    <div id="model-format"></div>
+    <div id="model-preview" aria-label="模型与动画预览"></div>
+    <label>动画<select id="model-clip"></select></label>
+    <button id="model-replay" type="button">重新播放预览</button>
+   </div>
+   <div>
+    <label>摆件<select id="model-placement"></select></label>
+    <label>关联规划<select id="model-plan"></select></label>
+    <div class="model-coordinates">
+     <label>X<input id="model-x" type="number" step="any" required></label>
+     <label>Y<input id="model-y" type="number" step="any" required></label>
+     <label>Z<input id="model-z" type="number" step="any" required></label>
+    </div>
+    <button id="model-pick-position" type="button">用选中方块的顶面</button>
+    <div class="model-transform">
+     <label>朝向（°）<input id="model-yaw" type="number" step="any" required></label>
+     <label>缩放<input id="model-scale" type="number" step="any" min="0.01" max="256" required></label>
+    </div>
+    <button id="model-locate" type="button">在三维定位</button>
+   </div>
+  </div>
+  <p id="model-message" role="status"></p>
+  <div class="dialog-actions">
+   <button id="model-delete-asset" type="button">移除模型</button>
+   <button id="model-delete-placement" type="button">移除摆件</button>
+   <button id="model-close" type="button">关闭</button>
+   <button id="model-save" class="accent" type="submit">添加摆件</button>
+  </div>
+ </form>
+</dialog>
 <dialog id="world-source-dialog">
  <form id="world-source-form">
   <h2>世界存档来源</h2>

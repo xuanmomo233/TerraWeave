@@ -394,7 +394,8 @@ impl Drop for ProjectOperation{
 fn background_read(tool:&str)->bool{
  matches!(tool,"ui_snapshot"|"world_map_info"|"world_map_tile"|"world_model_tile"|"world_scene_info"
   |"world_volume_tile"|"planning_state"|"workspace_status"|"workbench_status"|"list_regions"|"list_drafts"
-  |"list_history"|"list_captures"|"read_editor_state"|"project_locations"|"list_projects"|"render_settings"|"iris_scene_inputs")
+  |"list_history"|"list_captures"|"read_editor_state"|"project_locations"|"list_projects"|"render_settings"|"iris_scene_inputs"
+  |"model_library"|"read_bbmodel")
 }
 #[tauri::command]
 pub async fn workbench_call(tool:String,args:Value,project_epoch:u64,view_epoch:Option<String>)->Result<Value,String>{

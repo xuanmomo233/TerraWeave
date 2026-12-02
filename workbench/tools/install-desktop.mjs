@@ -4,7 +4,10 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 
 const project=fileURLToPath(new URL('../',import.meta.url));
-const source=path.join(project,'native-build/debug/terraweave.exe');
+const args=process.argv.slice(2);
+if(args.length>1||args.length===1&&args[0]!=='--release')throw Error('用法：node tools/install-desktop.mjs [--release]');
+const profile=args.length?'release':'debug';
+const source=path.join(project,'native-build',profile,'terraweave.exe');
 const binary=fs.readFileSync(source);
 const pe=binary.readUInt32LE(0x3c);
 if(binary.toString('ascii',0,2)!=='MZ'||binary.readUInt32LE(pe)!==0x4550||binary.readUInt16LE(pe+24+68)!==2){

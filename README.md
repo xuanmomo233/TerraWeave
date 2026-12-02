@@ -4,15 +4,15 @@ Minecraft 地图规划与创作工作台。先在整张世界地图上划分区�
 
 ## 下载
 
-当前桌面版本 [v0.7.10](https://github.com/xuanmomo233/TerraWeave/releases/tag/v0.7.10)。
+当前桌面版本 [v0.7.11](https://github.com/xuanmomo233/TerraWeave/releases/tag/v0.7.11)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.10/TerraWeave-0.7.10-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.10/TerraWeave-0.7.10-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.11/TerraWeave-0.7.11-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.11/TerraWeave-0.7.11-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
 | [TerraWeave.jar 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.2.0/TerraWeave.jar) | 所有已验收的 Paper 版本共用同一份 JAR |
 
-v0.7.10 改进 Java 1.20.1 至 26.3 的材质兼容，修复 26.3 的玻璃、玻璃板和红石粉，并补齐部分方块的透明渲染和特殊模型。建筑改动可在同一版本范围内转换。需要向 Paper 写入方块时可使用 TerraWeave 插件 1.2.0。
+v0.7.11 新增「文件 → 模型库」。可导入 Blockbench 4.x 或 5.x 的 `.bbmodel`，预览和播放动画，再将模型作为工程摆件放到三维场景中。建筑改动可在 Java 1.20.1 至 26.3 之间转换。需要向 Paper 写入方块时可使用 TerraWeave 插件 1.2.0。
 
 ## 启动与目录
 
@@ -29,6 +29,12 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 「文件 → 备份当前工程」生成带校验清单的备份文件夹。「恢复工程备份」校验文件后创建独立工程。外部存档随备份保留关联路径，工程内创建的世界随工程文件备份。移动已有存档后，在「世界存档来源」选择新目录并勾选「这是迁移后的同一个存档」。
 
 属性栏中的未保存输入会按对象暂存。正常重启会恢复该工程的三维标签和相机位置。
+
+## Blockbench 模型与动画
+
+从「文件 → 模型库」导入 Blockbench 4.x 或 5.x 的 `.bbmodel`。支持立方体、多边形网格、分组枢轴和嵌入或同目录 PNG。动画下拉框可播放模型的数值位置、旋转和缩放关键帧，支持线性、阶梯、Catmull–Rom 和贝塞尔曲线。导入时会提示表达式、效果轨道和需要特殊骨骼求值的轨道。
+
+选择一个模型和动画，填写世界 X、Y、Z、朝向与缩放，然后添加摆件。也可先在三维中选择方块，再用其顶面中心放置模型原点。摆件可以关联规划，随该规划及其图层显隐。模型原文件、贴图副本和摆件保存在工程的 `models` 目录并随工程备份。摆件可用于工坊三维构图和截图。游戏端使用需要匹配的资源包和模型部署。
 
 - `workbench/`：桌面端、Codex 工具、Paper 桥接源码与测试。
 - `workbench/project-state/workbench/planning.json`：规划图层、区域多边形、路线、地点和最近 40 步规划撤销。
