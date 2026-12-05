@@ -48,6 +48,14 @@ payload = [config, stage / "assets/block-states-1.20.1.json", stage / "snapshot-
            stage / "runtime/MicrosoftEdgeWebview2Setup.exe", block_registry, conversion_catalog]
 payload.extend(stage / "tools" / file.name for file in (root / "tools").glob("*.mjs")
                if not file.name.endswith((".test.mjs", "-qa.mjs")) and not file.name.startswith(("verify-", "test-", "generate-")))
+legal_root = root if (root / "LICENSE").is_file() else root.parent
+for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/DEPENDENCIES.txt",
+             "licenses/NSIS-COPYING.txt", "licenses/WEBVIEW2-SDK-LICENSE.txt",
+             "licenses/WEBVIEW2-SDK-NOTICE.txt"):
+    target = stage / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(legal_root / name, target)
+    payload.append(target)
 resources = {Path(os.path.relpath(file, root / "src-tauri")).as_posix():file.relative_to(stage).as_posix()
              for file in payload}
 installer_config = {
