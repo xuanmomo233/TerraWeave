@@ -128,6 +128,8 @@ default_tools_approval_mode = 'prompt'
 
 ### AI 施工前的规划归属
 
+对含半砖的草稿试段，可用只读工具 `review_draft_junctions`，传入草稿编号、修订号和接缝两侧的世界坐标。用 `level` 检查连续平台，用 `half_step` 检查设计中的半格过渡，用 `support` 检查承托接触，承托坐标按下、上的顺序输入。工具读取当前存档并叠加指定草稿，返回方块状态、实际标高和结论。未知区块或无法确认形状的方块会单独标注。
+
 每个由 AI 制作的建筑、地台、廊道或园景都必须先归入一个规划。山体、水系、植被和步道也适用。需要独立选中或隐藏的部分分别建规划。同一部分的扩建、材质调整和细节修整沿用原有规划。
 
 1. 先调用 `world_map_info` 和 `planning_state` 查看全图。用 `inspect_plan` 核对已有规划的几何、图层和用途，确认后沿用其 ID，或用 `save_plan` 新建有明确名称的规划。
@@ -138,12 +140,70 @@ default_tools_approval_mode = 'prompt'
 
 直接生成 Anvil 存档时，生成器同时记录每处生成方块的规划 ID、生成后的状态和覆盖前的状态。归属清单存放在工程的 `authoring/generated-construction.json`，图块数据存放在同目录的 `generated-construction/`。将显隐复验作为生成存档的交付步骤。后来在存档里改过的方块按其实际状态保留。
 
+### 自动生成地形
+
+给出地图尺寸即可自动选取地貌。省略 `seed` 时抽取并返回种子。复现时保留返回的 `kind`、种子和尺寸。可组合地貌还会返回解析后的 `layout`，可将其原样交回生成器，或只调整其中一个山体、河道或气候带。
+
+```powershell
+npm run terrain -- '{"seed":1,"width":512,"depth":384,"preview":"terrain.ppm"}'
+```
+
+宽和深各支持 96–1024 格。`waterY` 默认为 63。终端输出包括地貌、起伏、水面、浅水和树木统计。PPM 鸟瞰包含地表色与水深，可先用于检查水系走向，再挑选局部生成实际方块。
+
+| `kind` | 生成内容 |
+| --- | --- |
+| `estuary`、`alpine`、`badlands` | 河口潮滩、雪山湖盆、分层荒地 |
+| `karst`、`archipelago`、`delta` | 喀斯特峰林、群岛浅海、河流三角洲 |
+| `dunes`、`valley`、`volcanic` | 风成沙丘、山间河谷、火山口与火山麓 |
+| `mixed` | 根据种子组合山岭、岩台、峰柱、岛屿、沙丘和相应水系 |
+
+传 `layout` 可在同一张图内独立控制地貌、水系、地表岩性和气候。用 `kind: "custom"` 从空白布局开始，或给可组合的 `kind` 局部覆盖布局。不指定 `kind` 直接传布局时，按自定义布局生成。
+
+```json
+{
+  "seed": 46,
+  "width": 512,
+  "depth": 384,
+  "layout": {
+    "baseHeight": 6,
+    "climate": "temperate",
+    "landforms": [
+      {"type":"tower","center":[0.27,0.34],"radius":[0.09,0.12],"relief":88,"bearing":22,"climate":"tropical"},
+      {"type":"plateau","center":[0.76,0.65],"radius":[0.19,0.15],"relief":37,"rock":"sedimentary"}
+    ],
+    "water": {
+      "ocean": ["east"],
+      "channels": [
+        {"points":[[0.16,0.55],[0.52,0.48],[1,0.58]],"width":[0.022,0.032,0.061],"depth":8}
+      ],
+      "lakes": [{"center":[0.31,0.76],"radius":[0.09,0.05],"depth":7}]
+    }
+  }
+}
+```
+
+- `landforms` 支持 `ridge`、`tower`、`island`、`dunes`、`plateau` 和 `volcano`，最多 24 个。中心、半径和河道控制点用归一化坐标。半径分别沿局部两轴，`bearing` 以度为单位。`relief` 和 `baseHeight` 用格表示名义高差，生成器按地图尺寸调整主体起伏。
+- `climate` 支持 `temperate`、`boreal`、`arid` 和 `tropical`。可为单个地貌指定局部气候与 `rock`。岩性支持 `stone`、`limestone`、`volcanic` 和 `sedimentary`。
+- `ocean` 指定开放海岸所在的地图边。河道 `width` 为相对地图短边的半宽，可逐控制点指定。湖盆半径也相对短边，河深与湖深以格计。水面使用同一个 `waterY`。设 `source: false` 的河道从相连水体取水，孤立时保持干涸。
+- 干旱地貌和沙丘内的湖盆会生成浅水边和缓岸，从水线往外逐步接回沙丘。沙丘背风坡的起伏随实际峰间距调整，缩小地图时同步降低沙脊。
+- 沙丘湖盆在全部淹水柱铺泥，并在其下铺三格黏土。水线外的缓岸表面用草方块，其下铺泥土，再向外过渡到沙丘。浅海、河口和独立沙滩沿用各自的沉积材料。
+
+```powershell
+npm run terrain -- '{"seed":1,"width":512,"depth":384,"blocks":{"file":"terrain-patch.jsonl","minX":216,"minZ":174,"maxX":263,"maxZ":221,"originX":808,"originZ":850}}'
+```
+
+窗口坐标从 0 开始，含两端。`originX` 和 `originZ` 平移平面坐标。同一全局地形可切成多个窗口导出，相邻窗口沿用同一种子、尺寸和原点。模块调用可把一次 `generateTerrain(options)` 的结果交给多个 `terrainBlocks(field, bounds)` 迭代器，复用地形计算。JSONL 每行提供 `x`、`y`、`z` 和 Java 版 `state`。方块从地基填到表面，水面连通判定使用全域数据。输出文件需使用新文件名。
+
+先依照归属规则建立规划，在已核实的空地中通过 `create_draft` 和分批 `edit_draft` 预览方块。单批最多 16,384 格。覆盖已有地形前应单独确定清除与保留范围。工具直接计算高度、水域和分类，再按需输出指定窗口的实体方块。终端耗时只统计地形计算，完整地图的方块导出、载入与渲染另计。
+
 ### 首次写入、撤销与重做
 
 1. 在织境工坊打开草稿的差异预览，确认改动后点「导出方案」。也可用 `map_workbench.export_draft` 传入 `draft_id`，从返回结果中取 `path`。
 2. 用 `world_writer.apply_exported_design` 传入 `export_path`。记录返回的 `operation_id`。确认 `complete` 为 `true`、`conflict_count` 为 `0`，并核对 `changed` 和 `already`。有冲突时查看坐标；同一方案可能已经成功写入其他坐标。
 3. 用 `world_writer.world_write_status` 查询操作。遇到超时或部分批次完成时，先查历史和回执，再用同一份导出文件和原 `operation_id` 重试。调用超时且尚未拿到 ID 时，可先通过 `list_world_writes` 找到记录。保留导出文件、`writer-state` 和插件回执，便于恢复。
 4. 对 `undoable` 为 `true` 的施工，用 `world_writer.undo_world_write` 和原始写入的 `operation_id` 撤销。重做使用 `world_writer.redo_world_write` 及同一个原始写入 ID。插件会保留施工后由其他操作改过的方块；将冲突坐标留给人工核对。
+
+在工坊删除规划或方案时，对应的归属方块也从地图和三维视图移除。仍启用的重叠方案和原地形按各坐标的写入记录恢复显示，工坊之外的后续编辑保留。用 Ctrl+Z 撤销规划删除，或在「编辑」菜单恢复最近删除的方案。服务器存档的改动通过显式的应用操作执行。
 
 ## 开发与构建
 
@@ -194,3 +254,39 @@ Windows 开发构建需要 Visual Studio C++ 工具和 Windows SDK。macOS 开�
 
 预设标识支持 `atlas`、`graphite`、`midnight`、`paper`。颜色使用六位十六进制值，字号支持 12–18 的整数。导入旧版主题时会迁移自定义颜色并移除背景图片数据。
 
+## 草稿验收与建筑选址
+
+右键工程树中的设计方案，选择「草稿验收」。`review_draft` 接收 `draft_id` 和 `draft_revision`，检查该修订改动及紧邻的存档方块。报告包含错误、待核实项和提示的总数，优先返回错误，最多列出 500 个坐标。点击问题可在三维预览中定位。相邻道路、围栏等尚未应用的其他草稿可单独验收。
+
+独立栏柱还会检查上下接触面。四侧连接均关闭时，若上下两端都有明确空隙，报告标出栏柱坐标。例如下半砖托住上方栏柱时，柱脚与砖面相隔半格。可在柱脚这一格把台阶补成双半砖，让柱础与栏柱接实。
+
+### 重复构件的用途与位置
+
+`create_draft` 和 `update_draft` 可保存 `component_checks` 模板列表。每个模板包含名称 `name`、一组 `instances` 和一组 `checks`。实例用世界坐标 `origin` 和水平朝向 `facing` 定位。每个检查用 `role` 说明用途，`from`、`to` 定义含两端的局部方块范围，三项坐标依次为沿朝向、向上、向右。每格应匹配 `allow` 中的一个方块 ID。可选 `facing` 使用 forward、right、back、left，可选 `properties` 核对诸如半砖的 type 和楼梯的 half。传空列表可移除模板。
+
+例如以四格长凳的第一格座面为原点、沿凳长定朝向。座面从 `[0,0,0]` 到 `[3,0,0]` 应为向右的云杉楼梯；右侧栏顶从 `[0,1,1]` 到 `[3,1,1]` 应为下半砖；再上一层应留空。普通草稿验收会把每个实例的错位、多放、缺件和未知方块分别定位。预期来自施工设计，先确定样件，再登记实例。尚未声明的用途和位置仍需人工复核。
+
+### 直桥与折线桥的桥轴
+
+
+在 `create_draft` 或 `update_draft` 中保存 `bridge_axis`。以后每次从桌面或 MCP 验收这份草稿，都会用当前修订和存档重测。可以引用 `route_plan_id`，验收时按该路线当前的 X/Z 控点顺序分段。也可以在草稿中固定设计控点 `points`。两个控点定义直桥，三个及以上控点定义折线。坐标以方块中心的格索引计，偶数宽的直桥可用半格中心。
+
+直桥的草稿验收可用下例。每个横断面在指定 Y 范围内找到所列材料的最高一排，量两端的中点。桥面用铺装标高，屋脊用覆盖高低屋盖的高度带。半径按横断面格数设置，给实际边缘留出空隙。
+
+```json
+{
+  "points": [[11, -56], [81, -56]],
+  "layers": [
+    {"name":"桥面","y":[81,81],"materials":["minecraft:spruce_planks","minecraft:polished_andesite","minecraft:andesite","minecraft:andesite_stairs"],"radius":8},
+    {"name":"屋脊","y":[88,102],"materials":["minecraft:deepslate_tile_slab","minecraft:deepslate_tile_stairs","minecraft:deepslate_brick_slab","minecraft:polished_deepslate_slab"],"radius":8}
+  ]
+}
+```
+
+折线桥为每个构件填写 `width`，单位为沿网格横断面数出的格数。直段沿主坐标逐格取样，转角合并前后两段及折点处同宽方形平台的占地。连续屋脊可用宽 1 的脊线材料，桥面按规划铺装宽度填写。折点上的两个相邻分段各检查一次。选择能区分桥面与周边地形的材料，读取不到的方块记为待核实。报告的 `bridge_axis` 给出构件断面总数、错误数和待核实数，`findings` 中的 `bridge_axis` 项给出段号和定位坐标。旧草稿可用 `update_draft` 补录，明确移除规格时传 `bridge_axis: null`。
+
+可选的 `walk_start` 和 `walk_targets` 使用脚部格坐标，例如入口 `[10,65,20]` 与楼上平台 `[[18,69,20]]`。步行估算支持整砖、半砖、直楼梯和可开启的木门，按端点外扩八格检查，允许一格下落。未知区块、复杂碰撞形状或搜索预算不足时，未找到的路线可返回待核实。`lighting` 默认为 true，按附近常见方块光源估算暴露整砖上方的夜间暗点。特殊光源、局部遮光和具体生物生成条件需要游戏内复核。
+
+选中地图的区域规划，点击「推荐建筑落点」。`recommend_build_sites` 接收 `plan_id`、`width` 和 `depth`（各 1–128 格），默认同时考虑 0° 与 90° 两种占地方向。使用 `rotate: false` 固定朝向，`allow_water: true` 允许涉水，`exclude_plan_ids` 可指定其他区域为禁占范围。
+
+候选矩形需完整落在规划内。工具从存档读取地表，穿过常见植被和水体寻找地面，排除已知空域、未知列和可识别的建筑材料。地坪取占地标高的中位数，在设有规划高度时按高度范围筛选。结果中的 `cut`、`fill` 是估计的挖填格数，`water_columns`、`vegetated_columns` 是受影响的地表列数。按挖填总量加上涉水和植被代价排序，地图最多显示五个互不重叠的候选。大规划的 `stride` 表示候选起点的采样步距，每个入选占地都逐列检查。

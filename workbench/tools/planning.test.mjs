@@ -7,6 +7,20 @@ import {mapToScreen,screenToMap,validatePlan,planBounds} from './planning-core.m
 import {planningService} from './planning-service.mjs';
 import {decodeSurfaceChunk,parseNbt} from './world-surface.mjs';
 import {MapViewport} from '../map-viewport.js';
+import {recommendSites,terrainColumn} from './build-sites.mjs';
+
+test('sites respect concave footprints, exclusions, missing columns, water, rotations and earthwork',()=>{
+ const area=points=>({type:'area',points}),rectangle=(w,d)=>area([[0,0],[w,0],[w,d],[0,d]]);
+ const plan=area([[0,0],[8,0],[8,2],[3,2],[3,6],[0,6]]),protectedArea=rectangle(2,2);
+ const result=recommendSites(plan,{width:3,depth:2},(x,z)=>x===5?null:{y:x===3?65:64,water:z===5},[protectedArea]);
+ assert.ok(result.rejected.unknown&&result.rejected.outside&&result.rejected.protected&&result.rejected.water);
+ assert.ok(result.candidates.length);
+ for(const site of result.candidates)assert.ok(site.bounds[3]<2||site.bounds[2]<3);
+ const rotated=recommendSites(rectangle(2,3),{width:3,depth:2},(x,z)=>({y:64+x+z}));
+ assert.deepEqual(rotated.candidates.map(s=>[s.rotation,s.cut,s.fill]),[[90,1,4]]);
+ assert.equal(recommendSites(area([[0,0],[2,0],[2,1.8],[0,2]]),{width:2,depth:2},()=>({y:1})).candidates.length,0);
+ assert.deepEqual(terrainColumn({surface:()=>({y:65}),block:(x,y)=>y===65?'minecraft:oak_leaves':'minecraft:dirt'},0,0),{y:64,water:false,tree:true});
+});
 
 test('returning from 3D resumes missing surface tiles and reuses each unaffected bitmap',async()=>{
  let release;

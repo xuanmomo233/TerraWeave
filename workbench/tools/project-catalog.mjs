@@ -19,7 +19,7 @@ function registered(id){
 }
 function primary(){
  const metadata=readDescriptor('primary');
- if(metadata)return {id:'primary',name:metadata.name,root:primaryRoot};
+ if(metadata)return {id:'primary',name:metadata.name,root:primaryRoot,hidden:metadata.hidden===true};
  let label;
  try{label=JSON.parse(fs.readFileSync(path.join(primaryRoot,'workspace.json'),'utf8')).label;}
  catch(error){if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
@@ -38,11 +38,11 @@ export function currentProject(){
  }
  return primary();
 }
-export function listProjects(status){
+export function listProjects(status,{includeHidden=false}={}){
  const entries=fs.existsSync(projects)?fs.readdirSync(projects,{withFileTypes:true}):[];
  const records=entries.filter(entry=>entry.isDirectory()).map(entry=>registered(entry.name)).filter(Boolean)
   .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
- return [primary(),...records].map(project=>{
+ return [primary(),...records].filter(project=>includeHidden||!project.hidden).map(project=>{
   return {...projectDetails(project),current:project.root===ROOT,running:status(project.root).running};
  });
 }
@@ -53,7 +53,7 @@ function projectDetails(project){
  const owned=source?.void_world&&fs.existsSync(worlds)&&
   path.dirname(source.directory)===fs.realpathSync(worlds);
  const source_kind=source?.error?'unavailable':owned?'project-world':source?'linked':'blank';
- return {id:project.id,name:project.name,project_directory:project.root,world:source?.world??null,
+ return {id:project.id,name:project.name,hidden:project.hidden===true,project_directory:project.root,world:source?.world??null,
   directory:source?.directory??null,error:source?.error??null,source_kind};
 }
 
@@ -67,16 +67,58 @@ function projectName(name){
  return label;
 }
 
-export function renameProject(id,name){
- const project=projectFor(id),label=projectName(name);
- if(project.name===label)return {id,name:label};
- fs.mkdirSync(project.root,{recursive:true});
- const file=descriptor(id),pending=file+'.pending-'+randomUUID();
- const data=readDescriptor(id)??{schema:1,id};
- fs.writeFileSync(pending,JSON.stringify({...data,name:label}),{flag:'wx'});
+function updateDescriptor(project,fields){
+ if(project.id==='primary')fs.mkdirSync(project.root,{recursive:true});
+ const file=descriptor(project.id),pending=file+'.pending-'+randomUUID();
+ const data=readDescriptor(project.id)??{schema:1,id:project.id,name:project.name};
+ fs.writeFileSync(pending,JSON.stringify({...data,...fields}),{flag:'wx'});
  try{fs.renameSync(pending,file);}
  catch(error){fs.unlinkSync(pending);throw error;}
+}
+
+export function renameProject(id,name){
+ const project=projectFor(id),label=projectName(name);
+ if(project.name!==label)updateDescriptor(project,{name:label});
  return {id,name:label};
+}
+
+export function setProjectHidden(id,hidden){
+ if(typeof hidden!=='boolean')throw Error('工程隐藏状态无效');
+ const project=projectFor(id);
+ if(!!project.hidden!==hidden)updateDescriptor(project,{hidden});
+ return {id,hidden};
+}
+
+export function deleteProject(id,confirmed,status){
+ if(confirmed!==true)throw Error('永久删除工程需要明确确认');
+ if(id==='primary')throw Error('原工程目录包含工坊总目录，只能从列表隐藏');
+ const project=projectFor(id),parent=fs.realpathSync(projects),target=fs.realpathSync(project.root);
+ if(fs.lstatSync(projects).isSymbolicLink()||fs.lstatSync(project.root).isSymbolicLink()||
+    path.dirname(target)!==parent||path.basename(target)!==id||path.dirname(parent)!==fs.realpathSync(primaryRoot)){
+  throw Error('工程目录不在工坊的工程列表内');
+ }
+ if(target===fs.realpathSync(ROOT)||status(target).running)throw Error('关闭该工程的窗口后再删除');
+ const lock=path.join(target,'desktop.instance.lock');
+ if(process.platform==='win32'&&fs.existsSync(lock)){
+  try{fs.closeSync(fs.openSync(lock,'r+'));}
+  catch{throw Error('工程目录仍在使用，请关闭工程窗口后再删除');}
+ }
+ const operation=path.join(target,'operation.lock');
+ if(fs.existsSync(operation))throw Error('工程仍有进行中的操作，请稍后再删除');
+ for(const other of listProjects(()=>({running:false}),{includeHidden:true})){
+  if(other.id===id||!other.directory)continue;
+  const relative=path.relative(target,other.directory);
+  if(!relative||!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep)){
+   throw Error('此工程文件夹内有其他工程关联的存档：'+other.name);
+  }
+ }
+ const pending=path.join(parent,'.deleting-'+id+'-'+randomUUID());
+ fs.renameSync(target,pending);
+ const resolved=fs.realpathSync(pending);
+ if(path.dirname(resolved)!==parent||resolved!==pending)throw Error('无法核对待删除的工程目录');
+ try{fs.rmSync(resolved,{recursive:true});}
+ catch(error){throw new Error('工程已从列表移除，仍有文件待删除：'+resolved,{cause:error});}
+ return {id,deleted:true};
 }
 
 export function createProject({name,type,directory}){

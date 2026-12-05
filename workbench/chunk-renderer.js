@@ -18,16 +18,17 @@ export class ChunkRenderer {
     const cells=cellsInChunk(chunk,cap,min),group=new THREE.Group(),batches=new Map();
     staged.set(chunk.id,{group,count:cells.length});
     for(const cell of cells){
-     const key=JSON.stringify([cell.s,cell.mask,cell.fluid_mask,cell.fluid_corners,cell.block_entity]);
+     const key=JSON.stringify([cell.s,cell.mask,cell.fluid_mask,cell.fluid_corners,cell.block_entity,cell.model_state]);
      if(!batches.has(key))batches.set(key,{
-      state:cell.s,options:{occlusionMask:cell.mask,fluidMask:cell.fluid_mask,fluidCorners:cell.fluid_corners,blockEntity:cell.block_entity},cells:[]
+      state:cell.s,modelState:cell.model_state??cell.s,
+      options:{occlusionMask:cell.mask,fluidMask:cell.fluid_mask,fluidCorners:cell.fluid_corners,blockEntity:cell.block_entity},cells:[]
      });
      batches.get(key).cells.push(cell);
     }
-    for(const {state,options,cells:positions} of batches.values()){
-     const choices=chooseVariants?await chooseVariants(state,positions,cell=>cell.p,minecraft):[{items:positions}];
+    for(const {state,modelState,options,cells:positions} of batches.values()){
+     const choices=chooseVariants?await chooseVariants(modelState,positions,cell=>cell.p,minecraft):[{items:positions}];
      for(const {items,indices} of choices){
-      const models=await parts(state,{...options,variantIndices:indices});
+      const models=await parts(modelState,{...options,variantIndices:indices});
       if(!current())return;
       for(const part of models){
        const mesh=new THREE.InstancedMesh(part.geometry,part.material,items.length),matrix=new THREE.Matrix4();

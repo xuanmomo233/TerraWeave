@@ -5,6 +5,13 @@ import {createHash,randomUUID} from 'node:crypto';
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const valid=id=>typeof id==='string'&&/^[a-zA-Z0-9-]{1,99}$/.test(id);
 const deletedCapturePrefix='.deleted-';
+export const deletedDraftSuffix='.deleted';
+export function deletedDraftIds(root){
+ const directory=path.join(root,'drafts');
+ if(!fs.existsSync(directory))return [];
+ return fs.readdirSync(directory,{withFileTypes:true}).filter(entry=>entry.isFile()&&entry.name.endsWith(deletedDraftSuffix))
+  .map(entry=>entry.name.slice(0,-deletedDraftSuffix.length)).filter(valid);
+}
 const time=r=>r.updated_at??r.captured_at??r.created_at??'';
 const shape=r=>JSON.stringify([r.world_uuid,r.label,r.bounds,r.loaded_bounds]);
 const signature=r=>JSON.stringify([r.snapshot_hash,r.label,r.notes??'',r.bounds,r.loaded_bounds,r.source]);
@@ -148,6 +155,7 @@ export function projectStore(root){
   }
   try{pending.push(read(path.join(root,'current-region.json')).id);}catch(e){if(e.code!=='ENOENT')throw e;}
   for(const filename of files('drafts')){const d=read(path.join(root,'drafts',filename));pending.push(d.base_region_id,d.preview_region_id);}
+  for(const id of deletedDraftIds(root)){const d=read(path.join(root,'drafts',id+deletedDraftSuffix));pending.push(d.base_region_id,d.preview_region_id);}
   for(const c of data.checkpoints)pending.push(c.region_id);
   const captureRoot=path.join(root,'captures');
   if(fs.existsSync(captureRoot)){

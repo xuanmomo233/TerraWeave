@@ -6,6 +6,8 @@ import {test} from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {constructionView,effectiveConstructionState,registerConstructionSource} from './construction-view.mjs';
 import {projectConstructionSnapshot} from './render-context.mjs';
+import {planningService} from './planning-service.mjs';
+import {designService} from './design-service.mjs';
 
 const air='minecraft:air',stone='minecraft:stone',brick='minecraft:bricks',wood='minecraft:oak_planks',glass='minecraft:glass';
 const write=(root,parts,value)=>{
@@ -116,8 +118,52 @@ test('generated terrain follows its plan across the map, meshes and local views'
  const raw={bounds:[0,64,0,2,64,0],blocks:{'0,64,0':ground,'1,64,0':stone,'2,64,0':brick},context_blocks:{'3,64,0':glass}};
  assert.deepEqual(projectConstructionSnapshot(raw,both).blocks,{'0,64,0':air,'1,64,0':air,'2,64,0':brick});
  assert.equal(raw.blocks['0,64,0'],ground);
+ const deleted=plans();
+ deleted.objects=deleted.objects.filter(p=>p.id!=='b');
+ const withoutPath=constructionView(root,'world',deleted);
+ assert.equal(withoutPath.block(1,64,0,stone),deep);
+ assert.equal(withoutPath.block(2,64,0,brick),brick);
+ assert.equal(constructionView(root,'world',plans()),null);
  const cells=new Uint32Array(4096);
  cells.set([1,2,3,4]);
  both.generated.section(0,0,4,cells,[air,ground,stone,brick,glass],state=>palette.indexOf(state),new Set([2]));
  assert.deepEqual(Array.from(cells.slice(0,4)),[0,0,3,4]);
+});
+
+test('deleting a plan removes its authored layer and undo and redo update the effective world',t=>{
+ const root=workspace(t),service=planningService(root,()=>[],()=>'world');
+ const create=()=>service.execute('save_plan',{points:[[0,0],[8,0],[8,8],[0,8]]}).selected_id;
+ const lower=create(),upper=create();
+ saveRecord(root,record(1,'foundation',[change(0,stone,brick)],{plan_id:lower}));
+ saveRecord(root,record(2,'floor',[change(0,brick,wood),change(1,air,wood)],{plan_id:upper}));
+ saveRecord(root,record(3,'external',[change(2,stone,brick)],{plan_id:'other-project'}));
+ const removed=service.execute('delete_plan',{plan_id:upper});
+ assert.ok(removed.removed_plan_ids.includes(upper));
+ const view=constructionView(root,'world',service.read());
+ assert.equal(view.block(0,64,0,wood),brick);
+ assert.equal(view.block(1,64,0,wood),air);
+ assert.equal(view.block(1,64,0,glass),glass);
+ assert.equal(view.block(2,64,0,brick),brick);
+ assert.equal(constructionView(root,'world',service.execute('undo_plan',{})),null);
+ assert.equal(constructionView(root,'world',service.execute('redo_plan',{})).block(0,64,0,wood),brick);
+});
+
+test('removing and restoring a draft only affects its own blocks within the same plan',async t=>{
+ const root=workspace(t),planner={read:()=>plans()};
+ const folder=name=>{const dir=path.join(root,name);fs.mkdirSync(dir,{recursive:true});return dir;};
+ const meta={bounds:[0,63,0,15,79,15]};
+ const d={id:'upper',schema:2,label:'Upper',base_region_id:'base',world_uuid:'world',plan_id:'a',revision:1,changes:{},base_cells:{},created_at:'2026-01-01'};
+ write(root,['drafts','upper.json'],d);
+ saveRecord(root,record(1,'lower',[change(0,stone,brick)],{plan_id:'a'}));
+ saveRecord(root,record(2,'upper',[change(0,brick,wood),change(1,air,wood)],{plan_id:'a'}));
+ const service=designService({folder,read:file=>JSON.parse(fs.readFileSync(file,'utf8')),readRegionMetadata:()=>meta,currentRegion:()=>null,planning:planner});
+ assert.equal((await service.execute('delete_draft',{draft_id:d.id})).deleted,true);
+ assert.equal((await service.execute('list_drafts',{})).length,0);
+ const view=constructionView(root,'world',plans());
+ assert.equal(view.block(0,64,0,wood),brick);
+ assert.equal(view.block(1,64,0,wood),air);
+ assert.equal(view.block(1,64,0,glass),glass);
+ assert.equal((await service.execute('restore_draft',{})).id,d.id);
+ assert.equal((await service.execute('list_drafts',{})).length,1);
+ assert.equal(constructionView(root,'world',plans()),null);
 });

@@ -9,12 +9,18 @@ const AIR='minecraft:air';
 const tileOf=(x,z)=>Math.floor(x/TILE_SIZE)+','+Math.floor(z/TILE_SIZE);
 const coord=(x,y,z)=>(y+64)*PLANE+(z&31)*TILE_SIZE+(x&31);
 const manifestName='generated-construction.json';
+const sources=new Map();
 
 export function readGeneratedConstruction(root,worldUuid){
  const base=path.join(root,'authoring'),file=path.join(base,manifestName);
+ const stat=fs.statSync(file,{throwIfNoEntry:false});
+ if(!stat){sources.delete(root);return null;}
+ const cached=sources.get(root);
+ const signature=[stat.mtimeMs,stat.size,worldUuid].join(':');
+ if(cached?.signature===signature)return cached.source;
  let data;
  try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){if(error.code==='ENOENT')return null;throw error;}
- if(data.world_uuid!==worldUuid)return null;
+ if(data.world_uuid!==worldUuid){sources.set(root,{signature,source:null});return null;}
  const {revision,plans,palette,tiles,restores={},minecraft=baselineMinecraft}=data;
  if(data.schema!==1||!/^[0-9a-f]{64}$/.test(revision)||!Array.isArray(plans)||plans[0]!==null||
     plans.length>256||!plans.slice(1).every(plan=>/^[a-zA-Z0-9-]{1,99}$/.test(plan))||
@@ -33,7 +39,7 @@ export function readGeneratedConstruction(root,worldUuid){
  for(const sections of Object.values(restores))if(!Array.isArray(sections)||
   !sections.every(y=>Number.isInteger(y)&&y>=-4&&y<=19))throw Error('生成内容的恢复层无效');
  const folder=path.join(base,'generated-construction',revision);
- return {revision,planTiles,project(hidden){
+ const source={revision,planTiles,project(hidden){
   const ownerHidden=plans.map(plan=>hidden.has(plan)),affected=new Set();
   for(const plan of hidden)for(const key of planTiles.get(plan)??[])affected.add(key);
   if(!affected.size)return null;
@@ -99,4 +105,6 @@ export function readGeneratedConstruction(root,worldUuid){
    restoreSections:(cx,cz)=>affected.has(tileOf(cx*16,cz*16))?restores[cx+','+cz]??[]:[]
   };
  }};
+ sources.set(root,{signature,source});
+ return source;
 }

@@ -74,7 +74,7 @@
      <span id="view-badge">地图总览</span>
      <div class="viewport-actions">
       <button id="locate-position" type="button" title="按世界坐标定位">定位坐标</button>
-      <div class="viewport-switches" id="detail-switches" hidden><label title="显示网格 G"><input id="grid" type="checkbox"><svg class="icon"><use href="#i-grid"/></svg></label><label title="区域边框"><input id="outline" type="checkbox"><svg class="icon"><use href="#i-box"/></svg></label></div>
+      <div class="viewport-switches" id="detail-switches" hidden><button id="scene-lighting-button" type="button" popovertarget="scene-lighting" title="调整日夜与光影">场景光照</button><label title="显示网格 G"><input id="grid" type="checkbox"><svg class="icon"><use href="#i-grid"/></svg></label><label title="区域边框"><input id="outline" type="checkbox"><svg class="icon"><use href="#i-box"/></svg></label></div>
      </div>
     </div>
     <div id="view" tabindex="-1">
@@ -133,6 +133,7 @@
    <button id="save-plan" type="button">保存规划</button>
    <button id="delete-plan" type="button">删除规划</button>
    <button id="plan-detail" type="button">进入三维细化</button>
+   <button id="plan-sites" type="button">推荐建筑落点</button>
   </div></div></section><section id="layer-settings" class="property-section"><h3>图层管理</h3><label>图层名称<input id="layer-name" value="区域规划"></label><div class="property-actions"><button id="rename-layer">重命名</button><button id="delete-layer">删除图层</button></div></section></div><div id="inspector" hidden>
    <section class="property-section"><h3>基本信息</h3><label>名称<input id="label" aria-label="对象名称"></label><div class="property-summary" id="object-summary">未选择对象</div><div class="pending-edits" id="detail-pending-edits" hidden><span>未保存修改已暂存</span><button id="discard-detail-edits" type="button">放弃修改</button></div><div class="property-actions"><button id="save-notes">保存属性</button><button id="detail-object-action">返回地图</button></div></section>
    <section class="property-section"><h3>区域范围</h3><div class="axis-labels"><span class="x">X</span><span class="y">Y</span><span class="z">Z</span></div><div class="coords"><input id="b0" type="number" aria-label="最小 X"><input id="b1" type="number" aria-label="最小 Y"><input id="b2" type="number" aria-label="最小 Z"></div><div class="coords"><input id="b3" type="number" aria-label="最大 X"><input id="b4" type="number" aria-label="最大 Y"><input id="b5" type="number" aria-label="最大 Z"></div><div class="bounds-captions"><span>上：最小坐标</span><span>下：最大坐标</span></div><button id="save">更新区域范围</button></section>
@@ -164,6 +165,20 @@
  <footer class="status-bar"><span id="status" role="status">准备就绪</span><span id="source-status">本地工程</span><span id="coordinate-status">—</span></footer>
 </div>
 <div id="menu-popup" class="menu-popup" hidden></div>
+<section id="scene-lighting" popover aria-labelledby="scene-lighting-title">
+ <h2 id="scene-lighting-title">场景光照</h2>
+ <label class="checkbox"><input id="scene-lighting-follow" type="checkbox" checked>跟随存档时间</label>
+ <div class="scene-lighting-time"><label for="scene-lighting-time">预览时间</label><output id="scene-lighting-clock" for="scene-lighting-time"></output></div>
+ <input id="scene-lighting-time" type="range" min="0" max="23999" step="1">
+ <div class="scene-lighting-presets" role="group" aria-label="时间预设">
+  <button type="button" data-day-time="0">清晨</button><button type="button" data-day-time="6000">正午</button><button type="button" data-day-time="12000">黄昏</button><button type="button" data-day-time="18000">午夜</button>
+ </div>
+ <label for="scene-lighting-effect">光影效果</label>
+ <select id="scene-lighting-effect"><option value="workbench">工坊光照</option><option value="pack">使用已选光影包</option></select>
+ <label class="checkbox" id="scene-night-vision-label"><input id="scene-night-vision" type="checkbox">夜视</label>
+ <button type="button" id="scene-lighting-packs">光影包设置</button>
+ <p id="scene-lighting-source" class="hint"></p>
+</section>
 <dialog id="image-dialog"><button id="close-image">关闭</button><img id="large-image" alt="工作台预览图片"></dialog>
 <dialog id="help-dialog" aria-labelledby="help-title"><h2 id="help-title" tabindex="-1" autofocus>编辑器操作</h2><div id="shortcut-help" role="region" aria-label="快捷键与操作说明" tabindex="0"></div><div class="dialog-actions"><button id="close-help">关闭</button></div></dialog>
 <dialog id="render-settings-dialog">
@@ -213,6 +228,25 @@
   </div>
  </form>
 </dialog>
+<dialog id="construction-analysis" aria-labelledby="analysis-title">
+ <h2 id="analysis-title"></h2>
+ <form id="analysis-form">
+  <fieldset id="site-options"><legend>建筑占地</legend>
+   <label>宽（格）<input id="site-width" type="number" min="1" max="128" value="12" required></label>
+   <label>深（格）<input id="site-depth" type="number" min="1" max="128" value="8" required></label>
+   <label><input id="site-rotate" type="checkbox" checked>允许旋转 90°</label>
+   <label><input id="site-water" type="checkbox">允许涉水</label>
+   <label>禁占区域（可多选）<select id="site-exclusions" multiple></select></label>
+  </fieldset>
+  <fieldset id="review-options"><legend>草稿检查</legend>
+   <label><input id="review-light" type="checkbox" checked>估算夜间暗点</label>
+   <label>入口脚部坐标（可选）<input id="walk-start" placeholder="X Y Z"></label>
+   <label>目标脚部坐标（每行一个）<textarea id="walk-targets" rows="2"></textarea></label>
+  </fieldset>
+  <div class="dialog-actions"><button type="button" id="analysis-close">关闭</button><button id="analysis-submit" class="accent">开始分析</button></div>
+ </form>
+ <section id="analysis-results" aria-live="polite"></section>
+</dialog>
 <dialog id="map-height-dialog">
  <form id="map-height-form">
   <h2>地图显示高度</h2>
@@ -226,6 +260,10 @@
 </dialog>
 <dialog id="projects-dialog" aria-labelledby="projects-title">
  <header class="panel-dialog-heading"><h2 id="projects-title">工程</h2><button id="start-project-form" type="button" class="accent">新建工程</button></header>
+ <div class="project-list-filters" role="group" aria-label="工程列表筛选">
+  <button id="projects-visible" type="button" aria-pressed="true">显示中</button>
+  <button id="projects-hidden" type="button" aria-pressed="false">已隐藏</button>
+ </div>
  <ul id="project-list" aria-label="已有工程"></ul>
  <p id="projects-error" role="alert"></p>
  <div class="dialog-actions"><button id="projects-close" type="button">关闭</button></div>

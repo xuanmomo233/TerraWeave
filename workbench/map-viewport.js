@@ -192,6 +192,17 @@ export class MapViewport{
    const b=planBounds(p),label=mapToScreen([(b[0]+b[2])/2,(b[1]+b[3])/2],this.view,w,h);c.font=(theme?.font??12)+'px Segoe UI,Microsoft YaHei';c.textAlign='center';c.lineWidth=4;c.strokeStyle=theme?.outline??'#111a24';c.strokeText(p.name,label[0],label[1]-10);c.fillStyle=(selected?theme?.text:theme?.muted)??(selected?'#e7f2ff':'#b9cce3');c.fillText(p.name,label[0],label[1]-10);
   }
   // Leave room for the fullscreen button in the interactive viewport.
+  const report=this.siteReport;
+  if(!capture&&report&&report.plan_id===this.planning?.selected_id&&report.planning_revision===this.planning.revision&&report.world_revision===this.info?.revision){
+   c.save();c.strokeStyle='#ffe49a';c.fillStyle='rgba(255,210,80,.22)';c.lineWidth=2;
+   report.candidates.forEach(({bounds:[x,z,X,Z]},i)=>{
+    const corners=[[x,z],[X+1,z],[X+1,Z+1],[x,Z+1]].map(p=>mapToScreen(p,this.view,w,h));
+    c.beginPath();corners.forEach(([u,v],j)=>j?c.lineTo(u,v):c.moveTo(u,v));c.closePath();c.fill();c.stroke();
+    const [u,v]=mapToScreen([(x+X+1)/2,(z+Z+1)/2],this.view,w,h);
+    c.save();c.fillStyle='#fff';c.textAlign='center';c.fillText(String(i+1),u,v);c.restore();
+   });
+   c.restore();
+  }
   const compassInset=capture?38:66;
   c.save();c.translate(w-compassInset,40);c.rotate(this.view.rotation*Math.PI/180);c.fillStyle='#8fbfff';c.beginPath();c.moveTo(0,-15);c.lineTo(-5,7);c.lineTo(5,7);c.closePath();c.fill();c.rotate(-this.view.rotation*Math.PI/180);c.font=(theme?.font??12)+'px Segoe UI';c.textAlign='center';c.fillText('N',0,-22);c.restore();
   const length=2**Math.floor(Math.log2(this.view.scale*90)),pixels=length/this.view.scale;c.strokeStyle='#c1d2e7';c.lineWidth=2;c.beginPath();c.moveTo(18,h-22);c.lineTo(18+pixels,h-22);c.stroke();c.fillStyle=theme?.muted??'#a0b4cc';c.font=(theme?Math.round(theme.font*.92):11)+'px Segoe UI';c.textAlign='left';c.fillText(length>=1000?(length/1000).toFixed(1)+' km':length+' m',18,h-30);c.restore();

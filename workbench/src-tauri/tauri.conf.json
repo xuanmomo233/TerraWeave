@@ -1,6 +1,6 @@
 {
   "productName": "织境工坊",
-  "version": "0.7.11",
+  "version": "0.7.12",
   "identifier": "io.terraweave.workbench",
   "build": {
     "beforeDevCommand": "npm run dev",

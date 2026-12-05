@@ -4,21 +4,30 @@ import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {diffChanges,editOverlay,keyOf,draftPatch,replayDraftPatch,inside} from './design-core.mjs';
 import {constructionWindowKey,planBounds} from './planning-core.mjs';
+import {reviewPositions,reviewJunctions} from './structure-review.mjs';
+import {reviewDraft} from './draft-review.mjs';
+import {bridgeAxisSchema,resolveBridgeAxis} from './bridge-axis.mjs';
+import {componentSchema,validateComponents} from './component-review.mjs';
+import {deletedDraftIds,deletedDraftSuffix} from './project-store.mjs';
 
 const integer={type:'integer'},id={type:'string'},state={type:'string'},bounds={type:'array',items:integer,minItems:6,maxItems:6};
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const block=schema({x:integer,y:integer,z:integer,state},['x','y','z','state']);
+const point={type:'array',items:integer,minItems:3,maxItems:3};
 const previewOptions=schema({mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'}},[]);
 export const DESIGN_TOOLS=[
- {name:'create_draft',description:'Create a sparse world-scale design for a planning object or continuous scene. Only edited coordinates acquire baselines; no full-map voxel capture is needed.',inputSchema:schema({region_id:id,plan_id:id,label:{type:'string'},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},[])},
+ {name:'review_draft',description:'只读验收草稿修订及相邻存档方块。可提供脚部格坐标检查步行路线，lighting 启用常见光源估算。',inputSchema:schema({draft_id:id,draft_revision:integer,walk_start:point,walk_targets:{type:'array',items:point,maxItems:32},lighting:{type:'boolean'}},['draft_id','draft_revision']),annotations:{readOnlyHint:true}},
+ {name:'create_draft',description:'Create a sparse world-scale design for a planning object or continuous scene. Bridge drafts can persist a planned bridge_axis for automatic review.',inputSchema:schema({region_id:id,plan_id:id,label:{type:'string'},bridge_axis:bridgeAxisSchema,component_checks:componentSchema,focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},[])},
  {name:'list_drafts',description:'List saved design drafts and their current revisions.',inputSchema:schema({include_archived:{type:'boolean'}}),annotations:{readOnlyHint:true}},
  {name:'archive_draft',description:'Archive or restore a design without deleting its authored data.',inputSchema:schema({draft_id:id,archived:{type:'boolean'}},['draft_id'])},
- {name:'delete_draft',description:'Delete a design object and collect unreferenced previews. Existing world blocks are not removed.',inputSchema:schema({draft_id:id},['draft_id'])},
- {name:'update_draft',description:'Save a design name, notes and visibility without duplicating block data.',inputSchema:schema({draft_id:id,label:{type:'string'},notes:{type:'string'},visible:{type:'boolean'}},['draft_id'])},
+ {name:'delete_draft',description:'Remove a design and its owned blocks from the workbench view. The design can be restored.',inputSchema:schema({draft_id:id},['draft_id'])},
+ {name:'restore_draft',description:'Restore a deleted design and its owned blocks to the workbench view. Defaults to the most recent deletion.',inputSchema:schema({draft_id:id})},
+ {name:'update_draft',description:'Save draft metadata or its bridge_axis inspection specification. Pass null to remove the bridge specification.',inputSchema:schema({draft_id:id,label:{type:'string'},notes:{type:'string'},visible:{type:'boolean'},component_checks:componentSchema,bridge_axis:{anyOf:[bridgeAxisSchema,{type:'null'}]}},['draft_id'])},
  {name:'undo_draft',description:'Undo a draft edit and optionally display its saved revision. No world writes.',inputSchema:schema({draft_id:id,preview:previewOptions},['draft_id'])},
  {name:'redo_draft',description:'Redo a draft edit and optionally display its saved revision. No world writes.',inputSchema:schema({draft_id:id,preview:previewOptions},['draft_id'])},
  {name:'edit_draft',description:'Change or fill draft blocks using their saved world version. Optionally display the saved revision in the same request. No world writes. reset clears the draft overlay.',inputSchema:schema({draft_id:id,blocks:{type:'array',items:block,maxItems:16384},fill:schema({bounds,state},['bounds','state']),reset:{type:'boolean'},preview:previewOptions},['draft_id'])},
  {name:'inspect_draft',description:'Read draft revision, changed coordinates, before/after block states and added/replaced/removed counts.',inputSchema:schema({draft_id:id,offset:integer,limit:integer},['draft_id']),annotations:{readOnlyHint:true}},
+ {name:'review_draft_junctions',description:'只读检查指定草稿修订的半砖和整砖接缝。level 检查平台齐平，half_step 检查有意的半格过渡，support 检查下方构件与上方构件接触。按同一草稿叠加存档，未知形状单独报告。',inputSchema:schema({draft_id:id,draft_revision:integer,checks:{type:'array',minItems:1,maxItems:256,items:schema({kind:{type:'string',enum:['level','half_step','support']},a:point,b:point},['kind','a','b'])}},['draft_id','draft_revision','checks']),annotations:{readOnlyHint:true}},
  {name:'preview_draft',description:'Display a design at a world-coordinate focus. With reveal_changes in diff mode, a hidden design can show its comparison markers while its target blocks stay hidden.',inputSchema:schema({draft_id:id,mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'},expected_region_id:id,reuse_preview_id:id},['draft_id'])},
  {name:'export_draft',description:'Freeze a draft revision and its before-states as a JSON file for the independent world-writer MCP.',inputSchema:schema({draft_id:id},['draft_id'])},
  {name:'list_history',description:'List persisted world edit history with undo/redo availability.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
@@ -28,6 +37,7 @@ export function designService(ctx){
  const {folder,atomic,read,readRegion,readRegionMetadata,currentRegion,currentWorldRevision,currentConstruction,exportWorldUuid,snapshotPins,saveSnapshot,savePreview,displayRegion,readSavedPositions,normalizeState,prepareBlockAssets,validateBounds,validateEdits,planning,captureDetail}=ctx;
  const valid=id=>typeof id==='string'&&/^[a-zA-Z0-9-]{1,99}$/.test(id);
  function file(group,id){if(!valid(id))throw Error('Invalid '+group+' identity');return path.join(folder(group),id+'.json');}
+ function deletedFile(id){if(!valid(id))throw Error('Invalid draft identity');return path.join(folder('drafts'),id+deletedDraftSuffix);}
  function draft(id){
   try{return read(file('drafts',id));}
   catch(error){
@@ -41,7 +51,7 @@ export function designService(ctx){
   if(d.visible===false||d.archived)return false;
   const entityId=d.plan_id?undefined:(base??readRegionMetadata(d.base_region_id)).entity_id;
   const parent=state.objects.find(p=>d.plan_id?p.id===d.plan_id:entityId&&p.detail_entity_id===entityId);
-  return !parent||parent.visible!==false&&state.layers.find(l=>l.id===parent.layer_id)?.visible!==false;
+  return parent?parent.visible!==false&&state.layers.find(l=>l.id===parent.layer_id)?.visible!==false:!d.plan_id;
  }
  const describe=(d,base=baseFor(d),plans)=>{
   const region=readRegionMetadata(d.base_region_id);
@@ -152,7 +162,16 @@ export function designService(ctx){
   return {...shown,diff:undefined,changed_positions:diff.total,preview_context_reused:contextReused};
  }
  async function execute(name,args){
+  if(name==='review_draft'){
+   const d=draft(args.draft_id);
+   if(d.revision!==args.draft_revision)throw Error('草稿修订已变化，请重新打开验收');
+   const world=ctx.reviewWorld(d.world_uuid),version=readRegionMetadata(d.base_region_id).minecraft;
+   return {draft_id:d.id,draft_revision:d.revision,world_revision:world.revision,minecraft:version,
+    ...reviewDraft(d.changes,world.block,version,{...args,components:d.component_checks,bridgeAxis:d.bridge_axis&&resolveBridgeAxis(d.bridge_axis,planning)})};
+  }
   if(name==='create_draft'){
+   if(args.component_checks!==undefined)validateComponents(args.component_checks);
+   if(args.bridge_axis!==undefined)resolveBridgeAxis(args.bridge_axis,planning);
    let base,plan,baseReused=false;
    if(args.focus&&(!Array.isArray(args.focus)||args.focus.length!==3||!args.focus.every(Number.isFinite)))throw Error('Invalid design focus');
    if(args.plan_id){
@@ -181,19 +200,47 @@ export function designService(ctx){
    }
    if(base.region.source==='design_draft')throw Error('Create the draft from a real-world region');
    const label=args.label??(plan?plan.name:base.region.label)+' · 设计';if(typeof label!=='string'||!label.trim()||label.length>120)throw Error('Draft label must contain 1..120 characters');
-   const p=plan?planBounds(plan):null,sparse=!!plan||base.region.transient,d={id:randomUUID(),label,base_region_id:base.region.id,world_uuid:base.region.world_uuid,bounds:sparse?[-30000000,-64,-30000000,30000000,319,30000000]:base.region.bounds,revision:1,changes:{},applied_states:{},created_at:new Date().toISOString(),updated_at:new Date().toISOString(),...(sparse?{schema:2,plan_id:plan?.id,plan_bounds:p,base_cells:{},focus:args.focus??[(base.region.bounds[0]+base.region.bounds[3])/2,(base.region.bounds[1]+base.region.bounds[4])/2,(base.region.bounds[2]+base.region.bounds[5])/2]}:{})};atomic(file('drafts',d.id),d);return {...describe(d),base_reused:baseReused};
+   const p=plan?planBounds(plan):null,sparse=!!plan||base.region.transient,d={id:randomUUID(),label,base_region_id:base.region.id,world_uuid:base.region.world_uuid,bounds:sparse?[-30000000,-64,-30000000,30000000,319,30000000]:base.region.bounds,revision:1,changes:{},applied_states:{},created_at:new Date().toISOString(),updated_at:new Date().toISOString(),...(args.component_checks?.length?{component_checks:args.component_checks}:{}),...(args.bridge_axis?{bridge_axis:args.bridge_axis}:{}),...(sparse?{schema:2,plan_id:plan?.id,plan_bounds:p,base_cells:{},focus:args.focus??[(base.region.bounds[0]+base.region.bounds[3])/2,(base.region.bounds[1]+base.region.bounds[4])/2,(base.region.bounds[2]+base.region.bounds[5])/2]}:{})};atomic(file('drafts',d.id),d);return {...describe(d),base_reused:baseReused};
   }
   if(name==='list_drafts'){
    const plans=planning.read();
    return all('drafts').filter(d=>args.include_archived||!d.archived).map(d=>describe(d,undefined,plans));
   }
-  if(name==='update_draft'){const d=draft(args.draft_id),label=args.label??d.label,notes=args.notes??d.notes??'',visible=args.visible??d.visible??true;if(typeof label!=='string'||!label.trim()||label.length>120||typeof notes!=='string'||notes.length>10000)throw Error('Invalid draft name or notes');if(label===d.label&&notes===(d.notes??'')&&visible===(d.visible??true))return describe(d);const next={...d,label,notes,visible,revision:d.revision+1,updated_at:new Date().toISOString()};atomic(file('drafts',d.id),next);return describe(next);}
+  if(name==='update_draft'){
+   const d=draft(args.draft_id),label=args.label??d.label,notes=args.notes??d.notes??'',visible=args.visible??d.visible??true;
+   if(typeof label!=='string'||!label.trim()||label.length>120||typeof notes!=='string'||notes.length>10000)throw Error('Invalid draft name or notes');
+   const axis=args.bridge_axis===undefined?d.bridge_axis:args.bridge_axis;
+   if(args.component_checks!==undefined)validateComponents(args.component_checks);
+   const components=args.component_checks??d.component_checks??[];
+   const sameComponents=JSON.stringify(components)===JSON.stringify(d.component_checks??[]);
+   if(args.bridge_axis!=null)resolveBridgeAxis(axis,planning);
+   if(sameComponents&&label===d.label&&notes===(d.notes??'')&&visible===(d.visible??true)&&JSON.stringify(axis??null)===JSON.stringify(d.bridge_axis??null))return describe(d);
+   const next={...d,label,notes,visible,revision:d.revision+1,updated_at:new Date().toISOString()};
+   if(axis)next.bridge_axis=axis;else delete next.bridge_axis;
+   if(components.length)next.component_checks=components;else delete next.component_checks;
+   atomic(file('drafts',d.id),next);return describe(next);
+  }
   if(name==='archive_draft'){const d={...draft(args.draft_id),archived:args.archived??true,updated_at:new Date().toISOString()};atomic(file('drafts',d.id),d);return describe(d);}
   if(name==='delete_draft'){
    const d=draft(args.draft_id);
+   const removed=deletedFile(d.id);
+   if(fs.existsSync(removed))throw Error('已存在同名的删除记录');
+   fs.renameSync(file('drafts',d.id),removed);
+   const now=new Date();
+   fs.utimesSync(removed,now,now);
    if(currentRegion()?.draft_id===d.id)atomic(path.join(path.dirname(folder('drafts')),'current-region.json'),{id:d.base_region_id});
-   fs.unlinkSync(file('drafts',d.id));
    return {deleted:true,id:d.id};
+  }
+  if(name==='restore_draft'){
+   const root=path.dirname(folder('drafts'));
+   const id=args.draft_id??deletedDraftIds(root).map(id=>({id,at:fs.statSync(deletedFile(id),{throwIfNoEntry:false})?.mtimeMs??0}))
+    .sort((a,b)=>b.at-a.at)[0]?.id;
+   if(!id)throw Error('没有可恢复的方案');
+   const active=file('drafts',id),removed=deletedFile(id);
+   if(fs.existsSync(active)||!fs.existsSync(removed))throw Error('没有可恢复的方案');
+   const d=read(removed),result=describe(d);
+   fs.renameSync(removed,active);
+   return {...result,restored:true};
   }
   if(name==='undo_draft'||name==='redo_draft'){
    const options=requestedPreview(args.preview);
@@ -238,6 +285,14 @@ export function designService(ctx){
    const next={...d,changes,focus:d.schema===2&&blocks.length?[blocks.at(-1).x,blocks.at(-1).y,blocks.at(-1).z]:d.focus,revision:d.revision+1,undo_stack:[...(d.undo_stack??[]),patch].slice(-20),redo_stack:[],updated_at:new Date().toISOString()};
    atomic(file('drafts',d.id),next);
    return afterEdit(next,options,base);
+  }
+  if(name==='review_draft_junctions'){
+   const d=draft(args.draft_id);
+   if(d.revision!==args.draft_revision)throw Error('草稿修订已变化，请按当前修订重新检查');
+   const keys=reviewPositions(args.checks),saved=readSavedPositions(d.world_uuid,keys,{allowUnknown:true});
+   const version=readRegionMetadata(d.base_region_id).minecraft;
+   return {draft_id:d.id,draft_revision:d.revision,world_uuid:d.world_uuid,minecraft:version,
+    ...reviewJunctions(args.checks,k=>saved[k]===undefined?undefined:(d.changes[k]??saved[k]),version)};
   }
   if(name==='preview_draft')return preview(draft(args.draft_id),{...requestedPreview({mode:args.mode,focus:args.focus,keep_camera:args.keep_camera??false}),reveal_changes:args.reveal_changes,expected_region_id:args.expected_region_id,reuse_preview_id:args.reuse_preview_id,prepare:args.prepare});
   if(name==='export_draft'){

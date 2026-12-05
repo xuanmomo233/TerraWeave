@@ -10,6 +10,7 @@ import {assetRoots} from './render-packs.mjs';
 import {baselineMinecraft,completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {modelProperties} from './block-state-catalog.mjs';
+import {isGlassPane,paneModelState} from './glass-pane.mjs';
 const assets=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../assets/minecraft'),jsonCache=new Map(),solidCache=new Map();
 const settings=path.join(path.dirname(assets),'render-settings.json');
 let overlays=[],packRevision;
@@ -38,7 +39,7 @@ function renderHash(tile){
 export function modelTile(tx,tz,root,index=worldIndex(),construction){
  refreshModelAssets();
  if(![tx,tz].every(Number.isSafeInteger)||Math.abs(tx)>1000000||Math.abs(tz)>1000000)throw Error('Invalid model tile');const minecraft=index.minecraft??baselineMinecraft,minX=tx*32,minZ=tz*32,regions=index.regions.filter(r=>r.x*512<minX+33&&(r.x+1)*512>minX-1&&r.z*512<minZ+33&&(r.z+1)*512>minZ-1),revision=createHash('sha256').update(JSON.stringify([index.world_uuid,index.region_directory,minecraft,regions.map(r=>[r.x,r.z,r.mtime,r.size])])).update(packRevision).update(construction?.tileKey(tx,tz)??'').digest('hex'),file=path.join(root,`models-${tx}-${tz}.json`);
- const cacheVersion=8;
+ const cacheVersion=9;
  try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===cacheVersion&&old.revision===revision){old.render_hash??=renderHash(old);return old;}}catch{}
  const names=['minecraft:air'],traits=[{air:true}],ids=new Map([[names[0],0]]),chunks=new Map(),unknown=new Set();
  function idFor(state){
@@ -46,7 +47,7 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
    const air=isAir(state);
    ids.set(state,names.length);
    names.push(state);
-   traits.push({air,helper:invisible(state),solid:!air&&fullCubeOccluder(state,minecraft),kind:fluid(state),fluidOnly:!!fluidBlockKind(state)});
+   traits.push({air,helper:invisible(state),solid:!air&&fullCubeOccluder(state,minecraft),kind:fluid(state),fluidOnly:!!fluidBlockKind(state),pane:isGlassPane(state)});
   }
   return ids.get(state);
  }
@@ -102,12 +103,14 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
     }
     const state=names[cells[i]];
     if((material.fluidOnly?fluidMask:mask)===63&&!material.helper)continue;
+    const shape=material.pane?paneModelState(state,face=>names[around[face]],mask):state;
+    const model_state=shape===state?undefined:shape;
     const location=[x,y,z].join(),appearance=c.entities.get(location);
     if(appearance?.kind==='container')block_entities[location]=appearance;
     const block_entity=appearance?.kind==='container'?undefined:appearance;
     const corners=kind&&fluidMask!==63?fluidCorners(x,y,z,kind,get,minecraft):undefined;
-    const key=[cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??''].join('|');
-    if(!groups.has(key))groups.set(key,{state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,positions:[]});
+    const key=[cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??'',model_state].join('|');
+    if(!groups.has(key))groups.set(key,{state,model_state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,positions:[]});
     groups.get(key).positions.push((y+64)*1024+(z-minZ)*32+x-minX);
     visible++;
    }

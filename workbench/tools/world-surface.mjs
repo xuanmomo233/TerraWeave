@@ -10,6 +10,11 @@ import {parseNbt,readLevelNbt} from './nbt.mjs';
 export {parseNbt,readLevelNbt} from './nbt.mjs';
 
 let lastIndex;
+export function worldClock(ticks){
+ if(typeof ticks!=='bigint'&&!Number.isSafeInteger(ticks))return {day_time:null,moon_phase:0};
+ const time=BigInt(ticks);
+ return {day_time:Number((time%24000n+24000n)%24000n),moon_phase:Number((time/24000n%8n+8n)%8n)};
+}
 export function worldIndex(source=worldSource()){
  const directory=source?.error?undefined:source?.directory;
  const region_directory=directory?source.region_directory:null;
@@ -41,9 +46,12 @@ export function worldIndex(source=worldSource()){
  const initial=void_world?[x-48,z-48,x+47,z+47]:[Infinity,Infinity,-Infinity,-Infinity];
  const bounds=chunks.reduce((b,[x,z])=>[Math.min(b[0],x*16),Math.min(b[1],z*16),Math.max(b[2],x*16+15),Math.max(b[3],z*16+15)],initial);
  const minecraft=version??baselineMinecraft;
+ const clocks=directory&&data_version>=4786&&environment[0]?.[0]!==undefined
+  ?readLevelNbt(path.join(directory,'data/minecraft/world_clocks.dat'))?.data?.clocks:null;
+ const clock=worldClock(clocks?.['minecraft:overworld']?.total_ticks??meta?.DayTime);
  const revision=createHash('sha256').update(JSON.stringify([source?.world_uuid,minecraft,region_directory,regions.map(r=>[r.x,r.z,r.size,r.mtime])])).digest('hex');
  const environment_revision=level?createHash('sha256').update(JSON.stringify([revision,level.mtimeMs,level.size,environment])).digest('hex'):null;
- const index={directory,region_directory,world:source?.world,world_uuid:source?.world_uuid,paper_world_uuid:source?.paper_world_uuid,void_world,pristine_void:!!void_world&&!regionFiles.length,dimension:'minecraft:overworld',minecraft,data_version,bounds:chunks.length||void_world?bounds:null,chunk_count:chunks.length,region_count:regions.length,regions,chunks,revision,environment_revision,source:'saved_anvil_surface',limits:'Existing generated overworld only. Unknown or incomplete data stays unknown. Surface colors are a material approximation, not client lighting.'};
+ const index={directory,region_directory,world:source?.world,world_uuid:source?.world_uuid,paper_world_uuid:source?.paper_world_uuid,void_world,pristine_void:!!void_world&&!regionFiles.length,dimension:'minecraft:overworld',minecraft,data_version,bounds:chunks.length||void_world?bounds:null,chunk_count:chunks.length,region_count:regions.length,regions,chunks,revision,environment_revision,...clock,source:'saved_anvil_surface',limits:'Existing generated overworld only. Unknown or incomplete data stays unknown. Surface colors are a material approximation, not client lighting.'};
  lastIndex={stamp,index};return index;
 }
 export function savedWorldCamera(index){

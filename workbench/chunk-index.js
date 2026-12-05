@@ -1,5 +1,6 @@
 // Read-only scene index. Source JSON remains whole-file; only GPU residency streams.
 import {faceDirections,fluidKind,fluidCornerHeights} from './tools/fluid-shape.mjs';
+import {isGlassPane,paneModelState} from './tools/glass-pane.mjs';
 export const CHUNK_SIZE = 16;
 export const isAir = s => /^minecraft:(air|cave_air|void_air)$/.test(s);
 export function chunkCoord(n) { return Math.floor(n / CHUNK_SIZE); }
@@ -21,7 +22,8 @@ function indexFromTemplates(snapshot,repeats,options,templates){
     const dx=tx*w,dz=tz*depth;
     for(const [key,cells] of templates) {
       const [cx,cz]=key.split(',').map(Number);
-      chunks.push({id:`${tx}:${tz}:${key}`,column:key,cells,offset:[dx,0,dz],center:[cx*16+8+dx,cz*16+8+dz],blocks:options.cull?snapshot.blocks:null,bounds:b,context:snapshot.context_blocks,opaqueStates:options.opaqueStates});
+      chunks.push({id:`${tx}:${tz}:${key}`,column:key,cells,offset:[dx,0,dz],center:[cx*16+8+dx,cz*16+8+dz],
+        blocks:snapshot.blocks,cull:!!options.cull,bounds:b,context:snapshot.context_blocks,opaqueStates:options.opaqueStates});
     }
   }
   return {chunks,bounds:[b[0],b[1],b[2],b[3]+w*(repeats-1),b[4],b[5]+depth*(repeats-1)],
@@ -51,6 +53,27 @@ export function wantedChunks(index,x,z,radius=32,maxChunks=36) {
 export function cellsInChunk(c,cap=Infinity,min=-Infinity) {
   const opaque=s=>c.opaqueStates?c.opaqueStates.has(s):/^minecraft:(stone|cobblestone|deepslate|tuff|calcite|dirt|grass_block|podzol|mycelium|sand|red_sand|gravel|bedrock|stone_bricks|mossy_stone_bricks|moss_block|[a-z_]+_(planks|ore|terracotta|concrete|wool))(?=\[|$)/.test(s??'');
   const fluid=s=>/^minecraft:(water|lava)(?=\[|$)/.exec(s??'')?.[1];
-  const visible=a=>{if(!c.blocks)return true;const neighbors=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(d=>{const p=a.p.map((v,i)=>v+d[i]);return p[1]<min||p[1]>cap?null:c.blocks[p.join(',')];});if(opaque(a.state))return !neighbors.every(opaque);const f=fluid(a.state);return !f||!neighbors.every(s=>fluid(s)===f||opaque(s));};
-  return c.cells.filter(a=>a.p[1]<=cap&&a.p[1]>=min&&visible(a)).map(a=>{const p=a.p.map((v,i)=>v+c.offset[i]),get=(x,y,z)=>{const key=[x,y,z].join(',');return c.blocks?.[key]??c.context?.[key]??null;},kind=fluidKind(a.state);let mask=0,fluidMask=0;if(c.blocks)for(let f=0;f<6;f++){const d=faceDirections[f],y=a.p[1]+d[1],cut=y<min&&min>(c.bounds?.[1]??-Infinity)||y>cap&&cap<(c.bounds?.[4]??Infinity),s=cut?null:get(a.p[0]+d[0],y,a.p[2]+d[2]);if(opaque(s))mask|=1<<f;if(opaque(s)||kind&&fluidKind(s)===kind)fluidMask|=1<<f;}return {p,k:p.join(','),s:a.state,block_entity:a.block_entity,mask,fluid_mask:fluidMask,fluid_corners:kind&&c.blocks?fluidCornerHeights(...a.p,kind,get,opaque):undefined};});
+  const visible=a=>{if(!c.cull)return true;const neighbors=faceDirections.map(d=>{const p=a.p.map((v,i)=>v+d[i]);return p[1]<min||p[1]>cap?null:c.blocks[p.join(',')];});if(opaque(a.state))return !neighbors.every(opaque);const f=fluid(a.state);return !f||!neighbors.every(s=>fluid(s)===f||opaque(s));};
+  return c.cells.filter(a=>a.p[1]<=cap&&a.p[1]>=min&&visible(a)).map(a=>{
+    const p=a.p.map((v,i)=>v+c.offset[i]),kind=fluidKind(a.state),pane=isGlassPane(a.state);
+    const get=(x,y,z)=>{const key=`${x},${y},${z}`;return c.blocks[key]??c.context?.[key]??null;};
+    let mask=0,fluidMask=0,modelState=a.state;
+    if(c.cull||pane){
+      const [x,y,z]=a.p;
+      const neighborAt=face=>{
+        const [dx,dy,dz]=faceDirections[face];
+        const cut=y+dy<min&&min>c.bounds[1]||y+dy>cap&&cap<c.bounds[4];
+        return cut?null:get(x+dx,y+dy,z+dz);
+      };
+      for(let face=0;face<faceDirections.length;face++){
+        const state=neighborAt(face);
+        const solid=opaque(state);
+        if(solid)mask|=1<<face;
+        if(c.cull&&(solid||kind&&fluidKind(state)===kind))fluidMask|=1<<face;
+      }
+      if(pane)modelState=paneModelState(a.state,neighborAt,mask);
+    }
+    return {p,k:p.join(','),s:a.state,model_state:modelState===a.state?undefined:modelState,block_entity:a.block_entity,
+      mask:c.cull?mask:0,fluid_mask:fluidMask,fluid_corners:kind&&c.cull?fluidCornerHeights(...a.p,kind,get,opaque):undefined};
+  });
 }

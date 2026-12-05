@@ -4,15 +4,15 @@ Minecraft 地图规划与创作工作台。先在整张世界地图上划分区�
 
 ## 下载
 
-当前桌面版本 [v0.7.11](https://github.com/xuanmomo233/TerraWeave/releases/tag/v0.7.11)。
+当前桌面版本 [v0.7.12](https://github.com/xuanmomo233/TerraWeave/releases/tag/v0.7.12)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.11/TerraWeave-0.7.11-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.11/TerraWeave-0.7.11-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.12/TerraWeave-0.7.12-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.12/TerraWeave-0.7.12-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
 | [TerraWeave.jar 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.2.0/TerraWeave.jar) | 所有已验收的 Paper 版本共用同一份 JAR |
 
-v0.7.11 新增「文件 → 模型库」。可导入 Blockbench 4.x 或 5.x 的 `.bbmodel`，预览和播放动画，再将模型作为工程摆件放到三维场景中。建筑改动可在 Java 1.20.1 至 26.3 之间转换。需要向 Paper 写入方块时可使用 TerraWeave 插件 1.2.0。
+v0.7.12 扩展了 MCP 的材质包、光影包和视图控制。视角移动加载新图块时会保留上一帧光影，光影预览和截图都由光影包计算夜视效果。此版本还加入了地形生成、建筑选址与草稿验收工具。需要向 Paper 写入方块时可使用 TerraWeave 插件 1.2.0。
 
 ## 启动与目录
 
@@ -115,6 +115,10 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 - 总览与导航：`world_map_info`、`world_map_tile`、`world_surface_at`、`open_map`、`browse_world`、`open_plan_detail`。
 - 全景三维：`world_scene_info`、`world_model_tile`、`open_world_scene`、`get_scene_view`、`capture_world_scene`、`inspect_captured_scene`。`get_scene_view` 读取用户当前相机；`capture_world_scene` 未指定角度时保存当前视角。全景及精细窗口截图均支持 `show_invisible` 控制屏障图标。`world_volume_tile` 仅作为粗体块空间分析接口，不用于实景画面。
+- 当前三维视图可用 `set_scene_camera` 设置世界坐标 `position` 和 `target`，并用 `expected_view_id` 校验当前标签。`get_scene_lighting` 读取预览设置、光影状态和实际显示帧的夜视状态。`set_scene_lighting` 按需设置 `day_time`、`pack` 和 `night_vision`，其中 `day_time: null` 恢复跟随存档时间。
+- `render_settings` 列出已安装的材质包和光影包。`set_resource_packs` 按从低到高的优先级应用 `pack_order`，空列表恢复原版材质。`set_shader_pack` 选择光影包 ID 或 `off`，`get_render_state` 核对桌面窗口实际加载的配置。
+- `set_map_view` 立即打开指定中心、缩放、旋转和切片的地图。`set_scene_options` 控制三维预览模式、规划叠加、屏障标识，以及局部窗口的高度范围、网格和选区框。用 `get_scene_view` 读取当前视图选项和局部窗口高度范围。
+- `capture_current_view` 保存当前三维画面。传入 `include_image: false` 时，工具只返回截图的文件路径和元数据。
 - 规划：`planning_state`、`create_layer`、`update_layer`、`save_plan`、`select_plan`、`inspect_plan`、`delete_plan`、`delete_layer`、`undo_plan`、`redo_plan`。
 - 已有局部数据：`list_regions`、`open_region`、`refresh_region`。`entity_id` 是稳定对象 ID，`id` 是具体保留版本；局部窗口大小属于渲染实现，不限制地图规划。
 - 精确讨论：`inspect_region`、`read_region_blocks`；有意义的旧版本用 `save_checkpoint` 固定。

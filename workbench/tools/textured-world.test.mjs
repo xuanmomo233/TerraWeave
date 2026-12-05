@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {test} from 'node:test';
 import * as THREE from 'three';
 import {TexturedWorld} from '../textured-world.js';
 import {OfflineIrisView} from '../offline-iris-view.js';
+import {applySceneLighting,clockLabel,effectiveDayTime,readPreviewLighting,savePreviewLighting} from '../scene-lighting.js';
 import {chooseRenderCapacity,DEFAULT_RENDER_CAPACITY} from '../render-capacity.js';
 import {buildState,materialSettings,modelFaceTint} from '../model-terrain.js';
 import {textureAnimation,textureFrame} from '../texture-animation.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
+import {cellsInChunk,makeIndex,patchLocalIndex} from '../chunk-index.js';
+import {affectedChunkColumns,snapshotDelta} from '../snapshot-delta.js';
 
 test('lily pads keep their tinted, cutout surface instead of a missing-model cube',async()=>{
  const face={texture:'#leaf',tintindex:0};
@@ -84,6 +88,37 @@ test('vanilla translucent blocks preserve partial texture alpha',()=>{
  }
  assert.equal(materialSettings('glass').transparent,false);
  assert.equal(materialSettings('grass_block').transparent,false);
+});
+
+test('a pane without direction data joins its frame and neighboring pane across a chunk edge',async()=>{
+ const pane='minecraft:glass_pane',wood='minecraft:dark_oak_planks';
+ const disconnected='minecraft:glass_pane[east=false,north=false,south=false,west=false]';
+ const snapshot={minecraft:'1.20.1',bounds:[15,64,0,17,64,2],blocks:{
+  '15,64,0':pane,'16,64,0':pane,'17,64,0':wood,
+  '15,64,1':disconnected,'16,64,1':pane+'[east=false]',
+  '17,64,1':wood,'17,64,2':pane,
+ },context_blocks:{'14,64,0':wood,'18,64,0':'minecraft:air'}};
+ const find=(index,key)=>index.chunks.flatMap(chunk=>cellsInChunk(chunk)).find(cell=>cell.k===key);
+ const options={cull:true,opaqueStates:new Set([wood])};
+ const index=makeIndex(snapshot,1,options),first=find(index,'15,64,0');
+ assert.equal(first.s,pane);
+ assert.equal(first.model_state,pane+'[east=true,south=true,west=true]');
+ assert.equal(find(index,'15,64,1').model_state,undefined);
+ assert.equal(find(index,'16,64,1').model_state,pane+'[east=false,north=true,west=true]');
+ const edited={...snapshot,blocks:{...snapshot.blocks,'16,64,0':'minecraft:air','15,64,1':'minecraft:air'}};
+ const patched=patchLocalIndex(index,edited,affectedChunkColumns(snapshotDelta(snapshot,edited)),options.opaqueStates);
+ assert.equal(find(patched,'15,64,0').model_state,pane+'[west=true]');
+ assert.equal(snapshot.blocks['15,64,0'],pane);
+ const parts=await buildState(first.model_state,{
+  readJson:name=>JSON.parse(fs.readFileSync(new URL('..'+name,import.meta.url))),
+  makeMaterial:sprite=>({sprite}),
+ });
+ const bounds=new THREE.Box3();
+ for(const {geometry} of parts){geometry.computeBoundingBox();bounds.union(geometry.boundingBox);geometry.dispose();}
+ assert.equal(bounds.min.x,0);
+ assert.equal(bounds.max.x,1);
+ assert.ok(parts.some(({material})=>material.sprite==='block/glass'));
+ assert.ok(parts.some(({material})=>material.sprite==='block/glass_pane_top'));
 });
 
 test('animation honors frame rectangles, listed order, duration and interpolation',()=>{
@@ -393,19 +428,60 @@ test('complete captures retain all visible tiles even when only one fits in memo
  world.clear();
 });
 
-test('Iris ignores a parked background and cannot present a late frame after switching documents',async t=>{
+test('preview lighting preserves old preferences and saves night vision',()=>{
+ let value='{"manual":18000,"pack":true}';
+ const storage={getItem:()=>value,setItem:(_key,next)=>{value=next;}};
+ const settings=readPreviewLighting(storage);
+ assert.deepEqual(settings,{manual:18000,pack:true,night_vision:false});
+ savePreviewLighting(storage,{...settings,night_vision:true});
+ assert.deepEqual(readPreviewLighting(storage),{...settings,night_vision:true});
+});
+
+test('workbench night vision raises terrain fill without changing the sky or daylight',()=>{
+ const scene=new THREE.Scene(),fill=new THREE.HemisphereLight(),sun=new THREE.DirectionalLight();
+ scene.background=new THREE.Color();
+ applySceneLighting(scene,fill,sun,18000,'scene');
+ const sky=scene.background.getHex(),nightFill=fill.intensity,key=sun.intensity;
+ applySceneLighting(scene,fill,sun,18000,'scene',true);
+ assert.ok(fill.intensity>nightFill);
+ assert.equal(scene.background.getHex(),sky);
+ assert.equal(sun.intensity,key);
+ applySceneLighting(scene,fill,sun,18000,'scene',false);
+ assert.equal(fill.intensity,nightFill);
+ applySceneLighting(scene,fill,sun,6000,'scene');
+ const dayFill=fill.intensity;
+ applySceneLighting(scene,fill,sun,6000,'scene',true);
+ assert.equal(fill.intensity,dayFill);
+});
+
+test('manual preview time changes the sky and light without needing saved time',()=>{
+ const scene=new THREE.Scene(),fill=new THREE.HemisphereLight(),sun=new THREE.DirectionalLight();
+ scene.background=new THREE.Color();
+ assert.equal(effectiveDayTime(null,null),6000);
+ assert.equal(effectiveDayTime(0,null),0);
+ assert.equal(clockLabel(effectiveDayTime(null,18000)),'00:00');
+ applySceneLighting(scene,fill,sun,6000,'scene');
+ const sky=scene.background.getHex(),brightness=fill.intensity;
+ applySceneLighting(scene,fill,sun,18000,'scene');
+ assert.notEqual(scene.background.getHex(),sky);
+ assert.ok(fill.intensity<brightness);
+});
+
+test('Iris sends manual time and night vision to the pack without presenting a late frame after navigation',async t=>{
  const started=deferred(),finish=deferred(),requests=[],failed=[];
- const inputs={pack:{shadow_distance:8,sun_path_rotation:0},world:{world_uuid:'new',environment_revision:'day',day_time:0,chunks:[]}};
+ const inputs={pack:{shadow_distance:8,sun_path_rotation:0},world:{world_uuid:'new',environment_revision:'day',day_time:null,chunks:[]}};
  const previous=globalThis.window;
  globalThis.window={__TAURI_INTERNALS__:{invoke:async(command,args)=>{
   if(command==='workbench_call'){requests.push(args);return inputs;}
   assert.equal(command,'iris_draw');assert.equal(args.frame.eye_in_water,0);
+  assert.equal(args.frame.day_time,18000);assert.equal(args.frame.reset_history,true);
+  assert.equal(args.frame.night_vision,true);
   started.resolve();return finish.promise;
  }}};
  t.after(()=>{if(previous===undefined)delete globalThis.window;else globalThis.window=previous;});
- const iris=Object.assign(Object.create(OfflineIrisView.prototype),{shader:'sky.zip',canvas:{hidden:true},error:{},key:'local::day',
+ const iris=Object.assign(Object.create(OfflineIrisView.prototype),{shader:'sky.zip',canvas:{hidden:true},error:{},key:'sky.zip:local::day',
   say:error=>failed.push(error),atlas:{texture:{version:0},animate(){}},atlasVersion:0,start:0});
- const data={key:'local',region:{world_uuid:'new',environment_revision:'day'},camera:new THREE.PerspectiveCamera(),
+ const data={key:'local',manualDayTime:18000,nightVision:true,region:{world_uuid:'new',environment_revision:'day'},camera:new THREE.PerspectiveCamera(),
   width:4,height:4,snapshot:{bounds:[0,0,0,15,15,15],blocks:{}},chunks:{meshes:()=>[{}]},
   lod:{enabled:false,coverageKey:'9,9',info:{revision:'old-world',environment_revision:'old-night'},stateAt:()=>assert.fail('Parked block lookup')}};
  iris.show(data);await started.promise;
@@ -423,6 +499,49 @@ test('a superseded shader failure cannot suppress a queued new view',async()=>{
  iris.show({...data,key:'first'});const first=iris.pending;
  iris.show({...data,key:'second'});gate.reject(Error('Old request'));await first;await iris.pending;
  assert.deepEqual(shown,['first','second']);assert.deepEqual(errors,[]);
+});
+test('Iris keeps the last shaded frame while the same view loads new tiles',async()=>{
+ const nextFrame=deferred(),latestFrame=deferred(),otherFrame=deferred(),requests=[];
+ const region={panorama:true};
+ const iris=Object.assign(Object.create(OfflineIrisView.prototype),{
+  shader:'sky.zip',canvas:{hidden:true},error:{},say:assert.fail,
+  draw:async({key,region:frameRegion},{current})=>{
+   requests.push(key);
+   if(frameRegion!==region)await otherFrame.promise;
+   else if(key==='next tiles')await nextFrame.promise;
+   else if(key==='latest tiles')await latestFrame.promise;
+   if(!current())return;
+   iris.canvas.hidden=false;
+   iris.presented={key};
+  },
+ });
+ const data={region,lod:{enabled:true,meshes:new Map([['0,0',{}]])}};
+ iris.show({...data,key:'initial tiles'});
+ await iris.pending;
+ const initial=iris.presented;
+ iris.show({...data,key:'next tiles'});
+ const next=iris.pending;
+ iris.show({...data,key:'latest tiles'});
+ assert.equal(iris.canvas.hidden,false);
+ assert.equal(iris.presented,initial);
+ nextFrame.resolve();
+ await next;
+ assert.equal(iris.canvas.hidden,false);
+ assert.equal(iris.presented,initial);
+ latestFrame.resolve();
+ await iris.pending;
+ assert.deepEqual(iris.presented,{key:'latest tiles'});
+ assert.deepEqual(requests,['initial tiles','next tiles','latest tiles']);
+
+ iris.show({...data,region:{panorama:true},key:'latest tiles'});
+ assert.equal(iris.canvas.hidden,true);
+ assert.equal(iris.presented,null);
+ assert.deepEqual(requests,['initial tiles','next tiles','latest tiles','latest tiles']);
+ iris.setView(null);
+ otherFrame.resolve();
+ await iris.pending;
+ assert.equal(iris.canvas.hidden,true);
+ assert.equal(iris.presented,null);
 });
 test('changing construction visibility only replaces affected model tiles',async()=>{
  const reads=[];

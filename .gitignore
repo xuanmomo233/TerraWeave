@@ -1,3 +1,4 @@
+/.agents/
 workbench/node_modules/
 workbench/dist/
 workbench/native-build/

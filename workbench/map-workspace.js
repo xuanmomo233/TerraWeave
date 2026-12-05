@@ -1,5 +1,6 @@
 import {callWorkbench} from './workbench-api.js';
 import {MapViewport} from './map-viewport.js';
+import {constructionAnalysis} from './construction-analysis.js';
 import {constructionWindowKey,planBounds,planningFocusY,planningHeight} from './tools/planning-core.mjs';
 
 const $=id=>document.getElementById(id),call=callWorkbench;
@@ -75,7 +76,7 @@ export function mountMapWorkspace(context){
   return {...state,layers:items('layer',state.layers),objects:items('plan',state.objects)};
  }
  function parentOf(d){return state.objects.find(p=>p.id===d.plan_id||!d.plan_id&&d.base_entity_id&&p.detail_entity_id===d.base_entity_id);}
- function draftVisible(d){const p=parentOf(d),layer=p&&state.layers.find(l=>l.id===p.layer_id);return isVisible('draft',d)&&(!p||isVisible('plan',p))&&(!layer||isVisible('layer',layer));}
+ function draftVisible(d){const p=parentOf(d),layer=p&&state.layers.find(l=>l.id===p.layer_id);return isVisible('draft',d)&&(p?isVisible('plan',p):!d.plan_id)&&(!layer||isVisible('layer',layer));}
  function navigation(){
   if(active)return {plan:state?.selected_id};
   const opened=context.editor.requestedRegion()??context.getRegion?.(),draft=opened?.draft_id;
@@ -117,11 +118,10 @@ export function mountMapWorkspace(context){
  function syncConstruction(){
   if(!info||!state)return;
   const hidden=state.objects.filter(p=>p.visible===false||state.layers.find(l=>l.id===p.layer_id)?.visible===false).map(p=>p.id).sort();
-  const key=[state.world_uuid,...hidden].join(':');
+  const key=JSON.stringify([state.world_uuid,hidden,state.objects.map(p=>p.id).sort(),drafts.map(d=>d.id).sort()]);
   if(constructionRequest?.key===key)return;
   const request={key};
   constructionRequest=request;
-  if(!hidden.length&&!info.visibility_revision)return;
   call('world_map_info').then(next=>{
    if(constructionRequest!==request)return;
    const changed=(next.visibility_revision??'')!==(info.visibility_revision??'');
@@ -277,6 +277,7 @@ export function mountMapWorkspace(context){
   locator.className='draft-locate';locator.innerHTML=icon('pin');locator.title='定位改动'+(d.change_focus?' · '+d.change_focus.join(' / '):'');locator.setAttribute('aria-label','定位改动');locator.onclick=locate;
   const menu=(x,y)=>context.editor.showMenu([
    {label:'打开方案',action:open},
+   {label:'草稿验收',action:()=>analysis('review',d)},
    ...(d.changed_positions?[{label:'定位改动',action:locate}]:[]),
    {label:'重命名',action:()=>context.editor.openDraftAction('rename',d)},
    {label:visibility,action:toggle},
@@ -303,6 +304,7 @@ export function mountMapWorkspace(context){
    confirm:name=>run(()=>call(action==='delete'?'delete_layer':'update_layer',{layer_id:layer.id,...(action==='rename'?{name}:{})}))});
  }
  function properties(){
+  $('plan-sites').hidden=state?.objects.find(p=>p.id===state.selected_id)?.type!=='area';
   if(!state)return;const selected=state.objects.find(p=>p.id===state.selected_id);$('plan-fields').hidden=!selected;$('map-property-title').textContent=selected?label[selected.type]+'规划':'世界地图';
   $('map-world-info').textContent=info?.bounds?'已保存范围 X '+info.bounds[0]+'–'+info.bounds[2]+'\nZ '+info.bounds[1]+'–'+info.bounds[3]+'\n未知地形以斜线显示，已生成空域保持空白。':'';
   $('layer-settings').hidden = Boolean(selected);
@@ -322,6 +324,16 @@ export function mountMapWorkspace(context){
    (selected.min_y==null?'':'\n规划高度 Y '+selected.min_y+(selected.max_y===selected.min_y?'':'–'+(selected.max_y??selected.min_y)));
   $('layer-name').value=state.layers.find(l=>l.id===selectedLayer)?.name??'';
  }
+ const analysis=constructionAnalysis({call,getPlans:()=>state.objects,onSites:result=>{
+  viewport.siteReport=result;viewport.draw();
+ },locateSite:site=>{
+  const [x,z,X,Z]=site.bounds;
+  viewport.focus({points:[[x-4,z-4],[X+5,Z+5]]});
+ },locateFinding:(draft,position)=>context.editor.run(async()=>{
+  await call('preview_draft',{draft_id:draft.id,mode:'diff',focus:position,reveal_changes:true});
+  if(context.getRegion()?.draft_id===draft.id)context.locateFinding(position);
+ })});
+ $('plan-sites').onclick=()=>analysis('sites',state.objects.find(p=>p.id===state.selected_id));
  function chooseLayer(name){
   if(['buildings','roads','markers'].includes(selectedLayer))selectedLayer=name==='route'?'roads':name==='marker'?'markers':'buildings';
   if(!state.layers.some(l=>l.id===selectedLayer))selectedLayer=state.layers[0]?.id;

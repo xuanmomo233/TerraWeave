@@ -18,7 +18,7 @@ export function projectDescriptor(root,id){
 export function registeredProject(primary,id){
  if(typeof id!=='string'||!projectId.test(id))return null;
  const root=path.join(primary,'projects',id),data=projectDescriptor(root,id);
- return data?{root,id,name:data.name,created_at:data.created_at}:null;
+ return data?{root,id,name:data.name,created_at:data.created_at,hidden:data.hidden===true}:null;
 }
 
 export function startupPaths(install,env){

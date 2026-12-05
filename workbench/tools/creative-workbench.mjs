@@ -10,12 +10,13 @@ import {backupProject,restoreProjectBackup} from './project-backup.mjs';
 import {DESIGN_CONVERSION_TOOLS,designConversion} from './design-conversion.mjs';
 import {WORLD_VERSION_AUDIT_TOOL,auditWorldVersion} from './world-version-audit.mjs';
 import {TAB_VIEW_TOOLS,tabViewService} from './tab-view-service.mjs';
-import {createProject,currentProject,listProjects,primaryRoot,primaryWorld,projectFor,projectLocations,renameProject} from './project-catalog.mjs';
+import {createProject,currentProject,deleteProject,listProjects,primaryRoot,primaryWorld,projectFor,projectLocations,renameProject,setProjectHidden} from './project-catalog.mjs';
 import {writeVoidWorld} from './void-world.mjs';
 import {planBounds,planningFocusY} from './planning-core.mjs';
 import {savedDetailSnapshot,savedBlocks} from './render-context.mjs';
 import {normalizeBlockState} from './block-states.mjs';
 import {DESIGN_TOOLS,designService} from './design-service.mjs';
+import {savedChunkReader} from './render-context.mjs';
 import {projectStore,snapshotBytes} from './project-store.mjs';
 import {planningService,PLANNING_TOOLS} from './planning-service.mjs';
 import {projectModels,MODEL_TOOLS} from './project-models.mjs';
@@ -31,7 +32,8 @@ const store=projectStore(ROOT);
 const planning=planningService(ROOT,()=>store.listRegions(),()=>worldSource()?.world_uuid);
 const models=projectModels(ROOT,planning,()=>worldSource()?.world_uuid);
 const invocation=new AsyncLocalStorage();
-const metadataWrites=new Set([...PLANNING_TOOLS.filter(t=>!t.annotations?.readOnlyHint).map(t=>t.name),'save_map_view','save_workspace','update_draft','backup_project','relocate_world_source','convert_design_export','open_region','commit_tab_view']);
+const renderSettingsWrites=new Set(['save_render_settings','set_resource_packs','set_shader_pack']);
+const metadataWrites=new Set([...PLANNING_TOOLS.filter(t=>!t.annotations?.readOnlyHint).map(t=>t.name),'save_map_view','save_workspace','update_draft','backup_project','relocate_world_source','convert_design_export','open_region','commit_tab_view','set_scene_camera','set_scene_lighting','set_scene_options','set_map_view']);
 for(const tool of MODEL_TOOLS)if(!tool.annotations?.readOnlyHint)metadataWrites.add(tool.name);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -54,7 +56,12 @@ export function validateBounds(b){
 function inside(b,p){return p.every((v,i)=>v>=b[i]&&v<=b[i+3]);}
 function region(id){
  if(id===undefined){const current=read(path.join(ROOT,'current-region.json'));id=current.id;}
- if(!valid(id))throw Error('Invalid region identity');return store.decorate(read(path.join(folder('regions'),store.resolve(id)+'.json')));
+ if(!valid(id))throw Error('Invalid region identity');
+ const r=store.decorate(read(path.join(folder('regions'),store.resolve(id)+'.json')));
+ if(!Object.hasOwn(r,'day_time')){
+  try{const index=worldIndex();if(index.world_uuid===r.world_uuid)return {...r,day_time:index.day_time};}catch{}
+ }
+ return r;
 }
 export function loadRegionData(id){
  const r=region(id);if(!valid(r.snapshot_id))throw Error('Invalid snapshot identity');const bytes=fs.readFileSync(path.join(folder('snapshots'),r.snapshot_id+'.json'));
@@ -101,7 +108,7 @@ export async function desktopRequest(request,{start=true,timeout=120000,root=ROO
  const id=Date.now()+'-'+randomUUID();
  const queued=path.join(root,'requests',id+'.json'),deadline=Date.now()+timeout;
  const viewEpoch=invocation.getStore()?.viewEpoch;
- const ownsView=['display','display_cached','display_delta','select','map','world_scene'].includes(request.kind);
+ const ownsView=['display','display_cached','display_delta','select','map','world_scene','scene_camera','scene_options'].includes(request.kind);
  atomic(queued,{...request,...(ownsView&&viewEpoch?{view_epoch:viewEpoch}:{}),id,expires_at_ms:deadline});
  if(request.kind==='show')fs.writeFileSync(path.join(root,'wake-window'),'');
  const response=path.join(root,'responses',id+'.json');
@@ -157,8 +164,8 @@ async function displayRegion(r,kind='display',navigation_id,preparedSnapshot,exp
 async function loadSaved(bounds,label='地图区域',selection=bounds,metadata={}){
  validateBounds(bounds);if(bounds.some((v,i)=>i<3&&bounds[i+3]-v>=128))throw Error('Preview spans at most 128 blocks along each axis');
  if(typeof label!=='string'||label.length>120)throw Error('Region label must be at most 120 characters');
- const snapshot=savedDetailSnapshot(bounds,worldIndex());
- const pins=saveSnapshot(snapshot),r={id:randomUUID(),label,notes:metadata.notes??'',bounds:selection,loaded_bounds:bounds,...pins,world:snapshot.world,world_uuid:snapshot.uuid,minecraft:snapshot.minecraft,source:snapshot.source,world_revision:snapshot.world_revision,environment_revision:snapshot.environment_revision,unknown_chunks:snapshot.unknown_chunks,block_entity_count:snapshot.block_entity_count,block_entity_positions:snapshot.block_entity_positions,captured_at:new Date().toISOString()};
+ const index=worldIndex(),snapshot=savedDetailSnapshot(bounds,index);
+ const pins=saveSnapshot(snapshot),r={id:randomUUID(),label,notes:metadata.notes??'',bounds:selection,loaded_bounds:bounds,...pins,world:snapshot.world,world_uuid:snapshot.uuid,minecraft:snapshot.minecraft,source:snapshot.source,world_revision:snapshot.world_revision,environment_revision:snapshot.environment_revision,day_time:index.day_time,unknown_chunks:snapshot.unknown_chunks,block_entity_count:snapshot.block_entity_count,block_entity_positions:snapshot.block_entity_positions,captured_at:new Date().toISOString()};
  return displayRegion(store.commit(r,metadata.entity_id,true));
 }
 function entries(data,air=true){return Object.entries(data.snapshot.blocks).filter(([key,state])=>inside(data.region.bounds,key.split(',').map(Number))&&(air||!/^minecraft:(air|cave_air|void_air)$/.test(state)));}
@@ -208,12 +215,17 @@ function refreshTransient(r){
   plan_id:r.detail_for_plan_id,view_id:r.view_id,label:r.label,keep_camera:true
  });
 }
-function readSavedPositions(uuid,keys){
+function readSavedPositions(uuid,keys,options){
  const world=worldIndex();
  if(world.world_uuid!==uuid)throw Error('草稿属于另一个存档');
- return savedBlocks(keys,world);
+ return savedBlocks(keys,world,options);
 }
 const designs=designService({folder,atomic,read,readRegion:loadRegionData,readRegionMetadata:region,currentRegion:()=>{try{return region();}catch{return null;}},
+ reviewWorld:uuid=>{
+  const world=worldIndex();
+  if(world.world_uuid!==uuid)throw Error('草稿属于另一个存档');
+  return {revision:world.revision,block:savedChunkReader(world.directory,world.void_world).block};
+ },
  currentWorldRevision:uuid=>{const world=worldIndex();return world.world_uuid===uuid?world.revision:undefined;},
  currentConstruction:uuid=>{const world=worldIndex();return world.world_uuid===uuid?maps.construction(world):null;},
  exportWorldUuid:uuid=>{const source=worldSource();return source?.world_uuid===uuid?source.paper_world_uuid??uuid:uuid;},
@@ -264,10 +276,12 @@ TOOLS.push(
  {name:'save_editor_state',description:'Store a recoverable workspace session separately from saved designs.',inputSchema:schema({state:{type:'object'}},['state'])}
 );
 TOOLS.push(
- {name:'list_projects',description:'List separate workbench projects and their running windows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'list_projects',description:'List visible workbench projects and their running windows. Include hidden projects on request.',inputSchema:schema({include_hidden:{type:'boolean'}}),annotations:{readOnlyHint:true}},
  {name:'create_project',description:'Create a separate project with a blank map, a void world, or a selected save.',inputSchema:schema({name:{type:'string'},type:{type:'string'},directory:{type:'string'}},['name','type'])},
  {name:'project_locations',description:'Read the project folder and its separately linked world folder.',inputSchema:schema({id:{type:'string'}},['id']),annotations:{readOnlyHint:true}},
  {name:'rename_project',description:'Rename a project while preserving its identity and data.',inputSchema:schema({id:{type:'string'},name:{type:'string'}},['id','name'])},
+ {name:'set_project_hidden',description:'Hide a project from the default list or restore it. Keep the project and save files.',inputSchema:schema({id:{type:'string'},hidden:{type:'boolean'}},['id','hidden'])},
+ {name:'delete_project',description:'Permanently delete a closed project folder. External linked saves stay in their original location. Requires explicit confirmation.',inputSchema:schema({id:{type:'string'},confirmed:{type:'boolean'}},['id','confirmed']),annotations:{destructiveHint:true}},
  {name:'open_project',description:'Show the desktop window for a project.',inputSchema:schema({id:{type:'string'}},['id'])}
 );
 TOOLS.push({name:'save_world_source',description:'Set the local read-only Anvil save directory for this project.',inputSchema:schema({directory:{type:'string'}},['directory'])});
@@ -279,10 +293,16 @@ TOOLS.push(
 TOOLS.push({name:'create_void_world',description:'Create a local empty world for a project without a linked world, retaining its planning overlays.',inputSchema:schema({name:{type:'string'}},['name'])});
 TOOLS.push({name:'ui_snapshot',description:'Read editor panels in one consistent lightweight response.',inputSchema:schema({}),annotations:{readOnlyHint:true}});
 TOOLS.push({name:'render_settings',description:'List the offline workbench resource pack stack and available shader profiles.',inputSchema:schema({}),annotations:{readOnlyHint:true}});
-TOOLS.push({name:'save_render_settings',description:'Set the workbench resource pack stack from low to high priority and choose an offline shader profile.',inputSchema:schema({pack_order:{type:'array',items:{type:'string'}},shader:{type:'string'}},['pack_order','shader'])});
+const packOrder={type:'array',items:{type:'string'},maxItems:20,uniqueItems:true},shaderPack={type:'string'};
+TOOLS.push(
+ {name:'save_render_settings',description:'Set the resource pack stack, the offline shader, or both. Omitted settings are retained.',inputSchema:schema({pack_order:packOrder,shader:shaderPack})},
+ {name:'set_resource_packs',description:'Apply an ordered stack of installed resource packs from low to high priority. Pass an empty array for vanilla resources.',inputSchema:schema({pack_order:packOrder},['pack_order'])},
+ {name:'set_shader_pack',description:'Select an installed Iris shader pack by ID or use off to disable it. Check native compatibility when the current desktop window is running.',inputSchema:schema({shader:shaderPack},['shader'])},
+ {name:'get_render_state',description:'Read the resource packs and shader loaded by the current desktop window, plus the active viewport and render status.',inputSchema:schema({}),annotations:{readOnlyHint:true}}
+);
 TOOLS.push({name:'iris_pack_source',description:'Read shader programs after static compatibility checks.',inputSchema:schema({shader:{type:'string'}},['shader']),annotations:{readOnlyHint:true}});
 TOOLS.push({name:'offline_iris_inputs',description:'Read a local Iris ZIP and saved-world light, weather and biome data for resident chunks.',inputSchema:schema({shader:{type:'string'},revision:regionId,environment_revision:regionId,chunk_positions:{type:'array',items:{type:'array',items:integer}}},['shader']),annotations:{readOnlyHint:true}});
-TOOLS.push({name:'capture_current_view',description:'Capture exactly the current 3D viewport, including the saved-world background, live or draft window, materials and overlays. Preserve the current camera and document.',inputSchema:schema({width:{type:'integer'},height:{type:'integer'}})});
+TOOLS.push({name:'capture_current_view',description:'Capture exactly the current 3D viewport and preserve the camera and document. Use include_image:false to save the PNG and return only metadata and file paths.',inputSchema:schema({width:{type:'integer'},height:{type:'integer'},include_image:{type:'boolean'}})});
 function captureRecord(id){if(!valid(id))throw Error('Invalid capture identity');const dir=path.join(folder('captures'),id),r=read(path.join(dir,'capture.json'));return {...r,capture_id:id,images:r.images.map((img,i)=>({...img,path:path.join(dir,'view-'+i+'.png')}))};}
 function captureWithOwner(r){if(r.source==='minecraft_client_stream')return {...r,document_title:'客户端光影'};if(r.source==='workbench_composite_render'&&!r.region_id)return {...r,document_title:'当前完整实景'};if(['saved_anvil_volume_render','saved_anvil_textured_render'].includes(r.source))return {...r,document_title:'全景三维'};if(['saved_world_surface_and_planning','saved_world_slice_and_planning'].includes(r.source))return {...r,document_title:'地图总览'};let owner;try{owner=region(r.region_id);}catch{}return {...r,document_title:owner?.label,entity_id:owner?.entity_id};}
 function listCaptureRecords(limit){
@@ -314,9 +334,11 @@ async function execute(name,args){
   atomic(file,state);
   return {saved:true};
  }
- if(name==='list_projects')return listProjects(desktopStatus);
+ if(name==='list_projects')return listProjects(desktopStatus,{includeHidden:args.include_hidden===true});
  if(name==='project_locations')return projectLocations(args.id);
  if(name==='rename_project')return renameProject(args.id,args.name);
+ if(name==='set_project_hidden')return setProjectHidden(args.id,args.hidden);
+ if(name==='delete_project')return deleteProject(args.id,args.confirmed,desktopStatus);
  if(name==='create_project')return createProject(args);
  if(name==='open_project'){
   const project=projectFor(args.id);
@@ -364,20 +386,30 @@ async function execute(name,args){
   const spawn=[Math.floor((bounds[0]+bounds[2])/2),Math.floor(plan?planningFocusY(plan)??64:64),Math.floor((bounds[1]+bounds[3])/2)];
   return {...saveWorldSource(writeVoidWorld(ROOT,label,spawn)),plan_id:plan?.id};
  }
- if(name==='render_settings'||name==='save_render_settings'){
+ if(name==='get_render_state')return desktopRequest({kind:'render_state'},{timeout:15000});
+ if(name==='render_settings'||renderSettingsWrites.has(name)){
   let minecraft;
   try{minecraft=worldIndex().minecraft;}catch{}
   const assets=path.join(PROJECT,'assets');
-  if(name==='save_render_settings'){
+  if(renderSettingsWrites.has(name)){
+   if(args.pack_order===undefined&&args.shader===undefined)throw Error('请指定材质包顺序或光影包');
+   if(name==='set_shader_pack'&&args.shader!=='off'&&desktopStatus().running){
+    const shader=readRenderSettings(assets,minecraft).shaders.find(entry=>entry.id===args.shader);
+    if(!shader?.supported)throw Error(shader?.issues.join(' · ')||'请选择工作台支持的光影配置');
+    await desktopRequest({kind:'check_shader_pack',shader:args.shader},{start:false});
+   }
    const file=path.join(assets,'render-settings.json'),before=fs.existsSync(file)?fs.readFileSync(file,'utf8'):null;
    const result=saveRenderSettings(assets,args,minecraft);
-   if(before===fs.readFileSync(file,'utf8'))return result;
-   const roots=new Set([ROOT,...listProjects(desktopStatus).filter(p=>p.running).map(p=>p.project_directory)]);
+   const after=fs.readFileSync(file,'utf8');
+   if(before===after)return {...result,changed:false,reload_requested:0,desktop_applied:0};
+   const reload_assets=before===null||JSON.stringify(JSON.parse(before).roots)!==JSON.stringify(JSON.parse(after).roots);
+   const roots=new Set([ROOT,...listProjects(desktopStatus,{includeHidden:true}).filter(p=>p.running).map(p=>p.project_directory)]);
    if(invocation.getStore()?.origin==='desktop')roots.delete(ROOT);
-   const replies=await Promise.allSettled([...roots].map(root=>desktopRequest({kind:'render_settings_changed'},{root,start:false,timeout:15000})));
+   const replies=await Promise.allSettled([...roots].map(root=>desktopRequest({kind:'render_settings_changed',reload_assets},{root,start:false,timeout:15000})));
    const failures=replies.filter(r=>r.status==='rejected');
    if(failures.length)result.desktop_sync_error=failures.map(r=>r.reason.message).join(' · ');
-   return result;
+   return {...result,changed:true,reload_requested:replies.filter(r=>r.status==='fulfilled'&&r.value?.reload).length,
+    desktop_applied:replies.filter(r=>r.status==='fulfilled'&&r.value?.applied).length};
   }
   ensurePackAnimationMetadata(assets);
   return readRenderSettings(assets,minecraft);
@@ -429,7 +461,7 @@ async function execute(name,args){
   if(name==='delete_draft'){
    try{await desktopRequest({kind:'draft_deleted',draft_id:result.id},{start:false,timeout:3000});}
    catch(error){result.desktop_sync_error=error.message;}
-  }else if(name==='update_draft'&&args.visible!==undefined&&invocation.getStore()?.origin!=='desktop'){
+  }else if((name==='restore_draft'||name==='update_draft'&&args.visible!==undefined)&&invocation.getStore()?.origin!=='desktop'){
    await desktopRequest({kind:'planning_update'});
   }
   return result;
@@ -483,24 +515,26 @@ async function invokeTool(name,args={}){
  const tool=TOOLS.find(t=>t.name===name);if(!tool)throw Error('Unknown workbench tool');
  if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!(k in tool.inputSchema.properties)))throw Error('Invalid tool arguments');
  for(const key of tool.inputSchema.required)if(!(key in args))throw Error('Missing '+key);
- for(const key of ['archived','include_archived','visible','preserve_selection','refresh','keep_camera','allow_saved','forget_history','remove_backups','remove_legacy_imports','purge_archived','remove_old_captures','show_grid','show_plans','show_invisible','show_selection','reset'])if(args[key]!==undefined&&typeof args[key]!=='boolean')throw Error(key+' must be a boolean');
+ for(const key of ['archived','include_archived','visible','preserve_selection','refresh','keep_camera','allow_saved','forget_history','remove_backups','remove_legacy_imports','purge_archived','remove_old_captures','show_grid','show_plans','show_invisible','show_selection','reset','include_image'])if(args[key]!==undefined&&typeof args[key]!=='boolean')throw Error(key+' must be a boolean');
  if(args.navigation_id!==undefined&&!valid(args.navigation_id))throw Error('Invalid navigation ID');
  if(args.physics!==undefined&&typeof args.physics!=='boolean')throw Error('Physics must be true or false');
  if(name==='load_region'){validateBounds(args.bounds);if(args.bounds.some((v,i)=>i<3&&args.bounds[i+3]-v>=128))throw Error('Preview spans at most 128 blocks along each axis');}
  if(tool.annotations?.readOnlyHint)return execute(name,args);
- if(['create_project','open_project','rename_project','save_editor_state','restore_project_backup','audit_world_version'].includes(name))return execute(name,args);
- fs.mkdirSync(ROOT,{recursive:true});const lock=path.join(ROOT,'operation.lock');let fd;
+ if(['create_project','open_project','rename_project','set_project_hidden','delete_project','save_editor_state','restore_project_backup','audit_world_version'].includes(name))return execute(name,args);
+ const renderWrite=renderSettingsWrites.has(name);
+ const lock=renderWrite?path.join(PROJECT,'assets','render-settings.lock'):path.join(ROOT,'operation.lock');
+ fs.mkdirSync(path.dirname(lock),{recursive:true});let fd;
  const deadline=Date.now()+170000;
  while(fd===undefined){try{fd=fs.openSync(lock,'wx');}catch(error){if(error.code!=='EEXIST')throw error;let owner;try{owner=fs.readFileSync(lock,'utf8');}catch{}if(/^\d+$/.test(owner??'')){let alive=true;try{process.kill(Number(owner),0);}catch(e){if(e.code==='ESRCH')alive=false;}if(!alive){try{if(fs.readFileSync(lock,'utf8')===owner)fs.unlinkSync(lock);}catch{}continue;}}if(Date.now()>deadline)throw Error('工作台操作仍未结束，请稍后重试');await sleep(100);}}
- try{fs.writeSync(fd,String(process.pid));store.initialize();const result=await execute(name,args);if(!metadataWrites.has(name)&&!result?.preview_reused)try{store.compact();}catch(e){if(result&&!Array.isArray(result))result.storage_warning=e.message;}return result;}finally{fs.closeSync(fd);fs.unlinkSync(lock);}
+ try{fs.writeSync(fd,String(process.pid));if(!renderWrite)store.initialize();const result=await execute(name,args);if(!renderWrite&&!metadataWrites.has(name)&&!result?.preview_reused)try{store.compact();}catch(e){if(result&&!Array.isArray(result))result.storage_warning=e.message;}return result;}finally{fs.closeSync(fd);fs.unlinkSync(lock);}
 }
 async function handle(q){
  if(q.id===undefined)return null;const ok=result=>({jsonrpc:'2.0',id:q.id,result});
- if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'0.7.11'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
+ if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'0.7.12'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
  if(q.method==='ping')return ok({});if(q.method==='tools/list')return ok({tools:TOOLS});
  if(q.method==='tools/call')try{
   const r=await callTool(q.params.name,q.params.arguments??{}),content=[{type:'text',text:JSON.stringify(r)}];
-  if(['capture_views','read_capture','capture_map','capture_world_scene','capture_current_view'].includes(q.params.name))for(const img of r.images)content.push({type:'image',mimeType:'image/png',data:fs.readFileSync(img.path).toString('base64')});
+  if(q.params.arguments?.include_image!==false&&['capture_views','read_capture','capture_map','capture_world_scene','capture_current_view'].includes(q.params.name))for(const img of r.images)content.push({type:'image',mimeType:'image/png',data:fs.readFileSync(img.path).toString('base64')});
   return ok({content,isError:false});
  }catch(e){return ok({content:[{type:'text',text:JSON.stringify({error:e.message})}],isError:true});}
  return {jsonrpc:'2.0',id:q.id,error:{code:-32601,message:'Method not found'}};

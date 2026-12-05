@@ -8,9 +8,9 @@ export const PLANNING_TOOLS=[
  {name:'planning_state',description:'Read the world-scale planning layers, areas, routes, markers, visibility and selected object.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'create_layer',description:'Create a map planning layer. It is independent of Minecraft chunk size.',inputSchema:schema({name:id,color:id},['name'])},
  {name:'update_layer',description:'Rename or show/hide a planning layer.',inputSchema:schema({layer_id:id,name:id,visible:{type:'boolean'},color:id},['layer_id'])},
- {name:'delete_layer',description:'Delete a planning layer and its objects. Optional forget_history permanently removes its undo references; world blocks are unchanged.',inputSchema:schema({layer_id:id,forget_history:{type:'boolean'}},['layer_id'])},
+ {name:'delete_layer',description:'Remove a layer and its owned blocks from the workbench view. Optional forget_history removes undo references.',inputSchema:schema({layer_id:id,forget_history:{type:'boolean'}},['layer_id'])},
  {name:'save_plan',description:'Create/update a world-scale area polygon, road polyline or point marker. No block-volume or chunk-size restriction.',inputSchema:schema({plan_id:id,layer_id:id,type:{type:'string',enum:['area','route','marker']},name:id,notes:id,points:{type:'array',items:point},color:id,width:{type:'number'},visible:{type:'boolean'},preserve_selection:{type:'boolean'},min_y:{type:['integer','null']},max_y:{type:['integer','null']}},[])},
- {name:'delete_plan',description:'Delete a planning object with undo; world blocks are unchanged.',inputSchema:schema({plan_id:id},['plan_id'])},
+ {name:'delete_plan',description:'Remove a planning object and its owned blocks from the workbench view. Planning undo restores both.',inputSchema:schema({plan_id:id},['plan_id'])},
  {name:'select_plan',description:'Select a planning object for the user/Codex discussion context.',inputSchema:schema({plan_id:id})},
  {name:'inspect_plan',description:'Read exact planning geometry, bounds, purpose, layer and associated local designs.',inputSchema:schema({plan_id:id}),annotations:{readOnlyHint:true}},
  {name:'undo_plan',description:'Undo a map planning change without changing the world.',inputSchema:schema({})},
@@ -23,11 +23,20 @@ export function planningService(root,listRegions,worldIdentity){
   if(!fs.existsSync(file))return initial();
   const state=JSON.parse(fs.readFileSync(file,'utf8'));
   state.world_uuid??=worldIdentity();
+  state.removed_plan_ids??=[...new Set([...state.undo,...state.redo].flatMap(entry=>{
+   const active=new Set(entry.after.objects.map(p=>p.id));
+   return entry.before.objects.filter(p=>!active.has(p.id)).map(p=>p.id);
+  }))];
   return state;
  }
  function write(state){fs.mkdirSync(root,{recursive:true});const temp=file+'.pending-'+process.pid;fs.writeFileSync(temp,JSON.stringify(state));fs.renameSync(temp,file);return publicState(state);}
  function publicState(state){return {...state,undo:undefined,redo:undefined,undo_count:state.undo.length,redo_count:state.redo.length,history:state.undo.map((entry,index)=>({id:index,label:entry.label??'规划修改',at:entry.at}))};}
- function mutate(change,description='规划修改'){const s=read(),before={layers:s.layers,objects:s.objects,selected_id:s.selected_id},next=change(structuredClone(s));const after={layers:next.layers,objects:next.objects,selected_id:next.selected_id};if(JSON.stringify(before)===JSON.stringify(after))return publicState(s);next.undo=[...s.undo,{before,after,label:description,at:new Date().toISOString()}].slice(-40);next.redo=[];next.revision++;next.updated_at=new Date().toISOString();return write(next);}
+ function rememberRemoved(previous,next){
+  const active=new Set(next.objects.map(p=>p.id));
+  next.removed_plan_ids=[...new Set([...(previous.removed_plan_ids??[]),...previous.objects.filter(p=>!active.has(p.id)).map(p=>p.id)])];
+  return next;
+ }
+ function mutate(change,description='规划修改'){const s=read(),before={layers:s.layers,objects:s.objects,selected_id:s.selected_id},next=change(structuredClone(s));const after={layers:next.layers,objects:next.objects,selected_id:next.selected_id};if(JSON.stringify(before)===JSON.stringify(after))return publicState(s);next.undo=[...s.undo,{before,after,label:description,at:new Date().toISOString()}].slice(-40);next.redo=[];next.revision++;next.updated_at=new Date().toISOString();return write(rememberRemoved(s,next));}
  function object(id){const s=read(),plan=s.objects.find(p=>p.id===(id??s.selected_id));if(!plan)throw Error('Select a planning object first');return {state:s,plan};}
  function execute(name,args){
   if(name==='planning_state')return publicState(read());
@@ -63,7 +72,7 @@ export function planningService(root,listRegions,worldIdentity){
    return s;
   });
   if(name==='delete_plan')return mutate(s=>{s.objects=s.objects.filter(p=>p.id!==args.plan_id);if(s.selected_id===args.plan_id)s.selected_id=null;return s;});
-  if(name==='undo_plan'||name==='redo_plan'){const s=read(),undo=name==='undo_plan',stack=undo?s.undo:s.redo,entry=stack.at(-1);if(!entry)throw Error('No planning change to '+(undo?'undo':'redo'));const next={...s,...structuredClone(undo?entry.before:entry.after),revision:s.revision+1,undo:undo?stack.slice(0,-1):[...s.undo,entry],redo:undo?[...s.redo,entry]:stack.slice(0,-1)};return write(next);}
+  if(name==='undo_plan'||name==='redo_plan'){const s=read(),undo=name==='undo_plan',stack=undo?s.undo:s.redo,entry=stack.at(-1);if(!entry)throw Error('No planning change to '+(undo?'undo':'redo'));const next={...s,...structuredClone(undo?entry.before:entry.after),revision:s.revision+1,undo:undo?stack.slice(0,-1):[...s.undo,entry],redo:undo?[...s.redo,entry]:stack.slice(0,-1)};return write(rememberRemoved(s,next));}
   throw Error('Unknown planning tool');
  }
  return {execute,read,publicState,object};

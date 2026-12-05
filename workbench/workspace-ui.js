@@ -385,7 +385,7 @@ export function mountWorkspaceUI(context){
  };
  function openDraftAction(action,draft){
   const {id,label}=draft;
-  openNamedAction({action,name:label,kind:'设计方案',deleteLabel:'删除方案',description:'删除「'+label+'」及其草稿改动。',confirm:name=>run(async()=>{
+  openNamedAction({action,name:label,kind:'设计方案',deleteLabel:'删除方案',description:'从工坊移除「'+label+'」及其所属方块。可在编辑菜单恢复。',confirm:name=>run(async()=>{
    if(action==='delete'){
     await call('delete_draft',{draft_id:id});
     await draftDeleted(id);
@@ -398,6 +398,12 @@ export function mountWorkspaceUI(context){
    }
    return {message:'已重命名为「'+updated.label+'」'};
   })});
+ }
+ function restoreDeletedDraft(){
+  return run(async()=>{
+   const draft=await call('restore_draft');
+   return {message:'已恢复方案「'+draft.label+'」'};
+  });
  }
  async function closeTab(key){
   const position=documents.findIndex(d=>d.key===key);
@@ -753,6 +759,7 @@ export function mountWorkspaceUI(context){
   };
  }
  const projectsDialog=$('projects-dialog'),projectForm=$('create-project-dialog');
+ let showHiddenProjects=false,projectsRequest=0;
  async function openProjectFolder(id,kind,captureId){
   try{await invokeProject('open_project_folder',{id,kind,captureId});}
   catch(error){
@@ -782,25 +789,47 @@ export function mountWorkspaceUI(context){
   const button=text('button',label,primary?'accent':'');
   button.type='button';button.onclick=handler;return button;
  }
+ async function modifyProject(tool,args){
+  if(projectBusy)return;
+  projectBusy=true;
+  $('projects-error').textContent='';
+  try{
+   await call(tool,args);
+  }catch(error){
+   $('projects-error').textContent=String(error);
+   return;
+  }finally{projectBusy=false;}
+  if(projectsDialog.open)await openProjects();
+ }
+ function askProjectDelete(project){
+  openNamedAction({action:'delete',name:project.name,kind:'工程',deleteLabel:'永久删除',
+   description:'永久删除「'+project.name+'」的工程文件夹及其中的存档。工程目录外的关联存档会保留。路径：'+project.project_directory,
+   confirm:()=>modifyProject('delete_project',{id:project.id,confirmed:true})});
+ }
  async function openProjects(){
   if(projectBusy)return;
-  const list=$('project-list');
+  const list=$('project-list'),request=++projectsRequest;
   $('projects-error').textContent='';
   list.replaceChildren(text('li','正在读取工程…','project-list-message'));
   if(!projectsDialog.open)projectsDialog.showModal();
   try{
-   const projects=await call('list_projects');
+   const projects=await call('list_projects',{include_hidden:true});
+   if(request!==projectsRequest||!projectsDialog.open)return;
+   $('projects-visible').setAttribute('aria-pressed',String(!showHiddenProjects));
+   const hiddenButton=$('projects-hidden');
+   hiddenButton.setAttribute('aria-pressed',String(showHiddenProjects));
+   hiddenButton.textContent='已隐藏 '+projects.filter(p=>p.hidden).length;
    list.replaceChildren();
-   for(const project of projects){
+   const filtered=projects.filter(project=>!!project.hidden===showHiddenProjects);
+   if(!filtered.length)list.append(text('li',showHiddenProjects?'没有已隐藏的工程':'没有显示中的工程','project-list-message'));
+   for(const project of filtered){
     const row=text('li','','project-entry');
     const detail=text('div','','project-entry-detail');
     const name=text('strong',project.name);
     const source=text('span',project.error?'存档不可读取':project.source_kind==='project-world'?'工程内存档 · '+project.world:
      project.world?'关联存档 · '+project.world:'空白规划');
     if(project.directory)source.title=project.directory;
-    const location=text('span',project.directory??project.project_directory,'project-entry-path');
-    location.title=location.textContent;
-    detail.append(name,source,location);row.append(detail);
+    detail.append(name,source);row.append(detail);
     const actions=text('div','','project-entry-actions');
     if(project.current){
      row.classList.add('current-project');
@@ -809,22 +838,48 @@ export function mountWorkspaceUI(context){
      const activate=action=>async()=>{
       if(projectBusy)return;
       projectBusy=true;
-      for(const button of list.querySelectorAll('button'))button.disabled=true;
+      const enabled=[...list.querySelectorAll('button:not(:disabled)')];
+      for(const button of enabled)button.disabled=true;
       $('projects-error').textContent='';
       try{await action(project.id);projectsDialog.close();}
       catch(error){$('projects-error').textContent=String(error);}
-      finally{projectBusy=false;for(const button of list.querySelectorAll('button'))button.disabled=false;}
+      finally{projectBusy=false;for(const button of enabled)button.disabled=false;}
      };
-     if(project.running)actions.append(projectAction('显示窗口',activate(focusProject),true));
-     else actions.append(projectAction('新窗口打开',activate(focusProject)),
+     if(!showHiddenProjects)actions.append(project.running?projectAction('显示窗口',activate(focusProject),true):
       projectAction('切换到此工程',activate(context.switchProject),true));
     }
-    actions.append(projectAction('重命名',()=>askProjectRename(project)),
+    const visibility=projectAction(project.hidden?'恢复显示':'从列表隐藏',
+     ()=>modifyProject('set_project_hidden',{id:project.id,hidden:!project.hidden}),project.hidden);
+    if(project.hidden)actions.append(visibility);
+    const more=text('details','','project-entry-more'),summary=text('summary','更多');
+    const menu=text('div','','project-entry-menu');
+    summary.setAttribute('aria-label',project.name+'的更多操作');
+    more.append(summary,menu);
+    more.addEventListener('toggle',()=>{
+     if(more.open)for(const other of list.querySelectorAll('details[open]'))if(other!==more)other.open=false;
+    });
+    if(!project.current&&!project.running&&!showHiddenProjects)menu.append(projectAction('新窗口打开',async()=>{
+     if(projectBusy)return;
+     projectBusy=true;
+     try{await focusProject(project.id);projectsDialog.close();}
+     catch(error){$('projects-error').textContent=String(error);}
+     finally{projectBusy=false;}
+    }));
+    menu.append(projectAction('重命名',()=>askProjectRename(project)),
      projectAction('打开工程目录',()=>openProjectFolder(project.id,'project')));
-    if(project.directory&&!project.error)actions.append(projectAction('打开存档目录',()=>openProjectFolder(project.id,'save')));
+    if(project.directory&&!project.error)menu.append(projectAction('打开存档目录',()=>openProjectFolder(project.id,'save')));
+    if(!project.hidden)menu.append(visibility);
+    if(project.id!=='primary'){
+     const remove=projectAction('永久删除工程…',()=>askProjectDelete(project));
+     remove.classList.add('project-delete-action');
+     remove.disabled=project.current||project.running;
+     if(remove.disabled)remove.title='关闭该工程的窗口后再删除';
+     menu.append(remove);
+    }
+    actions.append(more);
     row.append(actions);list.append(row);
    }
-  }catch(error){list.replaceChildren();$('projects-error').textContent=String(error);}
+  }catch(error){if(request===projectsRequest){list.replaceChildren();$('projects-error').textContent=String(error);}}
  }
  function projectSourceChanged(){
   const saved=$('create-project-type').value==='save';
@@ -842,7 +897,9 @@ export function mountWorkspaceUI(context){
   projectForm.showModal();
   $('create-project-name').select();
  }
- $('project-name').onclick=openProjects;
+ $('project-name').onclick=()=>{showHiddenProjects=false;return openProjects();};
+ $('projects-visible').onclick=()=>{if(!projectBusy){showHiddenProjects=false;return openProjects();}};
+ $('projects-hidden').onclick=()=>{if(!projectBusy){showHiddenProjects=true;return openProjects();}};
  $('projects-close').onclick=()=>projectsDialog.close();
  $('start-project-form').onclick=()=>openProjectForm();
  $('create-project-cancel').onclick=()=>{if(!projectBusy)projectForm.close();};
@@ -944,7 +1001,7 @@ export function mountWorkspaceUI(context){
    return {message:'已恢复为新工程「'+project.name+'」'};
   },'正在校验并恢复工程…');
  }
- const menus={file:[['世界存档来源',openWorldSource],['建立区域规划','new-region','Ctrl+N'],['保存工作区','save','Ctrl+S'],['保存检查点','checkpoint','Ctrl+Shift+S'],null,['刷新存档','refresh','F5'],['关闭当前标签页','close','Ctrl+W']],edit:[['撤销当前编辑','undo','Ctrl+Z'],['重做当前编辑','redo','Ctrl+Y'],null,['导出方案','apply','Ctrl+Enter']],view:[['聚焦当前规划','focus','F'],['俯视','top','7'],['北向','north','1'],['东向','east','3'],null,['网格开关','grid','G'],['重置布局',()=>{localStorage.removeItem('terraweave-layout');location.reload();}]],tools:[['选择',()=>macro?.active?macro.chooseTool('select'):chooseTool('select'),'V'],['框选规划','plan-area','B'],['多边形规划','plan-polygon','O'],['绘制路线','plan-route'],['地点标记','plan-marker','M'],null,['方块画笔','paint','P'],['方块橡皮','erase','E'],['保存预览图片','capture','Ctrl+Shift+P'],['整理未引用缓存',()=>run(()=>call('compact_storage'))]],help:[['快捷键与操作','help','F1']]};
+ const menus={file:[['世界存档来源',openWorldSource],['建立区域规划','new-region','Ctrl+N'],['保存工作区','save','Ctrl+S'],['保存检查点','checkpoint','Ctrl+Shift+S'],null,['刷新存档','refresh','F5'],['关闭当前标签页','close','Ctrl+W']],edit:[['撤销当前编辑','undo','Ctrl+Z'],['重做当前编辑','redo','Ctrl+Y'],['恢复最近删除的方案',restoreDeletedDraft],null,['导出方案','apply','Ctrl+Enter']],view:[['聚焦当前规划','focus','F'],['俯视','top','7'],['北向','north','1'],['东向','east','3'],null,['网格开关','grid','G'],['重置布局',()=>{localStorage.removeItem('terraweave-layout');location.reload();}]],tools:[['选择',()=>macro?.active?macro.chooseTool('select'):chooseTool('select'),'V'],['框选规划','plan-area','B'],['多边形规划','plan-polygon','O'],['绘制路线','plan-route'],['地点标记','plan-marker','M'],null,['方块画笔','paint','P'],['方块橡皮','erase','E'],['保存预览图片','capture','Ctrl+Shift+P'],['整理未引用缓存',()=>run(()=>call('compact_storage'))]],help:[['快捷键与操作','help','F1']]};
  menus.file.unshift(['切换工程',openProjects],['新建工程',()=>openProjectForm()],
   ['在新工程打开存档',()=>openProjectForm('save')],['转换地图建筑版本',openDesignConversion],
   ['检查世界存档版本差异',openWorldVersionAudit],

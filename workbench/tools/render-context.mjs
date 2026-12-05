@@ -17,7 +17,7 @@ import {readWorldChunk} from './world-surface.mjs';
 import {sectionIndices} from './world-volume.mjs';
 import {completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
-function savedChunkReader(directory,voidWorld){
+export function savedChunkReader(directory,voidWorld){
  const chunks=new Map();
  function chunk(cx,cz){
   const key=cx+','+cz;
@@ -127,11 +127,14 @@ export function projectConstructionSnapshot(snapshot,view){
  return {...snapshot,blocks,context_blocks,block_entities,block_entity_positions,
   block_entity_count:block_entity_positions?.length??snapshot.block_entity_count};
 }
-export function savedBlocks(keys,index){
+export function savedBlocks(keys,index,{allowUnknown=false}={}){
  const {block}=savedChunkReader(index.directory,index.void_world),result={};
  for(const key of keys){
   const state=block(...key.split(',').map(Number));
-  if(state===undefined)throw Error('此设计含未知存档位置 '+key);
+  if(state===undefined){
+   if(allowUnknown)continue;
+   throw Error('此设计含未知存档位置 '+key);
+  }
   result[key]=state;
  }
  return result;

@@ -221,13 +221,9 @@ export function savedIrisInputs(volumeCache,{revision,environment_revision,chunk
  const positions=chunk_positions??volumeSceneInfo(volumeCache,index).occupied_chunks;
  if(!Array.isArray(positions)||positions.length>2000||
   positions.some(p=>!Array.isArray(p)||p.length<2||p.slice(0,2).some(n=>!Number.isSafeInteger(n)||Math.abs(n)>1875000)))throw Error('光影区块请求无效');
- const meta=readLevelNbt(path.join(index.directory,'level.dat'))?.Data;
  const modern=index.data_version>=4786;
- const clocks=modern?readLevelNbt(path.join(index.directory,'data/minecraft/world_clocks.dat'))?.data?.clocks:null;
- const weather=modern?readLevelNbt(path.join(index.directory,'dimensions/minecraft/overworld/data/minecraft/weather.dat'))?.data:meta;
- const ticks=clocks?.['minecraft:overworld']?.total_ticks??meta?.DayTime??(modern?0:undefined);
- if(ticks===undefined)throw Error('存档缺少日照时间数据');
- const time=BigInt(ticks),day=((time%24000n)+24000n)%24000n;
+ const weather=modern?readLevelNbt(path.join(index.directory,'dimensions/minecraft/overworld/data/minecraft/weather.dat'))?.data:
+  readLevelNbt(path.join(index.directory,'level.dat'))?.Data;
  const chips=[];
  for(const [cx,cz] of positions){
   const n=readWorldChunk(cx,cz,index.directory);if(!n)continue;
@@ -240,6 +236,6 @@ export function savedIrisInputs(volumeCache,{revision,environment_revision,chunk
   chips.push({x:cx,z:cz,top:height?Array.from({length:256},(_,i)=>packed(height,i,9)-64):null,sections});
  }
  if(worldIndex().environment_revision!==index.environment_revision)throw Error('读取光照时存档已变化，请刷新预览');
- return {world_uuid:index.world_uuid,world_revision:index.revision,environment_revision:index.environment_revision,day_time:Number(day),moon_phase:Number(((time/24000n)%8n+8n)%8n),
+ return {world_uuid:index.world_uuid,world_revision:index.revision,environment_revision:index.environment_revision,day_time:index.day_time,moon_phase:index.moon_phase,
   raining:!!weather?.raining,thundering:!!weather?.thundering,chunks:chips};
 }

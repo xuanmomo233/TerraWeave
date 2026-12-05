@@ -32,7 +32,9 @@ export function readRenderSettings(assets,minecraft){
   .map(e=>shaderEntry(assets,e.name,minecraft));
  const selected=shaders.find(entry=>entry.id===config.shader);
  const shader=selected?.supported?config.shader:'off';
- return {pack_order:config.pack_order,shader,packs,shaders,shader_error:selected&&!selected.supported?selected.issues.join(' · '):undefined};
+ const shader_error=!config.shader||config.shader==='off'||selected?.supported?undefined:
+  selected?selected.issues.join(' · '):'找不到已选光影包：'+config.shader;
+ return {pack_order:config.pack_order,shader,configured_shader:config.shader??'off',packs,shaders,shader_error};
 }
 
 // Index the ZIP central directory, then extract only the supported asset paths.
@@ -98,10 +100,14 @@ export function ensurePackAnimationMetadata(assets){
 }
 
 export function saveRenderSettings(assets,args,minecraft){
- const catalog=readRenderSettings(assets,minecraft),order=args.pack_order;
- if(!Array.isArray(order)||order.length>20||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n)))throw Error('无效的材质包顺序');
- if(args.shader!=='off'&&!catalog.shaders.some(s=>s.id===args.shader&&s.supported))throw Error('请选择工作台支持的光影配置');
- const roots=order.map(name=>{
+ const out=path.join(assets,'render-settings.json'),previous=read(out,null);
+ const catalog=readRenderSettings(assets,minecraft);
+ const keepPacks=args.pack_order===undefined&&Array.isArray(previous?.roots);
+ const order=args.pack_order===undefined?previous?.pack_order??catalog.pack_order.filter(name=>catalog.packs.includes(name)):args.pack_order;
+ const shader=args.shader===undefined?catalog.configured_shader:args.shader;
+ if(!keepPacks&&(!Array.isArray(order)||order.length>20||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n))))throw Error('无效的材质包顺序');
+ if(args.shader!==undefined&&shader!=='off'&&!catalog.shaders.some(s=>s.id===shader&&s.supported))throw Error('请选择工作台支持的光影配置');
+ const roots=keepPacks?previous.roots:order.map(name=>{
   const file=path.join(assets,'resourcepacks',name);
   if(fs.lstatSync(file).isDirectory())return 'resourcepacks/'+name+'/assets';
   if(fs.statSync(file).size>256_000_000)throw Error('资源包 ZIP 超出大小限制');
@@ -114,9 +120,8 @@ export function saveRenderSettings(assets,args,minecraft){
   }
   return id;
  });
- const out=path.join(assets,'render-settings.json'),previous=read(out,null);
- if(previous?.shader===args.shader&&isDeepStrictEqual(previous.pack_order,order)&&isDeepStrictEqual(previous.roots,roots))return catalog;
- const config={pack_order:order,roots,shader:args.shader},pending=out+'.pending-'+randomUUID();
+ if(previous?.shader===shader&&isDeepStrictEqual(previous.pack_order,order)&&isDeepStrictEqual(previous.roots,roots))return catalog;
+ const config={pack_order:order,roots,shader},pending=out+'.pending-'+randomUUID();
  fs.writeFileSync(pending,JSON.stringify(config),{flag:'wx'});
  fs.renameSync(pending,out);
  return readRenderSettings(assets,minecraft);

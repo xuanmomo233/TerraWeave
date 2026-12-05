@@ -10,6 +10,7 @@ import {mapService} from './map-service.mjs';
 import {snapshotBytes} from './project-store.mjs';
 import {snapshotDelta} from '../snapshot-delta.js';
 import {savedRenderContext} from './render-context.mjs';
+import {reviewDraft} from './draft-review.mjs';
 const snapshotHash=snapshot=>createHash('sha256').update(snapshotBytes(snapshot)).digest('hex');
 
 const {chromium}=await import(pathToFileURL(process.env.TERRAWEAVE_PLAYWRIGHT??'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
@@ -94,6 +95,11 @@ async function bridge(command,args){
  }
  if(command!=='workbench_call')throw Error('Unsupported fixture command '+command);
  const {tool,args:input={}}=args;
+ if(tool==='recommend_build_sites')return fixtureMap.execute(tool,input);
+ if(tool==='review_draft'&&draftFixture.has(input.draft_id)){
+  assert.equal(input.draft_revision,draftFixture.get(input.draft_id).revision);
+  return reviewDraft({[changeFocus.join(',')]:'minecraft:oak_door[half=lower,facing=south]'},()=>'minecraft:air','1.20.1',input);
+ }
  if(tool==='render_settings'){
   const settings=await callTool(tool,input);
   const newShader={id:'验收光影.zip',name:'验收光影.zip',format:'iris_zip',supported:true};
@@ -216,7 +222,7 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){res.statusCode=404;res.end(e.message);}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
-try{
+workflow:try{
  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-networking']});
  const mapStarted=performance.now();
  const deviceScaleFactor=Number(process.env.TERRAWEAVE_QA_DPR??1.5),page=await browser.newPage({viewport:{width:1600,height:1000},deviceScaleFactor}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>window.__qaComplete>=1,{},{timeout:60000});if(reply?.ok!==true)throw Error(reply?.error??'Map failed to open');
@@ -226,6 +232,51 @@ try{
   throw Error('地图加载未结束 · '+loading+' · '+JSON.stringify(tileReads)+' · 浏览器错误 '+JSON.stringify(errors),{cause:error});
  }
  assert.equal(tileReads.failed,0,'The opening map should load all requested terrain tiles');
+ if(process.argv.includes('--camera-residency')){
+  const scene=await callTool('world_scene_info');
+  residencyFixture={...scene,revision:scene.revision+'-camera-residency',progressive_loading:true,
+   bounds:[0,64,0,32*353-1,64,31],occupied_chunks:Array.from({length:353},(_,i)=>[2*i,0,64,64]),helper_chunks:[]};
+  await send({kind:'world_scene',scene:residencyFixture,camera:{world_uuid:scene.world_uuid,mode:'free',position:[16,84,16],target:[16,64,12]}});
+  let before;
+  for(const deadline=Date.now()+90000;Date.now()<deadline;){
+   before=await send({kind:'scene_view'});
+   if(!before.render_stats.loading&&before.render_stats.model_tiles===before.render_stats.render_capacity.resident_tiles)break;
+   await page.waitForTimeout(150);
+  }
+  const initial=before.render_stats;
+  assert.equal(initial.model_tiles,initial.render_capacity.resident_tiles);
+  for(const [yaw,x] of [[before.yaw+15,before.position[0]],[before.yaw,before.position[0]],[before.yaw,before.position[0]+2]]){
+   await page.locator('#camera-x').fill(String(x));
+   await page.locator('#camera-yaw').fill(String(yaw));
+   await page.locator('#set-camera-angle').click();
+   await page.waitForTimeout(800);
+   const pose=await send({kind:'scene_view'}),stats=pose.render_stats;
+   assert.ok(Math.abs(((pose.yaw-yaw+540)%360)-180)<.1&&Math.abs(pose.position[0]-x)<.1);
+   console.log('相机 X',x,'朝向',yaw,'驻留',initial.model_tiles,'→',stats.model_tiles,'新读取',stats.model_tiles_read-initial.model_tiles_read,'新建网格',stats.model_tiles_baked-initial.model_tiles_baked);
+   assert.equal(stats.model_tiles,initial.model_tiles);
+   assert.equal(stats.model_tiles_baked,initial.model_tiles_baked);
+   assert.equal(stats.model_tiles_read,initial.model_tiles_read);
+  }
+  assert.deepEqual(errors,[]);break workflow;
+ }
+ if(process.argv.includes('--construction-analysis')){
+  const anchor=page.locator('.planning-object .name').filter({hasText:anchorName}).first();
+  await anchor.click();await page.locator('#plan-sites').click();
+  await page.locator('#site-width').fill('2');await page.locator('#site-depth').fill('2');
+  await page.locator('#analysis-submit').click();
+  await page.waitForFunction(()=>/检查 \d+ 个位置/.test(document.querySelector('#analysis-results').textContent));
+  const sites=await page.locator('#analysis-results').textContent();
+  const first=page.locator('#analysis-results button').first();
+  if(await first.count())await first.click();else await page.locator('#analysis-close').click();
+  await page.locator('[data-draft-id="qa-attached"]').click({button:'right'});
+  await page.getByRole('menuitem',{name:'草稿验收',exact:true}).click();
+  await page.locator('#analysis-submit').click();
+  await page.locator('#analysis-results button').filter({hasText:'门的上下半部'}).click();
+  await page.waitForFunction(()=>document.querySelector('#map-host').hidden);
+  assert.deepEqual(draftPreviewArgs.focus,changeFocus);
+  assert.deepEqual(errors,[]);
+  console.log('选址与草稿验收界面通过 · '+sites);break workflow;
+ }
  const startupTerrain={elapsed_ms:Math.round(performance.now()-mapStarted),...tileReads};
  console.log('地图加载 · '+JSON.stringify(startupTerrain));
  assert.equal(await page.locator('#window-titlebar').getByText('已连接存档').count(),0);
@@ -357,6 +408,7 @@ try{
  assert.deepEqual(await viewBox(),mapSize);
  assert.deepEqual((await send({kind:'scene_view'})).view,mapPose);
  assert.equal(await page.locator('#render-settings-button,#preview-lighting').count(),0);
+ assert.equal(await page.locator('#scene-lighting-button').isVisible(),false);
  await page.locator('[data-menu="view"]').click();
  await page.getByRole('menuitem',{name:'渲染设置',exact:true}).click();
  const renderDialog=page.locator('#render-settings-dialog');
@@ -736,6 +788,38 @@ try{
  const beforeTravel=await send({kind:'scene_view'}),readsBeforeTravel=browseReads,modelsBeforeTravel=modelReads;await page.locator('#camera-speed').fill('200');await page.locator('#camera-speed').evaluate(el=>el.blur());await page.mouse.move(lookBox.x+lookBox.width*.5,lookBox.y+lookBox.height*.5);await page.keyboard.down('w');await page.waitForTimeout(400);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.keyboard.up('w');await page.waitForTimeout(900);const afterTravel=await send({kind:'scene_view'});assert.ok(Math.hypot(...afterTravel.position.map((n,i)=>n-beforeTravel.position[i]))>14);assert.equal(browseReads,readsBeforeTravel);assert.equal(modelReads,modelsBeforeTravel);assert.equal(afterTravel.region_id,beforeTravel.region_id);await page.locator('#camera-speed').fill('20');for(const [i,axis]of ['x','y','z'].entries())await page.locator('#camera-'+axis).fill(String(beforeTravel.position[i]));await page.locator('#set-camera-angle').click();
  const localPose=await send({kind:'scene_view'}),localCurrent=await send({kind:'capture_scene',scene,width:800,height:600,angles:[],views:[],current_view:true,show_plans:false,planning_revision:planner.read().revision});assert.equal(reply.ok,true);const restoredLocal=await send({kind:'scene_view'});assert.equal(restoredLocal.region_id,localPose.region_id);assert.equal(restoredLocal.panoramic,false);assert.ok(Math.hypot(...localCurrent.images[0].camera.position.map((n,i)=>n-localPose.position[i]))<1e-6);assert.ok(Math.hypot(...restoredLocal.position.map((n,i)=>n-localPose.position[i]))<1e-6);
  assert.equal(await page.locator('#grid').isChecked(),false);assert.equal(await page.locator('#outline').isChecked(),false);assert.deepEqual(errors,[]);
+ const lightButton=page.locator('#scene-lighting-button'),lightPanel=page.locator('#scene-lighting');
+ const lightRequest={kind:'capture',region:{...local.region,id:'qa-lighting',day_time:null},snapshot:local.snapshot,
+  width:400,height:300,angles:['isometric'],min_y:local.region.bounds[1],max_y:local.region.bounds[4],show_selection:false,display_mode:'scene'};
+ const beforeLighting=await send({kind:'scene_view'});
+ const daylight=await send(lightRequest);
+ assert.equal(daylight.view.lighting.day_time,6000);assert.equal(daylight.view.lighting.source,'default');
+ await lightButton.click();await lightPanel.waitFor({state:'visible'});
+ await lightPanel.getByRole('button',{name:'午夜',exact:true}).click();
+ assert.equal(await page.locator('#scene-lighting-clock').textContent(),'00:00');
+ assert.equal(await page.locator('#scene-lighting-follow').isChecked(),false);
+ await page.locator('#scene-lighting-effect').selectOption('workbench');
+ const night=await send(lightRequest);
+ assert.equal(night.view.lighting.day_time,18000);assert.equal(night.view.lighting.source,'manual');assert.equal(night.view.lighting.pack,false);
+ assert.notDeepEqual(fs.readFileSync(night.images[0].path),fs.readFileSync(daylight.images[0].path));
+ const nightVision=page.locator('#scene-night-vision');
+ assert.equal(await nightVision.isChecked(),false);
+ await nightVision.check();
+ assert.equal(await page.locator('#view>canvas').first().evaluate(canvas=>getComputedStyle(canvas).filter),'none');
+ const litNight=await send(lightRequest);
+ assert.equal(litNight.view.lighting.day_time,18000);assert.equal(litNight.view.lighting.night_vision,true);
+ assert.deepEqual(litNight.images[0].camera,night.images[0].camera);
+ assert.notDeepEqual(fs.readFileSync(litNight.images[0].path),fs.readFileSync(night.images[0].path));
+ await nightVision.uncheck();
+ assert.equal(await page.locator('#view>canvas').first().evaluate(canvas=>getComputedStyle(canvas).filter),'none');
+ assert.equal((await send({kind:'scene_view'})).render_stats.local_geometry_builds,beforeLighting.render_stats.local_geometry_builds);
+ await page.locator('#scene-lighting-time').fill('12000');
+ assert.equal(await page.locator('#scene-lighting-clock').textContent(),'18:00');
+ await lightPanel.screenshot({path:path.join(out,'scene-lighting.png'),scale:'css'});
+ await page.locator('#scene-lighting-follow').check();
+ await page.locator('#scene-lighting-effect').selectOption('pack');
+ await page.keyboard.press('Escape');await lightPanel.waitFor({state:'hidden'});
+ console.log('场景光照 · 正午回退、午夜截图、连续调时与复用几何通过');
  const rendered=await send({kind:'capture',region:{...local.region,id:'qa-world-detail',transient:true},snapshot:local.snapshot,width:1024,height:768,angles:['north','isometric'],min_y:local.region.bounds[1],max_y:local.region.bounds[4],show_grid:false,show_selection:false,show_plans:true,display_mode:'scene'});assert.equal(reply.ok,true);assert.equal(rendered.images.length,2);assert.equal(rendered.planning_revision,planner.read().revision);for(const image of rendered.images){const bytes=fs.readFileSync(image.path);assert.equal(bytes.readUInt32BE(16),1024);assert.equal(bytes.readUInt32BE(20),768);}await boundsCheck();assert.deepEqual(errors,[]);
  const barrierSnapshot=structuredClone(local.snapshot),p=[local.region.bounds[0]+2,local.region.bounds[1]+4,local.region.bounds[2]];barrierSnapshot.blocks[p.join(',')]='minecraft:barrier';const barrierRequest={kind:'capture',region:{...local.region,id:'qa-barrier',snapshot_hash:snapshotHash(barrierSnapshot)},snapshot:barrierSnapshot,width:1024,height:768,angles:['north'],min_y:local.region.bounds[1],max_y:local.region.bounds[4],show_grid:false,show_selection:false,show_plans:false,display_mode:'scene'};
  const hiddenBarrier=await send({...barrierRequest,show_invisible:false}),shownBarrier=await send({...barrierRequest,show_invisible:true});assert.equal(reply.ok,true);assert.ok(!shownBarrier.unsupported_states.includes('minecraft:barrier'));assert.notDeepEqual(fs.readFileSync(hiddenBarrier.images[0].path),fs.readFileSync(shownBarrier.images[0].path));fs.copyFileSync(shownBarrier.images[0].path,path.join(out,'barrier-helper.png'));assert.deepEqual(errors,[]);

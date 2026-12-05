@@ -45,6 +45,8 @@ pub struct DrawFrame {
     pub in_swamp: f32,
     pub eye_in_water: i32,
     #[serde(default)]
+    pub night_vision: bool,
+    #[serde(default)]
     pub atlas_update: Option<String>,
     #[serde(default)]
     pub reset_history: bool,
@@ -93,6 +95,7 @@ impl DrawFrame {
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f32>();
         moved < 64. && turned < 0.5 && self.eye_in_water == previous.eye_in_water
+            && self.night_vision == previous.night_vision
     }
 }
 
@@ -647,7 +650,7 @@ impl Render<'_> {
             ("isSwamp", f.in_swamp),
             ("alphaTestRef", p.source.alpha_test),
             ("sunElevation", f.sun_world[1]),
-            ("nightVision", 0.),
+            ("nightVision", if f.night_vision { 1. } else { 0. }),
             ("blindness", 0.),
             ("darknessFactor", 0.),
             ("darknessLightFactor", 0.),
@@ -1081,7 +1084,7 @@ impl Engine {
             self.report = json!({"archive":state.pack.name,"archive_sha256":state.pack.archive_sha256,"render_profile_sha256":state.pack.hash,"driver":driver(),
               "compiled_programs":state.pack.programs.len(),"stages":passes,"vertices":state.scene.vertices,
               "frame":state.sequence,"temporal_samples":frame.samples,"history_reset":reset,
-              "shader_time":frame.time_counter,"width":frame.width,"height":frame.height});
+              "shader_time":frame.time_counter,"width":frame.width,"height":frame.height,"night_vision":frame.night_vision});
             state.previous = Some(frame);
         } else {
             state.previous = None;

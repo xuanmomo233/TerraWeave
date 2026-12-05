@@ -13,6 +13,15 @@
 .render-pack-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--panel-action-gap);}
 .render-pack-actions button {border:1px solid var(--line);background:var(--field);color:var(--text);}
 #render-settings-error{color:#ffb8a8}
+#scene-lighting{inset:auto;position:fixed;margin:0;width:min(300px,calc(100vw - 24px));max-height:calc(100vh - 90px);overflow:auto;box-sizing:border-box;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:0 8px 22px #0006}
+#scene-lighting h2{margin:0 0 8px;font-size:16px}
+#scene-lighting :is(input[type=range],select){width:100%;box-sizing:border-box}
+#scene-lighting :is(button,select){border:1px solid var(--line);background:var(--field);color:var(--text)}
+#scene-lighting button[aria-pressed=true]{border-color:var(--accent);background:var(--selected)}
+.scene-lighting-time,.scene-lighting-presets{display:flex;justify-content:space-between;gap:6px;margin:8px 0}
+.scene-lighting-presets button{flex:1;padding:4px}
+#scene-lighting-packs{margin-top:8px}#scene-lighting-source{margin:8px 0 0}
+#scene-night-vision-label{margin-top:8px}
 #draft-action-submit.danger{background:#913f49;color:white}
 .offline-iris-view{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none}
 #view.iris-active:has(.offline-iris-view:not([hidden]))>canvas:first-child{opacity:0}

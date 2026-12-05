@@ -18,6 +18,31 @@ function testStorage(t){
   atomic:(file,data)=>fs.writeFileSync(file,JSON.stringify(data))
  };
 }
+test('draft junction review distinguishes a false slab support from an intentional half step',async t=>{
+ const storage=testStorage(t),top='minecraft:stone_slab[type=top,waterlogged=false]',bottom='minecraft:stone_slab[type=bottom,waterlogged=false]';
+ const file=path.join(storage.folder('drafts'),'roof.json');
+ storage.atomic(file,{id:'roof',world_uuid:'world-test',revision:7,base_region_id:'base',
+  changes:{'0,64,0':top,'1,64,0':bottom,'2,64,0':'minecraft:stone'}});
+ const stored=fs.readFileSync(file,'utf8');
+ const service=designService({...storage,readRegionMetadata:()=>({minecraft:'1.20.1'}),
+  readSavedPositions:(world,keys,options)=>{
+   assert.equal(world,'world-test');
+   assert.equal(options.allowUnknown,true);
+   return Object.fromEntries(keys.filter(key=>key!=='3,64,0').map(key=>[key,'minecraft:stone']));
+  }});
+ const args={draft_id:'roof',draft_revision:7,checks:[
+  {kind:'support',a:[0,63,0],b:[0,64,0]},
+  {kind:'half_step',a:[0,64,0],b:[1,64,0]},
+  {kind:'level',a:[1,64,0],b:[2,64,0]},
+  {kind:'level',a:[2,64,0],b:[3,64,0]},
+ ]};
+ const report=await service.execute('review_draft_junctions',args);
+ assert.equal(report.passed,false);
+ assert.deepEqual(report.findings.map(item=>[item.status,item.actual]),[['fail',.5],['pass',-.5],['fail',.5],['unknown',undefined]]);
+ assert.equal(report.findings[0].b.state,top);
+ assert.equal(fs.readFileSync(file,'utf8'),stored);
+ await assert.rejects(service.execute('review_draft_junctions',{...args,draft_revision:6}),/修订已变化/);
+});
 test('bundled draft edits display the saved revision and preserve it when preview fails',async t=>{
  const rendered=[],scope={...base,uuid:'world-test'};
  const region={id:'base',world_uuid:scope.uuid,snapshot_id:'base-hash',snapshot_hash:'base-hash',bounds:scope.bounds,source:'live_paper_main_thread',label:'基础区域'};
@@ -141,4 +166,145 @@ test('draft brush undo stores sparse edits, restores its base, and preserves red
  const changes={'-1,0,0':'minecraft:oak_planks'},patch=draftPatch(base,{},changes);
  assert.equal(patch.length,1);assert.deepEqual(replayDraftPatch(base,changes,patch,'undo'),{});assert.deepEqual(replayDraftPatch(base,{},patch,'redo'),changes);
  assert.throws(()=>replayDraftPatch(base,{'-1,0,0':'minecraft:diamond_block'},patch,'undo'),/changed/);
+});
+import {reviewDraft} from './draft-review.mjs';
+import {reviewJunctions} from './structure-review.mjs';
+import {resolveBridgeAxis} from './bridge-axis.mjs';
+import {validateComponents} from './component-review.mjs';
+
+test('长凳实例按朝向复核：有支撑的多余栏柱、错向和未知格各自定位',()=>{
+ const seat={role:'座面',from:[0,0,0],to:[0,0,0],allow:['minecraft:spruce_stairs'],facing:'right'};
+ const cap={role:'栏顶',from:[0,1,1],to:[0,1,1],allow:['minecraft:dark_oak_slab'],properties:{type:'bottom'}};
+ const clear={role:'栏顶上方',from:[0,2,1],to:[0,2,1],allow:['minecraft:air']};
+ const spec=[{name:'长凳',instances:[{origin:[69,73,83],facing:'east'},{origin:[93,73,117],facing:'south'}],checks:[seat,cap,clear]}];
+ validateComponents(spec);
+ const before={'69,73,83':'minecraft:spruce_stairs[facing=south,half=bottom,shape=straight]','69,74,84':'minecraft:dark_oak_slab[type=bottom]',
+  '93,73,117':'minecraft:spruce_stairs[facing=west,half=bottom,shape=straight]','92,74,117':'minecraft:dark_oak_slab[type=double]','92,75,117':'minecraft:dark_oak_fence'};
+ const block=(...p)=>before[p.join(',')]??'minecraft:air';
+ const run=(changes={},read=block)=>reviewDraft(changes,read,'1.20.1',{components:spec,lighting:false});
+ const errors=run().findings.filter(f=>f.rule==='component');
+ assert.deepEqual(errors.map(f=>f.position),[[92,74,117],[92,75,117]]);
+ const repaired={'92,74,117':before['69,74,84'],'92,75,117':'minecraft:air'};
+ assert.deepEqual(run(repaired).components,{instances:2,cells:6,errors:0,unknown:0});
+ assert.equal(run({...repaired,'93,73,117':before['69,73,83']}).components.errors,1);
+ assert.equal(run(repaired,(...p)=>p.join(',')==='69,73,83'?undefined:block(...p)).components.unknown,1);
+ assert.equal(run({...repaired,'69,73,83':'minecraft:air'}).components.errors,1);
+ assert.throws(()=>validateComponents([{...spec[0],checks:[{...seat,to:[999999,0,0]}]}]),/采样格/);
+});
+
+const bridgeDeck={name:'桥面',y:[81,81],materials:['minecraft:spruce_planks'],radius:8};
+test('回汀桥 (92,75,117) 独立栏柱与下半砖的半格空隙',()=>{
+ const fence='minecraft:dark_oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]';
+ const changes={'92,75,117':fence},air='minecraft:air';
+ function findings(below,above=air){
+  const block=(x,y,z)=>x===92&&z===117&&y===74?below:x===92&&z===117&&y===76?above:air;
+  return reviewDraft(changes,block,'1.20.1',{lighting:false}).findings.filter(f=>f.rule==='support');
+ }
+ const slab=type=>'minecraft:dark_oak_slab[type='+type+',waterlogged=false]';
+ const joint=type=>reviewJunctions([{kind:'support',a:[92,74,117],b:[92,75,117]}],key=>key==='92,74,117'?slab(type):fence,'1.20.1').findings[0];
+ assert.equal(joint('bottom').actual,0.5);
+ assert.equal(joint('bottom').status,'fail');
+ assert.equal(joint('double').actual,0);
+ assert.equal(joint('double').status,'pass');
+ const [gap]=findings(slab('bottom'));
+ assert.deepEqual(gap.position,[92,75,117]);
+ assert.equal(gap.status,'error');
+ assert.match(gap.message,/半格/);
+ assert.equal(findings(slab('bottom'),slab('top'))[0].status,'error');
+ assert.equal(findings('minecraft:water',air)[0].status,'error');
+ for(const below of [slab('top'),slab('double'),'minecraft:dark_oak_planks'])assert.deepEqual(findings(below),[]);
+ assert.deepEqual(findings(air,slab('bottom')),[]);
+ assert.equal(findings(undefined)[0].status,'unknown');
+ // Editing just the supporting slab must recheck the fence in the saved world.
+ const adjacent=reviewDraft({'92,74,117':slab('bottom')},(x,y,z)=>x===92&&y===75&&z===117?fence:air,'1.20.1',{lighting:false});
+ assert.ok(adjacent.findings.some(f=>f.rule==='support'&&f.position.join(',')==='92,75,117'));
+});
+test('栏杆验收读取世界坐标中的相邻方块',()=>{
+ const changes={'60,73,72':'minecraft:dark_oak_fence[east=true,north=false,south=false,west=false]'};
+ const block=(x,y,z)=>x===61&&y===73&&z===72?'minecraft:stone':'minecraft:air';
+ assert.equal(reviewDraft(changes,block,'1.20.1',{lighting:false}).passed,true);
+ assert.equal(reviewDraft(changes,()=>'minecraft:air','1.20.1',{lighting:false}).counts.error,1);
+});
+test('云梁西廊 -59、桥亭 -56、东廊 -53 可通行，直桥验收仍报两侧偏移',async t=>{
+ const storage=testStorage(t),id='yunliang',planks='minecraft:spruce_planks',empty='minecraft:air';
+ const region={world_uuid:'world',minecraft:'1.20.1',bounds:[11,80,-68,81,84,-44]};
+ function saved(x,y,z){
+  if(x<11||x>81||y!==81)return empty;
+  const middle=x>=40&&x<=52,center=middle?-56:x<40?-59:-53;
+  return Math.abs(z-center)<=(middle?6:3)?planks:empty;
+ }
+ const file=path.join(storage.folder('drafts'),id+'.json');
+ storage.atomic(file,{id,label:id,revision:1,world_uuid:'world',schema:2,plan_id:'area',
+  bounds:region.bounds,base_region_id:'base',base_cells:{},changes:{}});
+ const service=designService({...storage,readRegionMetadata:()=>region,reviewWorld:()=>({revision:'world-r1',block:saved}),
+  planning:{read:()=>({objects:[{id:'area'}],layers:[]})}});
+ const axis={points:[[11,-56],[81,-56]],layers:[bridgeDeck]};
+ const configured=await service.execute('update_draft',{draft_id:id,bridge_axis:axis});
+ const args={draft_id:id,draft_revision:configured.revision,lighting:false};
+ const old=await service.execute('review_draft',{...args,walk_start:[11,82,-59],walk_targets:[[81,82,-53]]});
+ assert.equal(old.walk[0].status,'reachable');
+ assert.equal(old.passed,false);
+ assert.equal(old.bridge_axis.errors,58);
+ assert.match(old.findings.find(f=>f.position[0]===11).message,/实测 -59，偏移 -3 格/);
+ assert.match(old.findings.find(f=>f.position[0]===81).message,/实测 -53，偏移 3 格/);
+ const snapshot=storage.read(file);
+ for(let x=11;x<=81;x++)for(let z=-63;z<=-49;z++){
+  if(x>=40&&x<=52)continue;
+  const state=Math.abs(z+56)<=3?planks:empty;
+  if(state!==saved(x,81,z))snapshot.changes[[x,81,z]]=state;
+ }
+ storage.atomic(file,{...snapshot,revision:snapshot.revision+1});
+ await assert.rejects(service.execute('review_draft',args),/修订已变化/);
+ const fixed=await service.execute('review_draft',{...args,draft_revision:snapshot.revision+1});
+ assert.equal(fixed.passed,true);
+ assert.deepEqual(fixed.bridge_axis,{points:axis.points,sections:71,errors:0,unknown:0});
+});
+
+test('折线桥逐段跟随路线的现行折点，并检查共用转角',()=>{
+ let points=[[0,0],[6,0],[6,6]];
+ const route={object:id=>{assert.equal(id,'turn');return {plan:{type:'route',points}};}};
+ const spec={route_plan_id:'turn',layers:[{...bridgeDeck,width:3,radius:4}]};
+ const block=(x,y,z)=>y===81&&((x>=0&&x<=7&&Math.abs(z)<=1)||(x>=5&&x<=7&&z>=0&&z<=6))?'minecraft:spruce_planks':'minecraft:air';
+ const run=(changes={})=>reviewDraft(changes,block,'1.20.1',{bridgeAxis:resolveBridgeAxis(spec,route),lighting:false});
+ assert.equal(run().passed,true);
+ assert.equal(run({'6,81,0':'minecraft:air'}).passed,false);
+ points=[[0,0],[4,0],[4,6]];
+ assert.ok(run().bridge_axis.errors>0);
+});
+
+test('桥轴检查覆盖斜向栅格、半格轴、未知邻块和对称上翘屋角',()=>{
+ const run=(points,block,layer=bridgeDeck)=>reviewDraft({},block,'1.20.1',{bridgeAxis:resolveBridgeAxis({points,layers:[layer]}),lighting:false});
+ const material=bridgeDeck.materials[0],air='minecraft:air';
+ assert.equal(run([[0,0],[5,5]],(x,y,z)=>Math.abs(z-x)<=1?material:air).passed,true);
+ assert.equal(run([[5,5],[0,0]],(x,y,z)=>Math.abs(z-x-1)<=1?material:air).bridge_axis.errors,6);
+ assert.equal(run([[0,0.5],[5,0.5]],(x,y,z)=>z===0||z===1?material:air).passed,true);
+ assert.equal(run([[0,0],[5,0]],(x,y,z)=>z===2?undefined:z===0?material:air).bridge_axis.unknown,6);
+ const eaves=(x,y,z)=>Math.abs(z)<=2&&y===(Math.abs(z)===2?83:82)?material:air;
+ assert.equal(run([[0,0],[5,0]],eaves,{...bridgeDeck,y:[81,83]}).passed,true);
+ assert.equal(run([[0.2,0.1],[5.2,0.1]],(x,y,z)=>z===0?material:air).passed,true);
+ assert.throws(()=>resolveBridgeAxis({points:[[0,0],[0,0]],layers:[bridgeDeck]}),/重合/);
+ assert.throws(()=>resolveBridgeAxis({route_plan_id:null,layers:[bridgeDeck]}),/规划 ID/);
+});
+
+test('draft review reads the edited neighborhood, reports structural errors and distinguishes unknown terrain',()=>{
+ const changes={'0,65,0':'minecraft:air','2,65,0':'minecraft:oak_door[half=lower,facing=east,hinge=left]',
+  '4,65,0':'minecraft:glass_pane[east=true]','6,65,0':'minecraft:stone_stairs[facing=west,shape=inner_left,half=bottom]'};
+ const r=reviewDraft(changes,(x,y,z)=>x===-1?undefined:x===0&&z===0&&y===66?'minecraft:lantern[hanging=false]':'minecraft:air','1.20.1',{lighting:false});
+ for(const rule of ['terrain','support','door','stairs','connection'])assert.ok(r.findings.some(f=>f.rule===rule),rule);
+ assert.equal(r.passed,false);
+});
+
+test('draft review walks a staircase in its ascending direction and flags a broken approach',()=>{
+ const scene=(x,y,z)=>z===0&&((x===0&&y===64)||(x===2&&y===65))?'minecraft:stone':'minecraft:air';
+ const options={walk_start:[0,65,0],walk_targets:[[2,66,0]],lighting:false};
+ const stair=facing=>({'1,65,0':'minecraft:stone_stairs[shape=straight,half=bottom,facing='+facing+']'});
+ assert.equal(reviewDraft(stair('east'),scene,'1.20.1',options).walk[0].status,'reachable');
+ assert.equal(reviewDraft(stair('west'),scene,'1.20.1',options).walk[0].status,'blocked');
+});
+
+test('draft lighting checks dark floors and accounts for a freshly added light',()=>{
+ const changes={'0,64,0':'minecraft:stone'},read=()=>'minecraft:air';
+ assert.equal(reviewDraft(changes,read,'1.20.1').counts.warning,1);
+ changes['1,65,0']='minecraft:torch';
+ assert.equal(reviewDraft(changes,read,'1.20.1').counts.warning,0);
 });

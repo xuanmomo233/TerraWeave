@@ -98,4 +98,30 @@ test('new projects preserve the original files and bind only their own save',asy
  assert.equal(relocateWorldSource(moved,source.world_uuid,false).world_uuid,source.world_uuid);
  assert.equal(worldSource().directory,moved);
  assert.equal(worldSource().world_uuid,source.world_uuid);
+
+ const originalSave=fs.readFileSync(path.join(save,'level.dat'));
+ await call('set_project_hidden',{id:one.id,hidden:true});
+ assert.ok(!(await call('list_projects')).some(p=>p.id===one.id));
+ assert.equal((await call('list_projects',{include_hidden:true})).find(p=>p.id===one.id).hidden,true);
+ await call('rename_project',{id:one.id,name:'隐藏时重命名'});
+ assert.ok(!(await call('list_projects')).some(p=>p.id===one.id));
+ await call('set_project_hidden',{id:one.id,hidden:false});
+ assert.ok((await call('list_projects')).some(p=>p.id===one.id));
+ assert.equal(fs.readFileSync(path.join(linkedRoot,'world-source.json'),'utf8'),linkedConfig);
+
+ await assert.rejects(call('delete_project',{id:'primary',confirmed:true}),/只能从列表隐藏/);
+ await assert.rejects(call('delete_project',{id:one.id,confirmed:false}),/明确确认/);
+ const heartbeat=path.join(linkedRoot,'heartbeat.json');
+ fs.writeFileSync(heartbeat,JSON.stringify({pid:process.pid,at_ms:Date.now()}));
+ await assert.rejects(call('delete_project',{id:one.id,confirmed:true}),/关闭该工程/);
+ fs.unlinkSync(heartbeat);
+ await call('delete_project',{id:one.id,confirmed:true});
+ assert.equal(fs.existsSync(linkedRoot),false);
+ assert.deepEqual(fs.readFileSync(path.join(save,'level.dat')),originalSave);
+ const ownedRoot=projectFor(two.id).root;
+ const linkedChild=await call('create_project',{type:'save',name:'共用工程内存档',directory:projects.find(p=>p.id===two.id).directory});
+ await assert.rejects(call('delete_project',{id:two.id,confirmed:true}),/其他工程关联的存档/);
+ await call('delete_project',{id:linkedChild.id,confirmed:true});
+ await call('delete_project',{id:two.id,confirmed:true});
+ assert.equal(fs.existsSync(ownedRoot),false);
 });

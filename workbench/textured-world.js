@@ -80,7 +80,11 @@ const BAKE_SLICE_MS=8;
 const EXPANDED_VERTEX_BYTES=58;
 export const MAX_SCENE_VERTICES=DEFAULT_RENDER_CAPACITY.maxVertices;
 const helper=s=>/^minecraft:(barrier|structure_void|light)(\[|$)/.test(s);
-export const modelGroupKey=(g,minecraft)=>JSON.stringify([minecraft,g.state,g.mask,g.fluid_mask,g.fluid_corners,g.block_entity,g.variantIndices]);
+export const modelGroupKey=(g,minecraft)=>{
+ const key=[minecraft,g.state,g.mask,g.fluid_mask,g.fluid_corners,g.block_entity,g.variantIndices];
+ if(g.model_state)key.push(g.model_state);
+ return JSON.stringify(key);
+};
 const keyFor=modelGroupKey;
 export class TexturedWorld{
  capacity=DEFAULT_RENDER_CAPACITY;
@@ -198,14 +202,15 @@ export class TexturedWorld{
   for(const g of data.groups){
    if(!current())return;
    if(helper(g.state)){groups.push(g);continue;}
-   const choices=this.chooseVariants?await this.chooseVariants(g.state,g.positions,position,data.minecraft):[{items:g.positions}];
+   const modelState=g.model_state??g.state;
+   const choices=this.chooseVariants?await this.chooseVariants(modelState,g.positions,position,data.minecraft):[{items:g.positions}];
    for(const {indices,items} of choices){
     if(!current())return;
     const chosen=indices?{...g,positions:items,variantIndices:indices}:g,key=keyFor(chosen,data.minecraft);
     if(!this.prepared.has(key)){
      let pending=this.pendingParts.get(key);
      if(!pending){
-      pending=Promise.resolve(this.parts(g.state,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices}))
+      pending=Promise.resolve(this.parts(modelState,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices}))
        .then(parts=>this.prepared.set(key,parts)).finally(()=>this.pendingParts.delete(key));
       this.pendingParts.set(key,pending);
      }

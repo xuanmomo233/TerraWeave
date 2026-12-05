@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createHash} from 'node:crypto';
-import {worldIndex,surfaceTile,sampleSurface,savedWorldCamera} from './world-surface.mjs';
+import {worldIndex,surfaceTile,sampleSurface,savedWorldCamera,readSurfaceChunk} from './world-surface.mjs';
+import {recommendSites,terrainColumn} from './build-sites.mjs';
 import {constructionWindowKey,planBounds,planningFocusY} from './planning-core.mjs';
 import {cachedVolumeSceneInfo,volumeSceneInfo,volumeTile} from './world-volume.mjs';
 import {modelTile} from './world-models.mjs';
@@ -11,18 +12,27 @@ import {constructionView} from './construction-view.mjs';
 
 const n={type:'number'},i={type:'integer'},id={type:'string'},schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const camera=schema({x:n,z:n,scale:n,rotation:n,slice_y:{type:['integer','null']}},['x','z','scale','rotation']);
+const xyz={type:'array',items:n,minItems:3,maxItems:3};
+const toggle={type:'boolean'},sceneOptions={display_mode:{type:'string',enum:['scene','editor']},min_y:i,max_y:i,
+ show_plans:toggle,show_invisible:toggle,show_grid:toggle,show_selection:toggle};
 export const MAP_TOOLS=[
+ {name:'recommend_build_sites',description:'在区域规划内按挖填量、植被和涉水情况推荐最多五处不重叠的建筑占地。exclude_plan_ids 指定禁占区域。',inputSchema:schema({plan_id:id,width:i,depth:i,rotate:{type:'boolean'},allow_water:{type:'boolean'},exclude_plan_ids:{type:'array',items:id}},['plan_id','width','depth']),annotations:{readOnlyHint:true}},
  {name:'world_map_info',description:'Read generated world extent and terrain source for the whole map, independent of local block windows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'world_map_tile',description:'Read a saved-world surface tile or horizontal Y slice. Pass its visibility_key from world_map_info to include construction visibility. A whole-view visibility_revision is also supported.',inputSchema:schema({x:i,z:i,level:i,slice_y:i,world_revision:id,visibility_revision:id,visibility_key:id},['x','z','level']),annotations:{readOnlyHint:true}},
  {name:'world_surface_at',description:'Read the actual saved top block and height at a world X/Z coordinate.',inputSchema:schema({x:i,z:i},['x','z']),annotations:{readOnlyHint:true}},
  {name:'world_scene_info',description:'Read the whole-world volumetric extent and source revision. render_view includes the current construction visibility.',inputSchema:schema({preview:{type:'boolean'},render_view:{type:'boolean'}}),annotations:{readOnlyHint:true}},
- {name:'get_scene_view',description:'Read the actual current camera position, viewing direction, navigation mode and source identity shown to the user.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'get_scene_view',description:'Read the live camera, current display options and render statistics, or the current map view.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'set_scene_camera',description:'Move the camera in the current 3D document using world coordinates. Optionally require the current view ID to match.',inputSchema:schema({position:xyz,target:xyz,mode:{type:'string',enum:['free','orbit']},expected_view_id:id},['position','target'])},
+ {name:'get_scene_lighting',description:'Read preview time, night vision and whether the viewport is showing an Iris frame, still drawing or reporting an error.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'set_scene_lighting',description:'Change only the supplied preview lighting settings. Use day_time:null to follow the save, pack:true to use the selected shader pack, and night_vision to toggle the effect.',inputSchema:schema({day_time:{type:['integer','null'],minimum:0,maximum:23999},pack:{type:'boolean'},night_vision:{type:'boolean'}})},
+ {name:'set_scene_options',description:'Set 3D display mode, planning and barrier visibility, or the height range, grid and selection outline in a local view. Omitted options are retained.',inputSchema:schema({...sceneOptions,expected_view_id:id})},
  {name:'world_model_tile',description:'Read complete block states and exposed faces using their actual models and textures. visibility_key selects the current construction display.',inputSchema:schema({x:i,z:i,world_revision:id,visibility_key:id},['x','z']),annotations:{readOnlyHint:true}},
  {name:'world_volume_tile',description:'Read a bounded 3D voxel LOD mesh containing exterior, side and underside faces, without generating world chunks.',inputSchema:schema({x:i,z:i,level:i,world_revision:id},['x','z','level']),annotations:{readOnlyHint:true}},
  {name:'open_world_scene',description:'Open the saved world with complete Minecraft block models and textures and a freely movable camera. Visible scenery is not replaced with coarse voxels.',inputSchema:schema({refresh:{type:'boolean'},view_id:id,label:id})},
  {name:'capture_world_scene',description:'Return panoramic 3D PNGs and freeze rendered volumetric mesh, world cameras and planning revision. Not a Minecraft-client screenshot.',inputSchema:schema({width:i,height:i,angles:{type:'array',items:{type:'string'}},views:{type:'array',items:schema({name:id,position:{type:'array',items:n},target:{type:'array',items:n}},['name','position','target'])},plan_id:id,show_plans:{type:'boolean'},show_invisible:{type:'boolean'}})},
  {name:'open_map',description:'Open the complete world planning overview with rotation, layers and map-scale objects.',inputSchema:schema({refresh:{type:'boolean'}})},
  {name:'save_map_view',description:'Remember map center, zoom and arbitrary rotation. Reuses one view-settings file.',inputSchema:schema({view:camera},['view'])},
+ {name:'set_map_view',description:'Open the live map at the given world center, blocks per pixel and rotation in degrees. Set slice_y to a height for a horizontal slice or null for the surface.',inputSchema:schema({view:camera},['view'])},
  {name:'browse_world',description:'Read a local 3D window at a world position from the configured save.',inputSchema:schema({x:i,z:i,y:n,plan_id:id,keep_camera:{type:'boolean'},allow_saved:{type:'boolean'},navigation_id:id,expected_region_id:id,view_id:id,label:id},['x','z'])},
  {name:'open_plan_detail',description:'Enter saved-world 3D at a selected planning object.',inputSchema:schema({plan_id:id,allow_saved:{type:'boolean'},navigation_id:id,view_id:id,y:n},['plan_id'])},
  {name:'capture_map',description:'Return a real PNG of the world overview and visible planning layers at an exact center/scale/rotation. Pins the planning revision and records terrain tile revisions.',inputSchema:schema({view:camera,plan_id:id,width:i,height:i})},
@@ -37,7 +47,7 @@ export function mapService(ctx){
  function sceneInfo(index=worldIndex(),preview=false,renderView=false){
   const volumeCache=path.join(root,'volume-cache');
   const projected=renderView?construction(index):null;
-  const common={environment_revision:index.environment_revision,representation:'minecraft_block_models',
+  const common={environment_revision:index.environment_revision,day_time:index.day_time,representation:'minecraft_block_models',
    ...(renderView?{visibility_revision:projected?.visibility_revision??'',visibility_tiles:projected?.visibility_tiles??{}}:{}),
    limits:'Actual saved block states and textures; lighting, animation, entities and some block entities have separate limitations.'};
   const progressive_loading=preview&&index.chunk_count>256;
@@ -60,6 +70,11 @@ export function mapService(ctx){
   if(view.slice_y!=null&&(!Number.isInteger(view.slice_y)||view.slice_y< -64||view.slice_y>319))throw Error('地图切片高度须在 Y -64 至 319 内');
   return {...view,rotation:(view.rotation%360+360)%360};
  }
+ function saveView(view){
+  const temp=viewFile+'.pending-'+process.pid;
+  fs.writeFileSync(temp,JSON.stringify(view));fs.renameSync(temp,viewFile);
+  return view;
+ }
  function sceneTab(args){
   const {view_id,label}=args;
   if(view_id!==undefined&&(typeof view_id!=='string'||!/^[a-zA-Z0-9-]{1,64}$/.test(view_id)))throw Error('无效的三维视图标识');
@@ -78,7 +93,7 @@ export function mapService(ctx){
   const raw=savedDetailSnapshot(bounds,index),snapshot=projectConstructionSnapshot(raw,visible);
   const pins=args.prepare?snapshotPins(snapshot):saveSnapshot(snapshot);
   const label=tab.label??(tab.view_id?'三维 '+x+' / '+Math.floor(focus)+' / '+z:'三维场景');
-  const r={id:'world-view-'+randomUUID(),view_id:tab.view_id,label,bounds,loaded_bounds:bounds,world:snapshot.world,world_uuid:snapshot.uuid,minecraft:snapshot.minecraft,source:snapshot.source,world_revision:index.revision,environment_revision:index.environment_revision,transient:true,surface_y:surface.y,focus_position:[x+.5,focus,z+.5],unknown_chunks:snapshot.unknown_chunks??[],block_entity_count:snapshot.block_entity_count,block_entity_positions:snapshot.block_entity_positions,detail_for_plan_id:args.plan_id,keep_camera:args.keep_camera??false,captured_at:new Date().toISOString(),...pins};
+  const r={id:'world-view-'+randomUUID(),view_id:tab.view_id,label,bounds,loaded_bounds:bounds,world:snapshot.world,world_uuid:snapshot.uuid,minecraft:snapshot.minecraft,source:snapshot.source,world_revision:index.revision,environment_revision:index.environment_revision,day_time:index.day_time,transient:true,surface_y:surface.y,focus_position:[x+.5,focus,z+.5],unknown_chunks:snapshot.unknown_chunks??[],block_entity_count:snapshot.block_entity_count,block_entity_positions:snapshot.block_entity_positions,detail_for_plan_id:args.plan_id,keep_camera:args.keep_camera??false,captured_at:new Date().toISOString(),...pins};
   r.construction_visibility=visible?.visibility_revision??'';
   r.construction_window_key=constructionWindowKey(bounds,visible?.visibility_tiles);
   if(index.void_world) Object.assign(r,{construction_y:Math.floor(focus),pristine_void:index.pristine_void});
@@ -89,6 +104,40 @@ export function mapService(ctx){
  async function execute(name,args){
   if(name==='world_map_info')return info();
   if(name==='get_scene_view')return desktopRequest({kind:'scene_view'});
+  if(name==='set_scene_camera'){
+   const {position,target,mode,expected_view_id}=args;
+   if(![position,target].every(point=>Array.isArray(point)&&point.length===3&&point.every(value=>Number.isFinite(value)&&Math.abs(value)<=30000000))
+    ||Math.hypot(...position.map((value,axis)=>value-target[axis]))<1e-6)throw Error('相机位置和目标须为不同的有效世界坐标');
+   if(mode!==undefined&&!['free','orbit'].includes(mode))throw Error('无效的相机模式');
+   if(expected_view_id!==undefined)sceneTab({view_id:expected_view_id});
+   return desktopRequest({kind:'scene_camera',position,target,mode,expected_view_id});
+  }
+  if(name==='get_scene_lighting')return desktopRequest({kind:'scene_lighting'});
+  if(name==='set_scene_options'){
+   const {expected_view_id,...options}=args;
+   if(expected_view_id!==undefined)sceneTab({view_id:expected_view_id});
+   if(!Object.keys(options).length)throw Error('请指定要更改的三维显示选项');
+   for(const [key,value] of Object.entries(options)){
+    const spec=sceneOptions[key];
+    if(!spec||spec.type==='boolean'&&typeof value!=='boolean'||spec.type==='integer'&&(!Number.isInteger(value)||value< -64||value>319)
+     ||spec.enum&&!spec.enum.includes(value))throw Error('无效的三维显示选项：'+key);
+   }
+   return desktopRequest({kind:'scene_options',options,expected_view_id});
+  }
+  if(name==='set_scene_lighting'){
+   const {day_time,pack,night_vision}=args,lighting={};
+   if(day_time!==undefined){
+    if(day_time!==null&&(!Number.isInteger(day_time)||day_time<0||day_time>23999))throw Error('预览时间须为 0 至 23999，或用 null 跟随存档');
+    lighting.manual=day_time;
+   }
+   for(const [key,value] of Object.entries({pack,night_vision})){
+    if(value===undefined)continue;
+    if(typeof value!=='boolean')throw Error(key+' must be a boolean');
+    lighting[key]=value;
+   }
+   if(!Object.keys(lighting).length)throw Error('请提供要更改的光照设置');
+   return desktopRequest({kind:'scene_lighting',lighting});
+  }
   if(name==='inspect_captured_scene'){if(!/^[a-zA-Z0-9-]{1,99}$/.test(args.capture_id))throw Error('Invalid scene capture ID');const folder=path.join(root,'captures',args.capture_id),metadata=JSON.parse(fs.readFileSync(path.join(folder,'capture.json'))),bytes=fs.readFileSync(path.join(folder,'scene-geometry.json'));if(createHash('sha256').update(bytes).digest('hex')!==metadata.scene_geometry_sha256)throw Error('Saved scene geometry changed');const scene=JSON.parse(bytes);return {...scene,models:undefined,atlas_png:undefined,model_count:Object.keys(scene.models??{}).length,tiles:scene.tiles.map(t=>({...t,groups:undefined,quads:undefined,quad_count:t.quads?.length,visible_blocks:t.visible_blocks})),scope:scene.representation?.startsWith('minecraft_block_models')?'Frozen actual block models, exposed faces, texture atlas and world coordinates used for this image.':'Historical voxel LOD capture.'};}
   if(name==='world_scene_info')return sceneInfo(worldIndex(),args.preview===true,args.render_view===true);
   if(name==='world_model_tile'){
@@ -126,8 +175,34 @@ export function mapService(ctx){
    if(args.visibility_key!==undefined?args.visibility_key!==key:args.visibility_revision!==undefined&&args.visibility_revision!==(view?.visibility_revision??''))throw Error('规划显示状态已变化');
    return surfaceTile(args.x,args.z,args.level,path.join(root,'map-cache'),index,args.slice_y??null,key?view:null);
   }
+  if(name==='recommend_build_sites'){
+   const {plan,state}=planning.object(args.plan_id),index=worldIndex(),chunks=new Map();
+   if(state.world_uuid!==index.world_uuid)throw Error('规划与当前存档不匹配');
+   const exclusions=(args.exclude_plan_ids??[]).map(id=>{
+    const p=state.objects.find(o=>o.id===id&&o.type==='area'&&id!==plan.id);
+    if(!p)throw Error('禁占范围需为其他区域规划');
+    return p;
+   });
+   function column(x,z){
+    const cx=Math.floor(x/16),cz=Math.floor(z/16),key=cx+','+cz;
+    if(!chunks.has(key)){
+     if(chunks.size>=128)chunks.delete(chunks.keys().next().value);
+     let chunk=null;
+     try{chunk=readSurfaceChunk(cx,cz,index.directory,index.void_world);}catch{}
+     chunks.set(key,chunk);
+    }
+    return terrainColumn(chunks.get(key),x&15,z&15);
+   }
+   return {plan_id:plan.id,planning_revision:state.revision,world_revision:index.revision,source:'saved_anvil_surface',...recommendSites(plan,args,column,exclusions)};
+  }
   if(name==='world_surface_at')return {x:args.x,z:args.z,surface:sampleSurface(args.x,args.z),source:'saved_anvil_surface'};
-  if(name==='save_map_view'){const view=validateView(args.view),temp=viewFile+'.pending-'+process.pid;fs.writeFileSync(temp,JSON.stringify(view));fs.renameSync(temp,viewFile);return view;}
+  if(name==='save_map_view')return saveView(validateView(args.view));
+  if(name==='set_map_view'){
+   const view=validateView(args.view),result=await desktopRequest({kind:'map',view});
+   if(result.cancelled)return result;
+   if(!result.view)throw Error('工坊窗口未确认新的地图视角');
+   return {...result,view:saveView(validateView(result.view))};
+  }
   if(name==='open_map'){return desktopRequest({kind:'map'});}
   if(name==='browse_world')return browse(args);
   if(name==='open_plan_detail'){

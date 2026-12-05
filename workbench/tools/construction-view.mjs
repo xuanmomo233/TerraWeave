@@ -3,6 +3,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {worldSource} from './world-source.mjs';
 import {readGeneratedConstruction} from './generated-construction.mjs';
+import {deletedDraftIds,deletedDraftSuffix} from './project-store.mjs';
 
 const id=/^[a-zA-Z0-9-]{1,99}$/;
 const operation=/^[0-9a-f-]{36}\.json$/;
@@ -62,7 +63,7 @@ export function effectiveConstructionState(actual,history,hidden,base=state=>sta
  return base(history[0]);
 }
 
-function appendChange(previous,change,record,plan){
+function appendChange(previous,change,record,owner){
  const history=previous?.[1]===change.before?previous:[change.before,change.before];
  if(record.kind==='undo'){
   const last=history.length-3;
@@ -74,7 +75,7 @@ function appendChange(previous,change,record,plan){
   return [change.after,change.after];
  }
  history[1]=change.after;
- history.push(record.parent??record.id,plan,change.after);
+ history.push(record.parent??record.id,owner,change.after);
  return history;
 }
 
@@ -91,7 +92,7 @@ function constructionIndex(root,worldUuid,paperWorldUuid){
  const owners=legacyOwners(root);
  const idPart=path.join(root,'drafts');
  const worlds=paperWorldUuid?[worldUuid,paperWorldUuid]:worldUuid;
- const revision=hash([2,worlds,receipts.map(r=>[r.file,r.mtime,r.size]),[...owners]]);
+ const revision=hash([3,worlds,receipts.map(r=>[r.file,r.mtime,r.size]),[...owners]]);
  const active=cachedManifests.get(root);
  if(active?.revision===revision)return active;
  const directory=path.join(root,'construction-cache',revision),manifestFile=path.join(directory,'index.json');
@@ -101,7 +102,7 @@ function constructionIndex(root,worldUuid,paperWorldUuid){
   cachedManifests.set(root,result);return result;
  }
 
- const coords=new Map(),seen=new Set(),draftPlans=new Map();
+ const coords=new Map(),seen=new Set(),draftPlans=new Map(),ownership=Object.create(null);
  const catalogs=Map.groupBy(receipts,r=>r.directory);
  const sequences=[...catalogs.values()].map(entries=>entries.map(({file,mtime})=>({data:optional(file),mtime}))
   .filter(r=>r.data&&(r.data.world_uuid===worldUuid||paperWorldUuid&&r.data.world_uuid===paperWorldUuid)&&Array.isArray(r.data.batches))
@@ -116,17 +117,23 @@ function constructionIndex(root,worldUuid,paperWorldUuid){
   if(seen.has(record.id))continue;
   seen.add(record.id);
   if(!['apply','undo','redo'].includes(record.kind)||!id.test(record.draft_id??''))continue;
-  if(!draftPlans.has(record.draft_id))draftPlans.set(record.draft_id,optional(path.join(idPart,record.draft_id+'.json'))?.plan_id??owners.get(record.draft_id));
+  if(!draftPlans.has(record.draft_id)){
+   const file=path.join(idPart,record.draft_id);
+   const draft=optional(file+'.json')??optional(file+deletedDraftSuffix);
+   draftPlans.set(record.draft_id,draft?.plan_id??owners.get(record.draft_id));
+  }
   const plan=record.plan_id??draftPlans.get(record.draft_id)??null;
+  const owner=(plan??'')+':'+record.draft_id;
+  ownership[owner]={plan,draft:record.draft_id};
   for(const batch of record.batches)for(const change of batch.changes??[]){
    const {x,y,z,before,after}=change;
    if(![x,y,z].every(Number.isSafeInteger)||y< -64||y>319||Math.abs(x)>30000000||Math.abs(z)>30000000||
       typeof before!=='string'||typeof after!=='string'||before===after)continue;
    const key=x+','+y+','+z;
-   coords.set(key,appendChange(coords.get(key),change,record,plan));
+   coords.set(key,appendChange(coords.get(key),change,record,owner));
   }
  }
- const tiles=new Map(),planTiles=Object.create(null),modelTiles=Object.create(null);
+ const tiles=new Map(),ownerTiles=Object.create(null),modelTiles=Object.create(null);
  for(const [key,full] of coords){
   const history=compactHistory(full);
   if(!history.some((value,i)=>i>=2&&i%2===0&&value))continue;
@@ -134,7 +141,7 @@ function constructionIndex(root,worldUuid,paperWorldUuid){
   if(!tiles.has(tile))tiles.set(tile,[]);
   tiles.get(tile).push([...position,history]);
   for(let i=2;i<history.length;i+=2)if(history[i]){
-   (planTiles[history[i]]??=new Set()).add(tile);
+   (ownerTiles[history[i]]??=new Set()).add(tile);
    const affected=modelTiles[history[i]]??=new Set();
    const [x,,z]=position;
    // Face occlusion and fluid corners sample one block beyond the tile boundary.
@@ -144,42 +151,53 @@ function constructionIndex(root,worldUuid,paperWorldUuid){
  }
  for(const [tile,rows] of tiles)atomic(path.join(directory,tile+'.json'),rows);
  const lists=sets=>Object.fromEntries(Object.entries(sets).map(([plan,keys])=>[plan,[...keys].sort()]));
- const manifest={plan_tiles:lists(planTiles),model_tiles:lists(modelTiles),tiles:[...tiles.keys()]};
+ const manifest={ownership,owner_tiles:lists(ownerTiles),model_tiles:lists(modelTiles),tiles:[...tiles.keys()]};
  atomic(manifestFile,manifest);
  const result={...manifest,revision,directory};cachedManifests.set(root,result);return result;
 }
 
 export function constructionView(root,worldUuid,planning,paperWorldUuid){
- const hiddenIds=planning.objects.filter(p=>p.visible===false||planning.layers.find(l=>l.id===p.layer_id)?.visible===false)
-  .map(p=>p.id).sort();
- if(!hiddenIds.length)return null;
- const index=constructionIndex(root,worldUuid,paperWorldUuid);
  const source=readGeneratedConstruction(root,worldUuid);
- const hidden=new Set(hiddenIds.filter(plan=>Object.hasOwn(index?.plan_tiles??{},plan)||source?.planTiles.has(plan)));
- if(!hidden.size)return null;
- const revisions=[index?.revision,source?.revision],visibility_revision=hash([...revisions,[...hidden]]);
+ const activePlans=new Set(planning.objects.map(p=>p.id));
+ const hiddenPlans=new Set(planning.objects.filter(p=>p.visible===false||planning.layers.find(l=>l.id===p.layer_id)?.visible===false).map(p=>p.id));
+ for(const plan of planning.removed_plan_ids??[])if(!activePlans.has(plan))hiddenPlans.add(plan);
+ const generatedHidden=new Set();
+ for(const plan of source?.planTiles.keys()??[])if(!activePlans.has(plan)||hiddenPlans.has(plan))generatedHidden.add(plan);
+ const deletedDrafts=new Set(deletedDraftIds(root));
+ const index=hiddenPlans.size||deletedDrafts.size?constructionIndex(root,worldUuid,paperWorldUuid):null;
+ const hidden=new Set(Object.entries(index?.ownership??{}).filter(([owner,info])=>
+  Object.hasOwn(index.owner_tiles,owner)&&(hiddenPlans.has(info.plan)||deletedDrafts.has(info.draft))).map(([owner])=>owner));
+ if(!hidden.size&&!generatedHidden.size)return null;
+ const revisions=[hidden.size?index.revision:undefined,generatedHidden.size?source.revision:undefined];
+ const visibility_revision=hash([...revisions,[...hidden].sort(),[...generatedHidden].sort()]);
  if(cachedViews.get(root)?.visibility_revision===visibility_revision)return cachedViews.get(root);
- const generated=source?.project(hidden);
+ const generated=source?.project(generatedHidden);
  const affected=new Map(),mapTiles=new Map(),exact=new Set(),loaded=new Map(),columns=new Map(),emptyColumn=new Map();
  const add=(tiles,key,plan)=>{
   if(!tiles.has(key))tiles.set(key,new Set());
   tiles.get(key).add(plan);
  };
- for(const plan of hidden){
-  for(const key of index?.model_tiles[plan]??[])add(affected,key,plan);
-  const generatedTiles=source?.planTiles.get(plan)??[];
-  for(const key of generatedTiles){
-   const [x,z]=key.split(',').map(Number);
-   for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++)add(affected,(x+dx)+','+(z+dz),plan);
-  }
-  for(const key of new Set([...(index?.plan_tiles[plan]??[]),...generatedTiles])){
+ function addMapTiles(keys,owner){
+  for(const key of keys){
    exact.add(key);
    const [x,z]=key.split(',').map(Number);
    for(let level=0;level<=10;level++){
     const span=2**(level+1);
-    add(mapTiles,level+':'+Math.floor(x/span)+','+Math.floor(z/span),plan);
+    add(mapTiles,level+':'+Math.floor(x/span)+','+Math.floor(z/span),owner);
    }
   }
+ }
+ for(const owner of hidden){
+  for(const key of index.model_tiles[owner]??[])add(affected,key,owner);
+  addMapTiles(index.owner_tiles[owner]??[],owner);
+ }
+ for(const plan of generatedHidden){
+  const keys=source.planTiles.get(plan);
+  for(const key of keys){
+   const [x,z]=key.split(',').map(Number);
+   for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++)add(affected,(x+dx)+','+(z+dz),plan);
+  }
+  addMapTiles(keys,plan);
  }
  const signatures=tiles=>Object.fromEntries([...tiles].map(([key,plans])=>[key,hash([...revisions,[...plans]])]));
  const visibility_tiles=signatures(affected),visibility_map_tiles=signatures(mapTiles);

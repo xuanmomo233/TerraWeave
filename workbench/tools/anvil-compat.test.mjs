@@ -97,6 +97,46 @@ test('saved submerged plants keep their models without exposing water faces arou
  assert.equal(water.fluid_mask&1,1);
 });
 
+test('saved pane models connect across panorama tiles and leave stored connection states intact',t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-panes-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const region=path.join(directory,'region');fs.mkdirSync(region);
+ const version=javaReleases['1.20.1'];
+ const pane='minecraft:glass_pane',tinted='minecraft:cyan_stained_glass_pane';
+ const states=['minecraft:air','minecraft:dark_oak_planks',pane,tinted].map(state=>compound(str('Name',state)));
+ const explicit=compound(str('Name',pane),tag(10,'Properties',compound(...['east','north','south','west'].map(side=>str(side,'false')))));
+ const makeChunk=cells=>{
+  const data=Buffer.alloc(4+256*8);data.writeInt32BE(256);
+  for(const [x,z,id] of cells){
+   const at=4+z*8;
+   data.writeBigUInt64BE(data.readBigUInt64BE(at)|BigInt(id)<<BigInt(x*4),at);
+  }
+  const section=compound(tag(1,'Y',Buffer.from([4])),tag(10,'block_states',compound(
+   tag(9,'palette',list(10,...states,explicit)),tag(12,'data',data))));
+  return deflateSync(root(compound(num('DataVersion',version),str('Status','minecraft:full'),tag(9,'sections',list(10,section)))));
+ };
+ const chunks=[makeChunk([[14,0,1],[15,0,2]]),makeChunk([[0,0,3],[1,0,1],[1,1,4],[2,1,1],[8,8,2]])];
+ const mca=Buffer.alloc(4*4096);
+ for(const [i,data] of chunks.entries()){
+  const sector=i+2,offset=sector*4096;
+  mca.writeUInt32BE(sector<<8|1,(i+1)*4);
+  mca.writeUInt32BE(data.length+1,offset);mca[offset+4]=2;data.copy(mca,offset+5);
+ }
+ fs.writeFileSync(path.join(region,'r.0.0.mca'),mca);
+ const index={directory,minecraft:'1.20.1',regions:[{x:0,z:0,size:mca.length,mtime:1}]};
+ const cache=path.join(directory,'model-cache');
+ const left=modelTile(0,0,cache,index),right=modelTile(1,0,cache,index);
+ const group=(tile,x,z)=>tile.groups.find(g=>g.positions.includes(128*1024+z*32+x));
+ const first=group(left,31,0),second=group(right,0,0);
+ assert.equal(first.state,pane);assert.equal(first.model_state,pane+'[east=true,west=true]');
+ assert.equal(second.state,tinted);assert.equal(second.model_state,tinted+'[east=true,west=true]');
+ const standalone=group(right,1,1);
+ assert.equal(standalone.state,pane+'[east=false,north=false,south=false,west=false]');
+ assert.equal(standalone.model_state,undefined);
+ assert.equal(group(right,8,8).model_state,undefined);
+ assert.equal(decodeSurfaceChunk(readWorldChunk(1,0,directory)).block(15,64,0),pane);
+});
+
 test('legacy and modern banner and container NBT preserves their visible information',()=>{
  assert.deepEqual(blockEntityAppearance({id:'minecraft:banner',Patterns:[{Pattern:'cr',Color:14}]}),
   blockEntityAppearance({id:'minecraft:banner',patterns:[{pattern:'minecraft:cross',color:'red'}]}));

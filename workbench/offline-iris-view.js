@@ -4,6 +4,7 @@ import {createTextureAtlas,modelGroupKey} from './textured-world.js';
 import {awaitTextures} from './model-terrain.js';
 import {callWorkbench} from './workbench-api.js';
 import {fluidKind} from './tools/fluid-shape.mjs';
+import {celestial,effectiveDayTime} from './scene-lighting.js';
 
 const blockEntity=/^minecraft:(?:conduit|chest|trapped_chest|ender_chest|.*_bed|.*_banner|.*_sign|.*_head|.*_skull|.*shulker_box|end_portal)(?:\[|$)/;
 const celestialUp=new Vector3(0,1,0);
@@ -108,22 +109,16 @@ async function collectScene({lod,chunks,snapshot,region},inputs,animationTime){
  }catch(error){if(!shared)textureAtlas.texture.dispose();throw error;}
 }
 
-function celestial(dayTime,tilt){
- const phase=((dayTime/24000-.25)%1+1)%1;
- const smooth=.5-.5*Math.cos(phase*Math.PI);
- const angle=(phase*2+smooth)/3*Math.PI*2;
- return new Vector3(-Math.sin(angle),Math.cos(angle),0).applyAxisAngle(new Vector3(1,0,0),tilt*Math.PI/180);
-}
 function biomeAt(world,p){
  const [x,y,z]=p.map(Math.floor);
  const chunk=world.chunks.find(c=>c.x===Math.floor(x/16)&&c.z===Math.floor(z/16));
  const section=chunk?.sections.find(s=>s.y===Math.floor(y/16));
  return section?.biomes[(y&15)>>2<<4|(z&15)>>2<<2|(x&15)>>2]??'minecraft:plains';
 }
-function frameData(camera,region,snapshot,lod,inputs,width,height,start){
+function frameData(camera,region,snapshot,lod,inputs,width,height,start,dayTime){
  camera.updateMatrixWorld();
  const rotation=camera.matrixWorldInverse.clone().setPosition(0,0,0);
- const sun=celestial(inputs.world.day_time,inputs.pack.sun_path_rotation);
+ const sun=celestial(dayTime,inputs.pack.sun_path_rotation);
  const light=sun.y>=0?sun.clone():sun.clone().negate();
  const shadowRotation=new Matrix4().lookAt(light,new Vector3(),Math.abs(light.y)>.985?new Vector3(0,0,1):celestialUp).invert();
  const shadowView=shadowRotation.clone().multiply(new Matrix4().makeTranslation(-camera.position.x,-camera.position.y,-camera.position.z));
@@ -141,7 +136,7 @@ function frameData(camera,region,snapshot,lod,inputs,width,height,start){
   shadow_view:shadowView.toArray(),shadow_rotation:shadowRotation.toArray(),shadow_projection:shadowProjection.toArray(),
   camera:p,sun:sun.clone().multiplyScalar(100).applyMatrix4(rotation).toArray(),up:celestialUp.clone().multiplyScalar(100).applyMatrix4(rotation).toArray(),
   shadow_light:light.multiplyScalar(100).applyMatrix4(rotation).toArray(),sun_world:sun.toArray(),
-  fog_color:[.753,.847,1],day_time:inputs.world.day_time,moon_phase:inputs.world.moon_phase,
+  fog_color:[.753,.847,1],day_time:dayTime,moon_phase:inputs.world.moon_phase,
   time_counter:(performance.now()-start)/1000,rain:inputs.world.raining?1:0,biome_temp:temperatures[biome]??.8,
   in_swamp:swamp?1:0,eye_in_water:eyeFluid==='lava'?2:eyeFluid==='water'?1:0};
 }
@@ -174,30 +169,35 @@ export class OfflineIrisView{
   this.atlas=null;this.ownsAtlas=false;
   this.shader=id?.toLowerCase().endsWith('.zip')?id:null;
   this.key='';this.inputs=null;this.inputsKey='';
+  this.lastDayTime=undefined;
   this.presented=null;
   this.canvas.hidden=true;this.error.hidden=!this.active;
   this.error.textContent='正在加载原版光影…';
  }
- setView(key){
-  if(this.viewKey===key)return;
+ setView(key,region=null){
+  if(this.viewKey===key&&this.viewRegion===region)return;
+  const keepFrame=region!==null&&this.viewRegion===region;
   this.viewKey=key;this.viewEpoch=(this.viewEpoch??0)+1;
-  this.queued=null;this.presented=null;this.canvas.hidden=true;this.error.hidden=true;
+  this.viewRegion=region;
+  this.queued=null;this.error.hidden=true;
+  if(!keepFrame){this.presented=null;this.canvas.hidden=true;}
  }
  async draw(data,{exportFrame=false,current=()=>true}={}){
   const {key,snapshot,region,camera,lod}=data;
+  const shader=this.shader;
   const animationTime=data.animationTime??performance.now();
   const environment=data.environment_revision??(lod.enabled?lod.info?.environment_revision:undefined)??region.environment_revision;
   const source=data.world_revision??(lod.enabled?lod.info?.revision:undefined);
   const coverage=lod.enabled?lod.coverageKey:'';
-  const lightKey=JSON.stringify([this.shader,region.world_uuid,environment,source,coverage,snapshot.bounds]);
+  const lightKey=JSON.stringify([shader,region.world_uuid,environment,source,coverage,snapshot.bounds]);
   if(this.inputsKey!==lightKey){
-   this.inputs=await callWorkbench('offline_iris_inputs',{shader:this.shader,revision:source,environment_revision:environment,chunk_positions:lightPositions(data)});
+   this.inputs=await callWorkbench('offline_iris_inputs',{shader,revision:source,environment_revision:environment,chunk_positions:lightPositions(data)});
    this.inputsKey=lightKey;
   }
   const inputs=this.inputs;
   if(inputs.world.world_uuid!==region.world_uuid)throw Error('原版光影输入与当前存档不一致');
   if(!current())return;
-  const renderKey=key+':'+coverage+':'+inputs.world.environment_revision;
+  const renderKey=shader+':'+key+':'+coverage+':'+inputs.world.environment_revision;
   if(this.key!==renderKey){
    const prepared=await collectScene(data,inputs,animationTime);
    if(!current()){
@@ -216,12 +216,16 @@ export class OfflineIrisView{
   const scale=exportFrame?1:Math.min(1,1920/Math.max(data.width,data.height));
   const width=Math.max(1,Math.floor(data.width*scale)),height=Math.max(1,Math.floor(data.height*scale));
   const frameCamera=exportFrame?camera:camera.clone();
-  const frame=frameData(frameCamera,region,snapshot,lod,inputs,width,height,this.start);
+  const dayTime=effectiveDayTime(inputs.world.day_time,data.manualDayTime);
+  const frame=frameData(frameCamera,region,snapshot,lod,inputs,width,height,this.start,dayTime);
+  frame.night_vision=data.nightVision===true;
+  if(this.lastDayTime!==dayTime)frame.reset_history=true;
   this.atlas.animate(animationTime);
   const atlasVersion=this.atlas.texture.version;
   if(atlasVersion!==this.atlasVersion)frame.atlas_update=this.atlas.canvas.toDataURL('image/png');
   if(exportFrame){frame.reset_history=true;frame.samples=8;}
   const rgba=await invoke('iris_draw',{frame});
+  this.lastDayTime=dayTime;
   this.atlasVersion=atlasVersion;
   if(!current())return;
   if(exportFrame){
@@ -235,14 +239,14 @@ export class OfflineIrisView{
   this.canvas.hidden=false;this.error.hidden=!this.missing?.length;
   if(this.missing?.length)this.error.textContent='光影预览缺少 '+this.missing.length+' 种方块模型 · '+this.missing.slice(0,3).join('、');
   const previous=this.presented;
-  this.presented={key,camera:frameCamera};
+  this.presented={key,camera:frameCamera,nightVision:frame.night_vision,dayTime};
   if(!exportFrame&&(!previous||previous.key!==key||
    !previous.camera.matrixWorld.equals(frameCamera.matrixWorld)||
    !previous.camera.projectionMatrix.equals(frameCamera.projectionMatrix)))this.present?.();
   return this.canvas;
  }
  show(data){
-  this.setView(data.key);
+  this.setView(data.key,data.region);
   if(!(data.lod.enabled&&data.lod.meshes.size)&&
     (data.region.panorama||!data.chunks.meshes().length))return;
   if(this.pending){this.queued=data;return;}
@@ -266,7 +270,7 @@ export class OfflineIrisView{
   this.queued=null;
   await this.pending;
   const canvas=await this.draw(data,{exportFrame:true});
-  this.report={...await invoke('iris_report'),world_revision:this.inputs.world.world_revision,environment_revision:this.inputs.world.environment_revision,missing_models:this.missing??[]};
+  this.report={...await invoke('iris_report'),world_revision:this.inputs.world.world_revision,environment_revision:this.inputs.world.environment_revision,day_time:this.lastDayTime,missing_models:this.missing??[]};
   return canvas;
  }
 }

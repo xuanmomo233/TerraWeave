@@ -39,6 +39,11 @@ test('a new void world preserves unbound plans and provides an air baseline', as
  assert.deepEqual(generator.settings.layers,[]);
  const info=worldIndex();
  assert.equal(info.pristine_void,true);
+ assert.equal(info.day_time,null);
+ const {savedIrisInputs}=await import('./iris-runtime.mjs');
+ const lighting=savedIrisInputs(path.join(root,'volume-cache'),{revision:info.revision,chunk_positions:[]});
+ assert.equal(lighting.day_time,null);
+ assert.deepEqual(lighting.chunks,[]);
  assert.deepEqual(savedBlocks(['-1016,70,696','2000000,1,-2000000'],info),
   {'-1016,70,696':'minecraft:air','2000000,1,-2000000':'minecraft:air'});
  assert.deepEqual(savedDetailSnapshot([-1016,70,696,-1014,74,698],info).blocks,{});
