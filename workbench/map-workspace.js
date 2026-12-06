@@ -403,7 +403,10 @@ export function mountMapWorkspace(context){
  };
  const heightDialog=$('map-height-dialog');
  $('map-height').onclick=()=>{
-  $('map-slice-y').value=viewport.view.slice_y??planningFocusY(state?.objects.find(p=>p.id===state.selected_id))??'';
+  const y=$('map-slice-y');
+  y.min=info?.min_y??-64;y.max=info?.max_y??319;
+  const height=viewport.view.slice_y??planningFocusY(state?.objects.find(p=>p.id===state.selected_id));
+  y.value=height==null?'':Math.min(Number(y.max),Math.max(Number(y.min),height));
   heightDialog.showModal();
  };
  $('map-height-cancel').onclick=()=>heightDialog.close();
@@ -422,5 +425,5 @@ export function mountMapWorkspace(context){
   if(request.world_revision!==undefined&&map.revision!==request.world_revision)throw Error('存档地表已变化，请重新请求截图');
   return viewport.capture(request,map,plans);
  }
- return {get active(){return active;},matchesConstruction,followDocument,open,resumeMap,refresh,flushView:()=>viewport.saveView(),panorama,showDetail(){visible(false);},beginTabView(){const cancel=cancelDetail;completeDetail(detailNavigation);if(active)visible(false);cancel?.();},acceptsDetail:id=>!id||detailNavigation===id,completeDetail,chooseTool,createPlanning,draftHeight,sketch:viewport.sketch,redrawSketch:()=>viewport.drawSketch(),locate:(point,focus)=>viewport.locate(point,focus),enterDetail,fit(){const p=state?.objects.find(p=>p.id===state.selected_id);viewport.fit(p?planBounds(p):info?.bounds);},north(){viewport.view.rotation=0;viewport.request();viewport.draw();viewport.notify();},undo:redo=>run(()=>call(redo?'redo_plan':'undo_plan')),deleteSelected:()=>$('delete-plan').onclick(),save:()=>state?.selected_id?$('save-plan').onclick():context.editor.run(()=>call('save_workspace')),capture,getView:()=>({...viewport.view}),getState:()=>displayedState,getSelected:()=>state?.objects.find(p=>p.id===state.selected_id),getVisibilityRevision:()=>info?.visibility_revision??'',isDraftVisible(id){const d=drafts.find(item=>item.id===id);return d&&draftVisible(d);},selectLocal:chooseTool};
+ return {get active(){return active;},matchesConstruction,followDocument,open,resumeMap,returnToMap,refresh,flushView:()=>viewport.saveView(),panorama,showDetail(){visible(false);},beginTabView(){const cancel=cancelDetail;completeDetail(detailNavigation);if(active)visible(false);cancel?.();},acceptsDetail:id=>!id||detailNavigation===id,completeDetail,chooseTool,createPlanning,draftHeight,sketch:viewport.sketch,redrawSketch:()=>viewport.drawSketch(),locate:(point,focus)=>viewport.locate(point,focus),enterDetail,fit(){const p=state?.objects.find(p=>p.id===state.selected_id);viewport.fit(p?planBounds(p):info?.bounds);},north(){viewport.view.rotation=0;viewport.request();viewport.draw();viewport.notify();},undo:redo=>run(()=>call(redo?'redo_plan':'undo_plan')),deleteSelected:()=>$('delete-plan').onclick(),save:()=>state?.selected_id?$('save-plan').onclick():context.editor.run(()=>call('save_workspace')),capture,getView:()=>({...viewport.view}),getState:()=>displayedState,getSelected:()=>state?.objects.find(p=>p.id===state.selected_id),getVisibilityRevision:()=>info?.visibility_revision??'',isDraftVisible(id){const d=drafts.find(item=>item.id===id);return d&&draftVisible(d);},selectLocal:chooseTool};
 }

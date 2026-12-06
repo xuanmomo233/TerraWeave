@@ -4,16 +4,19 @@ import {updateAnimatedTexture} from './texture-animation.js';
 import {DEFAULT_RENDER_CAPACITY} from './render-capacity.js';
 import {compactBlockLookup,compactModelBytes,compactWorldMesh,coordinateOf,indexCount,vertexCount} from './compact-world-mesh.js';
 
-export function createTextureAtlas(materials,previous){
+export function createTextureAtlas(materials,previous,maxDimension=Infinity){
   const maps=[...new Set([...materials].map(m=>m.map).filter(Boolean))];
-  const tileSize=2**Math.ceil(Math.log2(Math.max(16,...maps.map(m=>Math.max(m.image.width,m.image.height)))));
+  const preferredTileSize=2**Math.ceil(Math.log2(Math.max(16,...maps.map(m=>Math.max(m.image.width,m.image.height)))));
   const slots=new Map(),used=new Set([0]);
   for(const map of maps){
    const slot=previous?.rects.get(map)?.slot;
    if(slot!==undefined){slots.set(map,slot);used.add(slot);}
   }
   const capacity=Math.max(maps.length+1,...[...used].map(slot=>slot+1));
-  const columns=2**Math.ceil(Math.log2(Math.sqrt(capacity))),dimension=columns*tileSize;
+  const columns=2**Math.ceil(Math.log2(Math.sqrt(capacity)));
+  const tileSize=Math.min(preferredTileSize,Math.floor(maxDimension/columns));
+  if(tileSize<2)throw Error('场景模型贴图数量超出图集容量');
+  const dimension=columns*tileSize;
   const canvas=document.createElement('canvas');canvas.width=canvas.height=dimension;
   const c=canvas.getContext('2d');c.imageSmoothingEnabled=false;c.fillStyle='#ffffff';c.fillRect(0,0,tileSize,tileSize);
   const rects=new Map(),animated=[];
@@ -21,9 +24,9 @@ export function createTextureAtlas(materials,previous){
   texture.magFilter=THREE.NearestFilter;texture.minFilter=THREE.NearestMipmapLinearFilter;texture.generateMipmaps=true;
   function draw(map,x,y){c.clearRect(x,y,tileSize,tileSize);c.drawImage(map.image,x,y,tileSize,tileSize);}
   let nextSlot=1;
-  function extend(sourceMaps){
+  function extend(sourceMaps,fit=false){
    const missing=[...new Set(sourceMaps.filter(map=>map&&!rects.has(map)))];
-   if(rects.size+missing.length>=columns*columns||missing.some(map=>Math.max(map.image.width,map.image.height)>tileSize))return false;
+   if(rects.size+missing.length>=columns*columns||!fit&&missing.some(map=>Math.max(map.image.width,map.image.height)>tileSize))return false;
    for(const map of missing){
     while(used.has(nextSlot))nextSlot++;
     const slot=slots.get(map)??nextSlot,x=slot%columns*tileSize,y=Math.floor(slot/columns)*tileSize;
@@ -34,7 +37,7 @@ export function createTextureAtlas(materials,previous){
    if(missing.length)texture.needsUpdate=true;
    return true;
   }
-  extend(maps);
+  extend(maps,true);
   function animate(now){
    let changed=false;
    for(const entry of animated){
@@ -231,7 +234,7 @@ export class TexturedWorld{
   }
   return result;
  }
- async prepareCapture(origin,frusta){
+ async prepareCapture(origin,frusta,maxAtlasDimension=Infinity){
   const box=new THREE.Box3();
   const candidates=this.tiles.filter(tile=>frusta.some(frustum=>frustum.intersectsBox(this.tileBox(tile,origin,box))));
   const entries=new Array(candidates.length);
@@ -247,21 +250,32 @@ export class TexturedWorld{
   if(failed)throw failed.reason;
   const materials=[...new Set(entries.flatMap(({profile})=>profile.materials))];
   await awaitTextures(materials);
-  this.atlas=this.createAtlas(materials);
+  this.atlas=this.createAtlas(materials,undefined,maxAtlasDimension);
   return entries;
  }
- *captureBatches(entries){
-  let batch=[],cost=0;
+ *captureBatches(entries,{maxVertices=Infinity,maxTiles=this.capacity.residentTiles}={}){
+  let batch=[],cost=0,vertices=0;
   for(const entry of entries){
-   if(batch.length&&(cost+entry.profile.cost>this.capacity.maxVertices||batch.length>=this.capacity.residentTiles)){
+   if(batch.length&&(cost+entry.profile.cost>this.capacity.maxVertices||batch.length>=maxTiles||vertices+entry.profile.vertices>maxVertices)){
     yield batch;
-    batch=[];cost=0;
+    batch=[];cost=0;vertices=0;
    }
    // A single exact tile is indivisible here and must still be drawn.
    batch.push(entry);
    cost+=entry.profile.cost;
+   vertices+=entry.profile.vertices;
   }
   if(batch.length)yield batch;
+ }
+ captureState(entries){
+  const tiles=new Map(entries.map(({tile})=>[tile.x+','+tile.z,tile]));
+  let previous,lookup;
+  return (x,y,z)=>{
+   const tile=tiles.get(Math.floor(x/32)+','+Math.floor(z/32));
+   if(!tile||y< -64||y>319)return;
+   if(tile!==previous){previous=tile;lookup=compactBlockLookup(tile.groups);}
+   return lookup.get((y+64)*1024+(z-tile.bounds[2])*32+x-tile.bounds[0]);
+  };
  }
  async withCaptureBatch(batch,origin,draw,pass){
   const groups=[];
@@ -279,7 +293,7 @@ export class TexturedWorld{
    this.meshes.clear();
   }
  }
- createAtlas(materials,previous){return createTextureAtlas(materials,previous);}
+ createAtlas(materials,previous,maxDimension){return createTextureAtlas(materials,previous,maxDimension);}
  style(material){
   return JSON.stringify([material.transparent??false,material.opacity??1,material.side??0,material.wireframe??false,
    material.emissiveIntensity??0,material.emissive?.getHex()??0,material.alphaTest??.1,material.depthWrite??true,

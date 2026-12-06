@@ -17,13 +17,13 @@ import {readWorldChunk} from './world-surface.mjs';
 import {sectionIndices} from './world-volume.mjs';
 import {completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
-export function savedChunkReader(directory,voidWorld){
+export function savedChunkReader(source,voidWorld){
  const chunks=new Map();
  function chunk(cx,cz){
   const key=cx+','+cz;
   if(chunks.has(key))return chunks.get(key);
   let data;
-  try{data=readWorldChunk(cx,cz,directory,voidWorld);}catch{}
+  try{data=readWorldChunk(cx,cz,source,voidWorld);}catch{}
   let result=null;
   if(completeAnvilChunk(data)){
    const sections=new Map();
@@ -56,10 +56,10 @@ export function savedRenderContext(bounds,{block}=savedChunkReader()){
  return result;
 }
 export function savedDetailSnapshot(bounds,index){
- const identity={schema:1,world:index.world,minecraft:index.minecraft,uuid:index.world_uuid,world_revision:index.revision,
+ const identity={schema:1,world:index.world,minecraft:index.minecraft,dimension:index.dimension,uuid:index.world_uuid,world_revision:index.revision,
   environment_revision:index.environment_revision,bounds,context_source:'saved_anvil_neighbors',source:'saved_anvil_detail'};
  if(index.pristine_void) return {...identity,blocks:{},context_blocks:{},block_entity_count:0,block_entity_positions:[],unknown_chunks:[]};
- const reader=savedChunkReader(index.directory,index.void_world),blocks={},unknown_chunks=[],block_entity_positions=[],block_entities={};
+ const reader=savedChunkReader(index),blocks={},unknown_chunks=[],block_entity_positions=[],block_entities={};
  for(let cz=Math.floor(bounds[2]/16);cz<=Math.floor(bounds[5]/16);cz++){
   for(let cx=Math.floor(bounds[0]/16);cx<=Math.floor(bounds[3]/16);cx++){
    const chunk=reader.chunk(cx,cz);
@@ -128,7 +128,7 @@ export function projectConstructionSnapshot(snapshot,view){
   block_entity_count:block_entity_positions?.length??snapshot.block_entity_count};
 }
 export function savedBlocks(keys,index,{allowUnknown=false}={}){
- const {block}=savedChunkReader(index.directory,index.void_world),result={};
+ const {block}=savedChunkReader(index),result={};
  for(const key of keys){
   const state=block(...key.split(',').map(Number));
   if(state===undefined){

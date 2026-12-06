@@ -14,7 +14,7 @@ function fields(prefix,b){b.forEach((n,i)=>$(prefix+i).value=String(n));}
 function text(tag,value,className){const e=document.createElement(tag);e.textContent=value;if(className)e.className=className;return e;}
 const names={north:'北向',south:'南向',east:'东向',west:'西向',top:'俯视',isometric:'透视',map:'地图总览'};
 function sessionRegion(region){
- const keys=['id','label','view_id','world_uuid','draft_id','preview_mode','reveal_changes','panorama','transient','entity_id',
+ const keys=['id','label','view_id','world_uuid','dimension','draft_id','preview_mode','reveal_changes','panorama','transient','entity_id',
   'focus_position','loaded_bounds','detail_for_plan_id','construction_visibility'];
  return Object.fromEntries(keys.filter(key=>region[key]!==undefined).map(key=>[key,region[key]]));
 }
@@ -295,7 +295,6 @@ export function mountWorkspaceUI(context){
   }catch(error){
    if(!current())return;
    if(d.region.draft_id&&String(error).includes('草稿已删除或不存在')){
-    cancelTabView();
     await draftDeleted(d.region.draft_id);
     say('草稿已不存在，已关闭标签');
    }else say(String(error));
@@ -343,9 +342,11 @@ export function mountWorkspaceUI(context){
  }
  async function draftDeleted(id){
   const key='draft:'+id;
+  prefetchedTabs.delete(key);
   documents=closeDocument(documents,key);
   drafts=drafts.filter(d=>d.id!==id);
   if(activeKey===key)activeKey='';
+  if(openingTab===key)cancelTabView();
   if(context.getRegion()?.draft_id===id&&!openingTab){
    picked=null;
    context.clear();
@@ -826,8 +827,10 @@ export function mountWorkspaceUI(context){
     const row=text('li','','project-entry');
     const detail=text('div','','project-entry-detail');
     const name=text('strong',project.name);
-    const source=text('span',project.error?'存档不可读取':project.source_kind==='project-world'?'工程内存档 · '+project.world:
-     project.world?'关联存档 · '+project.world:'空白规划');
+    const dimension={'minecraft:the_nether':'下界','minecraft:the_end':'末地'}[project.dimension];
+    const label=dimension?project.world+' · '+dimension:project.world;
+    const source=text('span',project.error?'存档不可读取':project.source_kind==='project-world'?'工程内存档 · '+label:
+     label?'关联存档 · '+label:'空白规划');
     if(project.directory)source.title=project.directory;
     detail.append(name,source);row.append(detail);
     const actions=text('div','','project-entry-actions');
@@ -886,12 +889,13 @@ export function mountWorkspaceUI(context){
   $('create-project-path-field').hidden=!saved;
   $('create-project-path').required=saved;
  }
- function openProjectForm(type='blank',directory=''){
+ function openProjectForm(type='blank',directory='',dimension=''){
   if(projectBusy)return;
   if(projectsDialog.open)projectsDialog.close();
   $('create-project-name').value=type==='void'?'虚空世界':type==='save'&&directory?directory.split(/[\\/]/).filter(Boolean).at(-1)?.slice(0,64)??'':'';
   $('create-project-type').value=type;
   $('create-project-path').value=directory;
+  $('create-project-dimension').value=dimension;
   $('create-project-error').textContent='';
   projectSourceChanged();
   projectForm.showModal();
@@ -910,7 +914,7 @@ export function mountWorkspaceUI(context){
   if(projectBusy)return;
   const type=$('create-project-type').value;
   const args={name:$('create-project-name').value,type};
-  if(type==='save')args.directory=$('create-project-path').value;
+  if(type==='save')Object.assign(args,{directory:$('create-project-path').value,dimension:$('create-project-dimension').value||undefined});
   const submit=$('create-project-submit');
   const errorField=$('create-project-error');
   let created,openError;
@@ -931,6 +935,7 @@ export function mountWorkspaceUI(context){
  async function openWorldSource(){
   const source=await call('world_source');
   $('world-source-path').value=source?.directory??'';
+  $('world-source-dimension').value=source?.dimension??'';
   $('world-source-error').textContent=source?.error??'';
   $('world-source-relocate').checked=false;
   $('world-source-relocate-label').hidden=!source?.directory;
@@ -967,8 +972,9 @@ export function mountWorkspaceUI(context){
  $('world-source-cancel').onclick=()=>$('world-source-dialog').close();
  $('world-source-new-project').onclick=()=>{
   const directory=$('world-source-path').value;
+  const dimension=$('world-source-dimension').value;
   $('world-source-dialog').close();
-  openProjectForm('save',directory);
+  openProjectForm('save',directory,dimension);
  };
  $('world-source-form').onsubmit=async event=>{
   event.preventDefault();
@@ -976,8 +982,9 @@ export function mountWorkspaceUI(context){
   setBusy(true);
   try{
    const directory=$('world-source-path').value;
-   if($('world-source-relocate').checked)await call('relocate_world_source',{directory,confirm_legacy:true});
-   else await call('save_world_source',{directory});
+   const dimension=$('world-source-dimension').value||undefined;
+   if($('world-source-relocate').checked)await call('relocate_world_source',{directory,dimension,confirm_legacy:true});
+   else await call('save_world_source',{directory,dimension});
    $('world-source-dialog').close();
    await macro.open();
    await refresh();

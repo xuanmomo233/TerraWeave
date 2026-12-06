@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {wantedChunks,cellsInChunk} from './chunk-index.js';
 import {updateAnimatedTexture} from './texture-animation.js';
+import {sortTransparentInstances} from './transparent-sort.js';
 export class ChunkRenderer {
  constructor(scene,parts,origin){this.scene=scene;this.parts=parts;this.origin=origin;this.loaded=new Map();this.animatedMaps=[];this.epoch=0;this.busy=false;this.stats={};}
  reset(index,cap,min=-Infinity){this.epoch++;for(const v of this.loaded.values())this.dispose(v);this.loaded.clear();this.animatedMaps=[];this.index=index;this.cap=cap;this.min=min;this.stats={built:0,evicted:0,buildMs:0,activeChunks:0,activeBlocks:0};}
@@ -38,6 +39,7 @@ export class ChunkRenderer {
         mesh.setMatrixAt(i,matrix);
        });
        mesh.userData={ps:items,s:state};
+       sortTransparentInstances(mesh);
        mesh.computeBoundingSphere();
        group.add(mesh);
       }

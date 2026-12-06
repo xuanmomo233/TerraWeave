@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {sampleAnimation} from './tools/bbmodel-animation.mjs';
+import {animationContext} from './tools/molang.mjs';
 
 const rad=Math.PI/180;
 const zero=[0,0,0],triangles=[0,1,2,0,2,3];
@@ -98,7 +99,7 @@ export function modelInstance(asset,placement,origin,started=0){
  group.rotation.y=-placement.yaw*rad;
  group.scale.setScalar(placement.scale);
  group.traverse(node=>{if(node.userData.node)targets.set(node.userData.node.id,node);});
- return {group,clip:asset.animations.find(clip=>clip.id===placement.clip_id),targets,started,finished:false};
+ return {group,clip:asset.animations.find(clip=>clip.id===placement.clip_id),targets,started,finished:false,variables:new Map(),lastElapsed:0};
 }
 
 export function poseModel(instance,now){
@@ -108,12 +109,14 @@ export function poseModel(instance,now){
  const duration=clip.length;
  const time=duration&&clip.loop==='loop'?elapsed%duration:Math.min(duration,elapsed);
  const ended=clip.loop!=='loop'&&elapsed>=duration;
+ const context=animationContext(time,elapsed,Math.max(0,elapsed-instance.lastElapsed),instance.variables);
+ instance.lastElapsed=elapsed;
  for(const track of clip.tracks){
   const node=targets.get(track.id);
   if(!node)continue;
   const rest=node.userData.node;
   const values=ended&&clip.loop==='once'&&duration>0
-   ?track.channel==='scale'?[1,1,1]:zero:sampleAnimation(track.keys,time);
+   ?track.channel==='scale'?[1,1,1]:zero:sampleAnimation(track.keys,time,context);
   if(track.channel==='scale')node.scale.fromArray(values);
   if(track.channel==='position')node.position.fromArray(values.map((n,i)=>rest.rest[i]+n/16));
   if(track.channel==='rotation')node.rotation.set(...values.map((n,i)=>rest.rotation[i]+n*rad),'ZYX');
@@ -138,7 +141,8 @@ export function modelLayer(scene,load,onChange,onError){
  const group=new THREE.Group(),cache=new Map(),instances=new Map();
  const beginnings=new Map();
  scene.add(group);
- let library,plans,criteria;
+ let library,plans,criteria,revision=0;
+ function changed(){revision++;onChange();}
  function asset(id){
   if(!cache.has(id)){
    const promise=load(id).then(definition=>createBBModel(definition));
@@ -153,7 +157,7 @@ export function modelLayer(scene,load,onChange,onError){
   const shown=visibleModels(library,plans,world,min,max);
   const desired=new Map(shown.map(placement=>[placement.id,JSON.stringify([placement,origin])]));
   for(const [id,current] of instances)if(desired.get(id)!==current.key){
-   current.value?.group.removeFromParent();instances.delete(id);onChange();
+   current.value?.group.removeFromParent();instances.delete(id);changed();
   }
   for(const placement of shown){
    if(instances.has(placement.id))continue;
@@ -168,7 +172,7 @@ export function modelLayer(scene,load,onChange,onError){
     if(instances.get(placement.id)!==next)return;
     next.value=modelInstance(loaded,placement,origin,beginning.when);
     poseModel(next.value,performance.now());
-    group.add(next.value.group);onChange();
+    group.add(next.value.group);changed();
    }).catch(error=>{
     if(instances.get(placement.id)!==next)return;
     onError(error);
@@ -196,17 +200,30 @@ export function modelLayer(scene,load,onChange,onError){
    for(const {value} of instances.values())if(value&&poseModel(value,now))changed=true;
    return changed;
   },
-  get visible(){return instances.size>0;},
+  get group(){return group;},
+  get revision(){return revision;},
   showLive(visible){group.visible=visible;},
   async capture(target,placements,origin,now){
    const capture=new THREE.Group();
    const poses=await Promise.all(placements.map(async placement=>{
+    const live=instances.get(placement.id);
+    const matching=live?.value?.clip&&live.key===JSON.stringify([placement,criteria.origin]);
+    const frozen=matching?new Map([...live.value.targets].map(([id,node])=>[id,{
+     position:node.position.clone(),quaternion:node.quaternion.clone(),scale:node.scale.clone()
+    }])):null;
+    const lastElapsed=matching?live.value.lastElapsed:null;
     const cached=await asset(placement.model_id);
     const start=beginnings.get(placement.id);
     const started=start?.clip===placement.clip_id&&start.asset===placement.model_id?start.when:now;
     const item=modelInstance(cached,placement,origin,started);
-    poseModel(item,now);capture.add(item.group);
-    return {...placement,elapsed_ms:placement.clip_id?Math.max(0,Math.round(now-started)):null};
+    if(frozen){
+     for(const [id,pose] of frozen){
+      const node=item.targets.get(id);
+      node.position.copy(pose.position);node.quaternion.copy(pose.quaternion);node.scale.copy(pose.scale);
+     }
+    }else poseModel(item,now);
+    capture.add(item.group);
+    return {...placement,elapsed_ms:placement.clip_id?Math.round(lastElapsed===null?now-started:lastElapsed*1000):null};
    }));
    target.add(capture);
    return {capture,poses};

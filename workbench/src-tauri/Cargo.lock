@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "terraweave"
-version = "0.7.12"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "gl_generator",
@@ -3566,6 +3566,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "webview2-com",
  "windows",
 ]
 

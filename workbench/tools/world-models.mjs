@@ -7,17 +7,17 @@ import {sectionIndices} from './world-volume.mjs';
 import {fluidBlockKind,fluidCornerHeights,fluidKind as fluid} from './fluid-shape.mjs';
 import {variantChoices} from './model-variants.mjs';
 import {assetRoots} from './render-packs.mjs';
+import {ROOT} from './workspace-paths.mjs';
 import {baselineMinecraft,completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {modelProperties} from './block-state-catalog.mjs';
 import {isGlassPane,paneModelState} from './glass-pane.mjs';
 const assets=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../assets/minecraft'),jsonCache=new Map(),solidCache=new Map();
-const settings=path.join(path.dirname(assets),'render-settings.json');
 let overlays=[],packRevision;
 function refreshModelAssets(){
- const revision=fs.existsSync(settings)?fs.readFileSync(settings,'utf8'):'';
+ const paths=assetRoots(path.dirname(assets),ROOT),revision=JSON.stringify(paths);
  if(packRevision===revision)return;
- overlays=assetRoots(path.dirname(assets));packRevision=revision;
+ overlays=paths;packRevision=revision;
  jsonCache.clear();solidCache.clear();
 }
 refreshModelAssets();
@@ -51,7 +51,7 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
   }
   return ids.get(state);
  }
- function chunk(cx,cz){const key=cx+','+cz;if(chunks.has(key))return chunks.get(key);let n;try{n=readWorldChunk(cx,cz,index.directory);}catch{}if(!completeAnvilChunk(n)){chunks.set(key,null);unknown.add(key);return null;}const sections=new Map();for(const s of n.sections??[]){if(!s.block_states?.palette)continue;const local=sectionIndices(s);if(!local)continue;const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);for(let i=0;i<4096;i++)cells[i]=palette[local[i]];sections.set(s.Y,cells);}const entities=new Map();for(const entity of n.block_entities??[]){const appearance=blockEntityAppearance(entity);if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);}
+ function chunk(cx,cz){const key=cx+','+cz;if(chunks.has(key))return chunks.get(key);let n;try{n=readWorldChunk(cx,cz,index);}catch{}if(!completeAnvilChunk(n)){chunks.set(key,null);unknown.add(key);return null;}const sections=new Map();for(const s of n.sections??[]){if(!s.block_states?.palette)continue;const local=sectionIndices(s);if(!local)continue;const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);for(let i=0;i<4096;i++)cells[i]=palette[local[i]];sections.set(s.Y,cells);}const entities=new Map();for(const entity of n.block_entities??[]){const appearance=blockEntityAppearance(entity);if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);}
   if(construction){
    const generated=construction.generated,handled=new Map();
    for(const [x,y,z,resolve] of construction.chunk(cx,cz)){

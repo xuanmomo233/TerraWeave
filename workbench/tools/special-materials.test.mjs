@@ -11,6 +11,21 @@ function sprites(id,props,minecraft){
  return parts.map(part=>part.material.sprite);
 }
 
+test('scaffolding keeps its bottom face when the vanilla cull direction is unrecognized',async()=>{
+ const files={
+  '/assets/minecraft/blockstates/scaffolding.json':{variants:{'bottom=true':{model:'minecraft:block/scaffolding_unstable'}}},
+  '/assets/minecraft/models/block/scaffolding_unstable.json':{elements:[{from:[0,0,0],to:[16,2,2],faces:{
+   down:{texture:'block/scaffolding_bottom',cullface:'bottom'},north:{texture:'block/scaffolding_side',cullface:'north'}
+  }}]}
+ };
+ const state='minecraft:scaffolding[bottom=true,distance=2,waterlogged=false]';
+ const parts=await buildState(state,{minecraft:'1.20.1',occlusionMask:63,readJson:async url=>files[url],makeMaterial});
+ try{
+  assert.deepEqual(parts.map(part=>part.material.sprite),['block/scaffolding_bottom']);
+  assert.equal(parts[0].geometry.index.count,6);
+ }finally{for(const part of parts)part.geometry.dispose();}
+});
+
 test('portal and banner sprite paths follow the resource layout from 26.1',()=>{
  for(const [version,portal,banner] of [
   ['1.20.1','entity/end_portal','entity/banner_base'],

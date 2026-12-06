@@ -20,7 +20,7 @@ const groups={
 };
 const namespaced=id=>id.includes(':')?id:'minecraft:'+id;
 
-function saveFiles(root,record){
+function saveFiles(root,regionDirectory,record){
  const files=[];
  const stack=[root],siblings=path.dirname(root);
  for(const suffix of ['_nether','_the_end']){
@@ -40,7 +40,7 @@ function saveFiles(root,record){
      for(const pack of fs.readdirSync(file))record('check_data',pack,'外部数据包需要对应版本',relative+'/'+pack);
     }else stack.push(file);
    }else if(entry.isFile()&&(
-    regionFolders.has(path.basename(current))&&/^[rc]\.-?\d+\.-?\d+\.(?:mca|mcc)$/.test(entry.name)||
+    (current===regionDirectory||regionFolders.has(path.basename(current)))&&/^[rc]\.-?\d+\.-?\d+\.(?:mca|mcc)$/.test(entry.name)||
     entry.name.endsWith('.dat')
    ))files.push({file,relative});
   }
@@ -120,7 +120,7 @@ export function auditWorldVersion({targetVersion,folder,atomic}){
   }
  }
 
- const {files,roots}=saveFiles(index.directory,record);
+ const {files,roots}=saveFiles(index.directory,index.region_directory,record);
  const initial=new Map(files.map(({file})=>[file,stamp(file)]));
  function stamp(file){const info=fs.statSync(file);return [info.size,info.mtimeMs].join('/');}
  for(const {file,relative} of files){
@@ -132,7 +132,7 @@ export function auditWorldVersion({targetVersion,folder,atomic}){
    dataTags(data,relative);
    continue;
   }
-  const type=path.basename(path.dirname(file));
+  const type=path.dirname(file)===index.region_directory?'region':path.basename(path.dirname(file));
   try{
    for(const {x,z,chunk,error} of readAnvilRegion(file)){
     const location=relative+' · 区块 '+x+', '+z;
@@ -152,9 +152,9 @@ export function auditWorldVersion({targetVersion,folder,atomic}){
    }
   }catch(error){record('unreadable',relative,error.message,relative);}
  }
- record('check_data','level.dat','存档元数据、维度与数据包仍需按目标版本处理','level.dat');
+ if(index.level_file)record('check_data','level.dat','存档元数据、维度与数据包仍需按目标版本处理','level.dat');
  if(scope.block_entities)record('check_data','方块实体 NBT','需要核对容器、告示牌及其他状态结构',index.world,scope.block_entities);
- const final=saveFiles(index.directory,()=>{}).files;
+ const final=saveFiles(index.directory,index.region_directory,()=>{}).files;
  if(initial.size!==final.length||final.some(({file})=>initial.get(file)!==stamp(file))||
     worldIndex().revision!==index.revision)throw Error('存档在扫描过程中发生变化，请保存并关闭游戏或停服后重新检查');
  const issues=[...catalog.values()].sort((a,b)=>Object.keys(groups).indexOf(a.kind)-Object.keys(groups).indexOf(b.kind)||b.count-a.count||a.id.localeCompare(b.id));

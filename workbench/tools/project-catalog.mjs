@@ -54,7 +54,7 @@ function projectDetails(project){
   path.dirname(source.directory)===fs.realpathSync(worlds);
  const source_kind=source?.error?'unavailable':owned?'project-world':source?'linked':'blank';
  return {id:project.id,name:project.name,hidden:project.hidden===true,project_directory:project.root,world:source?.world??null,
-  directory:source?.directory??null,error:source?.error??null,source_kind};
+  directory:source?.directory??null,dimension:source?.dimension,error:source?.error??null,source_kind};
 }
 
 export function projectLocations(id){
@@ -121,17 +121,17 @@ export function deleteProject(id,confirmed,status){
  return {id,deleted:true};
 }
 
-export function createProject({name,type,directory}){
+export function createProject({name,type,directory,dimension}){
  const label=projectName(name);
  if(!['blank','void','save'].includes(type))throw Error('请选择工程的存档类型');
  if(type==='save'&&(typeof directory!=='string'||!directory.trim()))throw Error('请填写世界存档目录');
- const source=type==='save'?identifyWorld(directory.trim()):null;
+ const source=type==='save'?identifyWorld(directory.trim(),ROOT,dimension):null;
  if(source)worldIndex(source);
  const id=randomUUID(),root=path.join(projects,id);
  fs.mkdirSync(projects,{recursive:true});
  fs.mkdirSync(root);
  try {
-  if(source)saveWorldSource(source.directory,undefined,root);
+  if(source)saveWorldSource(source.directory,undefined,root,source.dimension);
   if(type==='void')saveWorldSource(writeVoidWorld(root,label,[0,64,0]),undefined,root);
   fs.writeFileSync(descriptor(id),JSON.stringify({schema:1,id,name:label,created_at:new Date().toISOString()}),{flag:'wx'});
   return {id,name:label};

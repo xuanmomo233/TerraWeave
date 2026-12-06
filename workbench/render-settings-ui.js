@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {callWorkbench} from './workbench-api.js';
 
-export function mountRenderSettings({selected,apply}){
+export function mountRenderSettings({selected,apply,releaseGpuCache}){
  const $=id=>document.getElementById(id),dialog=$('render-settings-dialog'),list=$('render-pack-list');
  const shader=$('render-shader'),save=$('render-settings-save'),close=$('render-settings-close'),status=$('render-settings-error');
  let catalog,order,request=0,saving=false;
@@ -79,6 +79,16 @@ export function mountRenderSettings({selected,apply}){
  window.addEventListener('focus',()=>{if(dialog.open&&catalog&&!saving)void refresh(false);});
  close.onclick=()=>{if(!saving)dialog.close();};
  dialog.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
+ $('release-gpu-cache').onclick=async()=>{
+  if(saving)return;
+  saving=true;
+  const controls=[...dialog.querySelectorAll('button,select')].filter(control=>!control.disabled);
+  for(const control of controls)control.disabled=true;
+  status.textContent='正在释放显卡缓存…';
+  try{await releaseGpuCache();}
+  catch(error){status.textContent=String(error);}
+  finally{saving=false;for(const control of controls)control.disabled=false;}
+ };
  save.onclick=async()=>{
   if(saving)return;
   saving=true;

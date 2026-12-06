@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {parseBBModel} from './bbmodel.mjs';
+import {modelAnimations,parseBBModel} from './bbmodel.mjs';
 
 const id={type:'string'},number={type:'number'};
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
@@ -9,7 +9,7 @@ const readOnlyHint=true;
 export const MODEL_TOOLS=[
  {name:'model_library',description:'List imported Blockbench models, available clips and world placements.',inputSchema:schema({}),annotations:{readOnlyHint}},
  {name:'import_bbmodel',description:'Import a local .bbmodel with embedded or adjacent PNG textures into the current workbench project.',inputSchema:schema({path:id},['path'])},
- {name:'read_bbmodel',description:'Read prepared model geometry, textures and numerical animation tracks.',inputSchema:schema({model_id:id},['model_id']),annotations:{readOnlyHint}},
+ {name:'read_bbmodel',description:'Read prepared model geometry, textures and animation tracks, including supported MoLang transforms.',inputSchema:schema({model_id:id},['model_id']),annotations:{readOnlyHint}},
  {name:'save_model_placement',description:'Place or update a Blockbench model by world X/Y/Z, yaw in degrees and scale. Set plan_id to follow planning visibility. A clip_id plays that model animation.',inputSchema:schema({
   placement_id:id,model_id:id,position:{type:'array',minItems:3,maxItems:3,items:number},
   yaw:number,scale:number,plan_id:{type:['string','null']},clip_id:{type:['string','null']}
@@ -65,11 +65,35 @@ function atomic(file,data){
 export function projectModels(root,planning,worldIdentity){
  const dir=path.join(root,'models'),index=path.join(dir,'library.json');
  const empty={revision:0,assets:[],placements:[]};
- function summary(){
+ const itemPath=(id,extension)=>path.join(dir,id+extension);
+ const legacyWarning='工坊播放数值关键帧，已跳过包含 MoLang 表达式的关键帧';
+ const clips=animations=>animations.map(({id,name,length,loop})=>({id,name,length,loop}));
+ function readModel(asset){
+  const model=JSON.parse(fs.readFileSync(itemPath(asset.id,'.json'),'utf8'));
+  if(!model.warnings?.includes(legacyWarning))return model;
+  let original;
+  try{original=JSON.parse(readLimited(itemPath(asset.id,'.bbmodel'),maxSource).toString('utf8').replace(/^\uFEFF/,''));}
+  catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)return model;throw error;}
+  // Keep the already imported textures and rebuild only the old transform tracks.
+  const warnings=new Set(model.warnings.filter(value=>value!==legacyWarning));
+  const animations=modelAnimations(original,model.nodes,model.format,warnings);
+  return {...model,animations,warnings:[...warnings]};
+ }
+ function readIndex(){
   try{return JSON.parse(fs.readFileSync(index,'utf8'));}
   catch(error){if(error.code==='ENOENT')return empty;throw error;}
  }
- const itemPath=(id,extension)=>path.join(dir,id+extension);
+ function currentAsset(asset){
+  if(!asset.warnings?.includes(legacyWarning))return asset;
+  try{
+   const model=readModel(asset);
+   return {...asset,clips:clips(model.animations),warnings:model.warnings};
+  }catch(error){if(error.code==='ENOENT')return asset;throw error;}
+ }
+ function summary(){
+  const data=readIndex();
+  return {...data,assets:data.assets.map(currentAsset)};
+ }
  function assetIn(data,id){
   const asset=data.assets.find(item=>item.id===id);
   if(!asset)throw Error('找不到这个工程模型');
@@ -79,10 +103,10 @@ export function projectModels(root,planning,worldIdentity){
  function execute(name,args){
   if(name==='model_library')return summary();
   if(name==='read_bbmodel'){
-   const asset=assetIn(summary(),args.model_id);
-   return JSON.parse(fs.readFileSync(itemPath(asset.id,'.json'),'utf8'));
+   const asset=assetIn(readIndex(),args.model_id);
+   return readModel(asset);
   }
-  const data=structuredClone(summary());
+  const data=structuredClone(readIndex());
   if(name==='import_bbmodel'){
    if(typeof args.path!=='string'||path.extname(args.path).toLowerCase()!=='.bbmodel')throw Error('请选择 .bbmodel 文件');
    const file=fs.realpathSync(path.resolve(args.path)),raw=readLimited(file,maxSource);
@@ -100,10 +124,10 @@ export function projectModels(root,planning,worldIdentity){
    });
    const sourceHash=sha(raw),id=sha(JSON.stringify([sourceHash,textureHashes]));
    const existing=data.assets.find(item=>item.id===id);
-   if(existing)return existing;
+   if(existing)return currentAsset(existing);
    const label=path.basename(args.path,path.extname(args.path)).slice(0,120);
    const asset={id,name:label,format:model.format,source_sha256:sourceHash,texture_count:model.textures.length,
-    vertex_count:model.vertex_count,clips:model.animations.map(({id,name,length,loop})=>({id,name,length,loop})),warnings:model.warnings};
+    vertex_count:model.vertex_count,clips:clips(model.animations),warnings:model.warnings};
    fs.mkdirSync(dir,{recursive:true});
    const source=itemPath(id,'.bbmodel'),render=itemPath(id,'.json');
    try{
@@ -115,7 +139,7 @@ export function projectModels(root,planning,worldIdentity){
    return asset;
   }
   if(name==='save_model_placement'){
-   const asset=assetIn(data,args.model_id),uuid=worldIdentity();
+   const asset=currentAsset(assetIn(data,args.model_id)),uuid=worldIdentity();
    if(!uuid)throw Error('请先为工程关联一个存档');
    const previous=args.placement_id===undefined?null:data.placements.find(p=>p.id===args.placement_id&&p.world_uuid===uuid);
    if(args.placement_id!==undefined&&!previous)throw Error('当前存档里没有这个模型摆件');

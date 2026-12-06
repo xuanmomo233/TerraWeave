@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {sortTransparentFaces} from './transparent-sort.js';
 
 export const coordinateOf=encoded=>[encoded%32,Math.floor(encoded/1024)-64,Math.floor(encoded/32)%32];
 export const vertexCount=geometry=>geometry.getAttribute('position').count;
@@ -64,5 +65,7 @@ export function compactWorldMesh(bucket,atlas,material){
  geometry.setAttribute('color',new THREE.BufferAttribute(colors,3,true));
  geometry.computeBoundingBox();
  geometry.computeBoundingSphere();
- return new THREE.Mesh(geometry,material);
+ const mesh=new THREE.Mesh(geometry,material);
+ sortTransparentFaces(mesh);
+ return mesh;
 }

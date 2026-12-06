@@ -7,6 +7,7 @@ import {build} from 'vite';
 import {normalizeBlockState} from './block-states.mjs';
 import {assetRoots,ensurePackAnimationMetadata} from './render-packs.mjs';
 import {ensureVanillaAssets} from './vanilla-assets.mjs';
+import {ROOT} from './workspace-paths.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url)),assets=path.join(root,'assets');
 const out=process.env.TERRAWEAVE_MATERIAL_QA_OUTPUT??path.join(root,'packages/material-visual-qa');
@@ -14,8 +15,8 @@ const glass=process.argv.includes('--glass-26.3'),special=process.argv.includes(
 const minecraft=glass||special?'26.3':'1.20.1';
 fs.mkdirSync(out,{recursive:true});
 await ensureVanillaAssets(minecraft);
-ensurePackAnimationMetadata(assets);
-const overlays=assetRoots(assets);
+ensurePackAnimationMetadata(assets,ROOT);
+const overlays=assetRoots(assets,ROOT);
 const {chromium}=await import(pathToFileURL(process.env.TERRAWEAVE_PLAYWRIGHT??
  'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
 

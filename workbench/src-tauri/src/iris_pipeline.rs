@@ -1,12 +1,13 @@
 use crate::{
     iris_context::{gl, Context},
-    iris_mesh::{Scene, SceneSource, Texture},
+    iris_lighting::{LegacyLightmap, ShaderLighting, TorchFlicker},
+    iris_mesh::{BakedScene, CameraClip, CaptureBatchSource, CaptureTerrain, Scene, SceneUpload, Texture},
     iris_pack::{driver, image_format, Pack, PackSources, Program},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use base64::{engine::general_purpose::STANDARD,Engine as _};
-use std::ptr::null;
+use std::{ptr::null, time::Instant};
 
 const IDENTITY: [f32; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
@@ -37,15 +38,28 @@ pub struct DrawFrame {
     pub shadow_light: [f32; 3],
     pub sun_world: [f32; 3],
     pub fog_color: [f32; 3],
+    pub sky_color: Option<[f32; 3]>,
     pub day_time: i32,
     pub moon_phase: u8,
     pub time_counter: f32,
+    #[serde(default)]
+    pub animation_seconds: f32,
     pub rain: f32,
+    #[serde(default)]
+    pub thunder: f32,
+    #[serde(default)]
+    pub vanilla_day_cos: Option<f32>,
+    #[serde(default)]
+    pub isolated_capture: bool,
     pub biome_temp: f32,
     pub in_swamp: f32,
     pub eye_in_water: i32,
     #[serde(default)]
     pub night_vision: bool,
+    #[serde(default)]
+    pub moving_preview: bool,
+    #[serde(default)]
+    pub placement_transforms: Vec<Matrix>,
     #[serde(default)]
     pub atlas_update: Option<String>,
     #[serde(default)]
@@ -96,6 +110,7 @@ impl DrawFrame {
             .sum::<f32>();
         moved < 64. && turned < 0.5 && self.eye_in_water == previous.eye_in_water
             && self.night_vision == previous.night_vision
+            && self.moving_preview == previous.moving_preview
     }
 }
 
@@ -444,19 +459,44 @@ impl Buffers {
     }
 }
 
+struct ShadowTargets {
+    size: i32,
+    color: Texture,
+    depth: [Texture; 2],
+}
+impl ShadowTargets {
+    fn new(size: i32) -> Self {
+        Self {
+            size,
+            color: buffer_texture(size, size, gl::RGBA8, false),
+            depth: std::array::from_fn(|_| buffer_texture(size, size, gl::DEPTH_COMPONENT24, true)),
+        }
+    }
+}
+
 struct Resources {
     pack: Pack,
     scene: Scene,
     noise: Texture,
-    shadow_color: Texture,
-    shadow_depth: [Texture; 2],
+    shadows: ShadowTargets,
+    preview_shadows: Option<ShadowTargets>,
     neutral: Texture,
+    lightmap: Option<Texture>,
+    lightmap_input: Option<LegacyLightmap>,
+    lighting: Option<ShaderLighting>,
+    torch: TorchFlicker,
     textures: Vec<Texture>,
     buffers: Option<Buffers>,
+    motion_buffers: Option<Buffers>,
     previous: Option<DrawFrame>,
     sequence: u64,
 }
 impl Resources {
+    fn replace_scene(&mut self, scene: Scene) {
+        self.scene = scene;
+        self.previous = None;
+        self.sequence = 0;
+    }
     fn new(pack: Pack, scene: Scene) -> Result<Self,String> {
         let (shadow, noise) = (pack.shadow_size, pack.noise_size);
         let textures=pack.textures.iter().map(|entry|Texture::png(&entry.png)).collect::<Result<_,_>>()?;
@@ -464,16 +504,35 @@ impl Resources {
             pack,
             scene,
             noise: noise_texture(noise),
-            shadow_color: buffer_texture(shadow, shadow, gl::RGBA8, false),
-            shadow_depth: std::array::from_fn(|_| {
-                buffer_texture(shadow, shadow, gl::DEPTH_COMPONENT24, true)
-            }),
+            shadows: ShadowTargets::new(shadow),
+            preview_shadows: None,
             neutral: Texture::rgba(1, 1, &[128, 128, 255, 255], false),
+            lightmap: None,
+            lightmap_input: None,
+            lighting: None,
+            torch: TorchFlicker::default(),
             textures,
             buffers: None,
+            motion_buffers: None,
             previous: None,
             sequence: 0,
         })
+    }
+    fn update_lightmap(&mut self, input: Option<LegacyLightmap>) {
+        if self.lightmap_input == input { return; }
+        self.lightmap_input = input;
+        if let Some(input) = input {
+            let rgba = input.rgba();
+            if let Some(texture) = self.lightmap.as_ref() {
+                texture.update_rgba(16, 16, &rgba);
+            } else {
+                let texture = Texture::rgba(16, 16, &rgba, false);
+                texture.linear();
+                self.lightmap = Some(texture);
+            }
+        } else {
+            self.lightmap = None;
+        }
     }
 }
 
@@ -556,7 +615,11 @@ struct Render<'a> {
     scratch: &'a Framebuffer,
     shadow_compare: u32,
     shadow_raw: u32,
+    shadows: &'a ShadowTargets,
+    camera_clip: Option<&'a CameraClip>,
     frame: &'a DrawFrame,
+    lighting: ShaderLighting,
+    eye_light: [i32; 2],
     previous: &'a DrawFrame,
     sequence: u64,
     passes: Vec<String>,
@@ -610,19 +673,20 @@ impl Render<'_> {
             } else {
                 match name.as_str() {
                     "texture" | "gtexture" | "tex" => base_texture,
-                    "normals" | "specular" | "lightmap" => self.assets.neutral.0,
+                    "normals" | "specular" => self.assets.neutral.0,
+                    "lightmap" => self.assets.lightmap.as_ref().unwrap_or(&self.assets.neutral).0,
                     "noisetex" => self.assets.noise.0,
                     "depthtex0" | "gdepthtex" => self.buffer.depth[0].0,
                     "depthtex1" => self.buffer.depth[1].0,
                     "depthtex2" => self.buffer.depth[2].0,
-                    "shadowcolor" | "shadowcolor0" => self.assets.shadow_color.0,
+                    "shadowcolor" | "shadowcolor0" => self.shadows.color.0,
                     "shadowtex0" | "shadow" | "watershadow" | "shadowtex1" => {
                         sampler = if *compare {
                             self.shadow_compare
                         } else {
                             self.shadow_raw
                         };
-                        self.assets.shadow_depth[usize::from(name == "shadowtex1")].0
+                        self.shadows.depth[usize::from(name == "shadowtex1")].0
                     }
                     _ => return Err(format!("{} 使用尚未接入的纹理 {name}", p.source.name)),
                 }
@@ -640,10 +704,12 @@ impl Render<'_> {
             ("viewWidth", f.width as f32),
             ("viewHeight", f.height as f32),
             ("aspectRatio", f.width as f32 / f.height as f32),
-            ("rainStrength", f.rain),
+            ("rainStrength", self.lighting.rain),
+            ("thunderStrength", self.lighting.thunder),
             ("timeAngle", time_angle),
             ("timeBrightness", (time_angle * std::f32::consts::TAU).sin().max(0.0)),
-            ("wetness", f.rain),
+            ("wetness", self.lighting.wetness),
+            ("screenBrightness", 0.5),
             ("frameTimeCounter", f.time_counter % 3600.0),
             ("BiomeTemp", f.biome_temp),
             ("inSwamp", f.in_swamp),
@@ -669,9 +735,8 @@ impl Render<'_> {
         ] {
             p.int(name, value);
         }
-        let brightness = self.assets.scene.eye_light(f.camera);
-        p.ivec2("eyeBrightness", brightness);
-        p.ivec2("eyeBrightnessSmooth", brightness);
+        p.ivec2("eyeBrightness", self.eye_light);
+        p.ivec2("eyeBrightnessSmooth", self.lighting.eye.map(|value| value.round() as i32));
         for (name, value) in [
             ("sunPosition", f.sun),
             ("upPosition", f.up),
@@ -682,6 +747,7 @@ impl Render<'_> {
         ] {
             p.vec3(name, value);
         }
+        if let Some(color) = f.sky_color { p.vec3("skyColor", color); }
         p.vec4("entityColor", [0.; 4]);
         for (name, matrix) in [
             ("gbufferModelView", &f.rotation),
@@ -709,11 +775,51 @@ impl Render<'_> {
         self.passes.push(name.to_string());
         Ok(())
     }
-    fn shadow(&mut self) -> Result<(), String> {
-        let size = self.assets.pack.shadow_size;
+    fn draw_placements(&self, stage: &str, program: &Program) -> Result<(), String> {
+        let scene = &self.assets.scene;
+        if let Some(atlas) = scene.placement_atlas.as_ref().filter(|_| scene.placement_stage_vertices(stage) > 0) {
+            self.bind_uniforms(program, atlas.0)?;
+            scene.draw_placements(stage,program);
+        }
+        Ok(())
+    }
+    fn visual_pass(&mut self, stage:&str, fallbacks:&[&str], render_stage:i32, blend:bool) -> Result<(), String> {
+        if self.assets.scene.placement_stage_vertices(stage)==0 {return Ok(());}
+        let name=fallbacks.iter().copied().find(|name|self.assets.pack.programs.contains_key(*name)).ok_or("缺少离线实体绘制阶段")?;
+        let p=self.program(name)?;
+        self.framebuffer.bind(&self.buffer.destination(p,false)?,Some(self.buffer.depth[0].0))?;
+        matrices(&self.frame.view,&self.frame.projection);
+        unsafe {
+            gl::Enable(gl::DEPTH_TEST);
+            gl::DepthFunc(gl::LEQUAL);
+            gl::DepthMask(if blend {gl::FALSE} else {gl::TRUE});
+            gl::Enable(gl::ALPHA_TEST);
+            gl::AlphaFunc(gl::GREATER, if blend {0.02} else {p.source.alpha_test.max(0.1)});
+            if blend {
+                gl::Enable(gl::BLEND);
+                gl::BlendFuncSeparate(gl::SRC_ALPHA,gl::ONE_MINUS_SRC_ALPHA,gl::ONE,gl::ONE_MINUS_SRC_ALPHA);
+            } else {gl::Disable(gl::BLEND);}
+        }
+        let atlas=self.assets.scene.placement_atlas.as_ref().ok_or("缺少实体与粒子的贴图图集")?;
+        self.bind_uniforms(p,atlas.0)?;
+        p.int("renderStage",render_stage);
+        self.assets.scene.draw_placements(stage,p);
+        self.check(name)
+    }
+    fn draw_terrain(&self, stage: &str, program: &Program, capture: &mut Option<CaptureTerrain>) -> Result<(), String> {
+        self.assets.scene.draw(stage, program, self.camera_clip.filter(|_| program.source.name == stage));
+        if let Some(terrain) = capture {
+            let eye=(stage=="gbuffers_water"&&program.source.name==stage).then(||
+                std::array::from_fn(|axis|self.frame.camera[axis]-self.assets.scene.origin[axis] as f32));
+            terrain.draw(stage, program, eye)?;
+        }
+        Ok(())
+    }
+    fn shadow(&mut self, capture: &mut Option<CaptureTerrain>) -> Result<(), String> {
+        let size = self.shadows.size;
         self.framebuffer.bind(
-            &[Some(self.assets.shadow_color.0)],
-            Some(self.assets.shadow_depth[0].0),
+            &[Some(self.shadows.color.0)],
+            Some(self.shadows.depth[0].0),
         )?;
         unsafe {
             gl::Viewport(0, 0, size, size);
@@ -726,18 +832,20 @@ impl Render<'_> {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
         }
         let p = self.program("shadow")?;
-        self.bind_uniforms(p, self.assets.scene.atlas.0)?;
         matrices(&self.frame.shadow_view, &self.frame.shadow_projection);
         unsafe {
             gl::Enable(gl::ALPHA_TEST);
             gl::AlphaFunc(gl::GREATER, 0.1);
         }
-        self.assets.scene.draw("gbuffers_terrain", p);
-        self.assets.scene.draw("gbuffers_block", p);
+        self.draw_placements("gbuffers_block",p)?;
+        self.draw_placements("gbuffers_entities",p)?;
+        self.bind_uniforms(p, self.assets.scene.atlas.0)?;
+        self.draw_terrain("gbuffers_terrain", p, capture)?;
+        self.draw_terrain("gbuffers_block", p, capture)?;
         self.framebuffer
-            .copy_depth_to(self.scratch, self.assets.shadow_depth[1].0, size, size)?;
+            .copy_depth_to(self.scratch, self.shadows.depth[1].0, size, size)?;
         if self.assets.pack.shadow_translucent {
-            self.assets.scene.draw("gbuffers_water", p);
+            self.draw_terrain("gbuffers_water", p, capture)?;
         }
         unsafe {
             gl::Disable(gl::ALPHA_TEST);
@@ -793,7 +901,7 @@ impl Render<'_> {
         }
         self.check("gbuffers_skytextured")
     }
-    fn geometry(&mut self, name: &str) -> Result<(), String> {
+    fn geometry(&mut self, name: &str, capture: &mut Option<CaptureTerrain>) -> Result<(), String> {
         let p = self.program(name)?;
         self.framebuffer.bind(
             &self.buffer.destination(p, false)?,
@@ -824,7 +932,19 @@ impl Render<'_> {
                 gl::Disable(gl::ALPHA_TEST);
             }
         }
-        self.assets.scene.draw(name, p);
+        self.draw_terrain(name, p, capture)?;
+        let placement_stage = if self.assets.pack.programs.contains_key("gbuffers_block") {
+            "gbuffers_block"
+        } else {
+            "gbuffers_terrain"
+        };
+        if name == placement_stage && self.assets.scene.placement_stage_vertices("gbuffers_block") > 0 {
+            unsafe {
+                gl::Enable(gl::ALPHA_TEST);
+                gl::AlphaFunc(gl::GREATER, p.source.alpha_test.max(0.1));
+            }
+            self.draw_placements("gbuffers_block",p)?;
+        }
         self.check(name)
     }
     fn composite(&mut self, name: &str) -> Result<(), String> {
@@ -896,7 +1016,7 @@ impl Render<'_> {
         }
         Ok(())
     }
-    fn run(&mut self, render_shadow: bool, setup:bool) -> Result<(), String> {
+    fn run(&mut self, render_shadow: bool, setup:bool, capture: &mut Option<CaptureTerrain>, timers: Option<&FrameTimestamps>) -> Result<(), String> {
         let f = self.frame;
         unsafe {
             gl::Disable(gl::CULL_FACE);
@@ -909,20 +1029,24 @@ impl Render<'_> {
         if setup {self.fullscreen_passes("setup")?;}
         self.fullscreen_passes("begin")?;
         if render_shadow {
-            self.shadow()?;
+            if let Some(timers) = timers { timers.mark(0); }
+            self.shadow(capture)?;
+            if let Some(timers) = timers { timers.mark(1); }
         }
         self.fullscreen_passes("prepare")?;
         self.sky()?;
-        self.geometry("gbuffers_terrain")?;
+        self.geometry("gbuffers_terrain", capture)?;
         if self.assets.pack.programs.contains_key("gbuffers_block") {
-            self.geometry("gbuffers_block")?;
+            self.geometry("gbuffers_block", capture)?;
         }
+        self.visual_pass("gbuffers_entities",&["gbuffers_entities","gbuffers_textured_lit","gbuffers_terrain"],11,false)?;
         self.framebuffer
             .copy_depth_to(self.scratch, self.buffer.depth[1].0, f.width, f.height)?;
         self.framebuffer
             .copy_depth_to(self.scratch, self.buffer.depth[2].0, f.width, f.height)?;
         self.fullscreen_passes("deferred")?;
-        self.geometry("gbuffers_water")?;
+        self.geometry("gbuffers_water", capture)?;
+        self.visual_pass("gbuffers_particles",&["gbuffers_particles_translucent","gbuffers_particles","gbuffers_textured_lit","gbuffers_terrain"],19,true)?;
         self.framebuffer
             .copy_depth_to(self.scratch, self.buffer.depth[2].0, f.width, f.height)?;
         self.fullscreen_passes("composite")?;
@@ -958,15 +1082,43 @@ impl Render<'_> {
     }
 }
 
+struct FrameTimestamps([u32; 4]);
+impl FrameTimestamps {
+    fn new() -> Self {
+        let mut names = [0; 4];
+        unsafe { gl::GenQueries(names.len() as i32, names.as_mut_ptr()); }
+        Self(names)
+    }
+    fn mark(&self, slot: usize) {
+        unsafe { gl::QueryCounter(self.0[slot], gl::TIMESTAMP); }
+    }
+    fn stages_ms(&self) -> [f64; 3] {
+        let stamps = self.0.map(|query| {
+            let mut value = 0;
+            unsafe { gl::GetQueryObjectui64v(query, gl::QUERY_RESULT, &mut value); }
+            value
+        });
+        std::array::from_fn(|i| stamps[i + 1].saturating_sub(stamps[i]) as f64 / 1_000_000.)
+    }
+}
+impl Drop for FrameTimestamps {
+    fn drop(&mut self) {
+        unsafe { gl::DeleteQueries(self.0.len() as i32, self.0.as_ptr()); }
+    }
+}
+
 pub struct Engine {
     // Context is dropped after all GL-owned resources.
     resources: Option<Resources>,
+    staged_scene: Option<(String, SceneUpload)>,
+    capture: Option<CaptureTerrain>,
     checked: Option<Pack>,
     framebuffer: Framebuffer,
     scratch: Framebuffer,
     compare: u32,
     raw: u32,
     report: Value,
+    profile: bool,
     _context: Context,
 }
 impl Engine {
@@ -974,12 +1126,16 @@ impl Engine {
         let context = Context::new()?;
         Ok(Self {
             resources: None,
+            staged_scene: None,
+            capture: None,
             checked: None,
             framebuffer: Framebuffer::new(),
             scratch: Framebuffer::new(),
             compare: depth_sampler(true),
             raw: depth_sampler(false),
             report: json!(null),
+            profile: std::env::var_os("TERRAWEAVE_IRIS_PROFILE").is_some()
+                && gl::QueryCounter::is_loaded() && gl::GetQueryObjectui64v::is_loaded(),
             _context: context,
         })
     }
@@ -1005,33 +1161,94 @@ impl Engine {
         self.checked=Some(pack);
         Ok(json!({"compiled_programs":count,"driver":driver()}))
     }
-    pub fn prepare(&mut self, pack: PackSources, scene: SceneSource) -> Result<Value, String> {
+    pub fn prepare(&mut self, pack: PackSources, scene: BakedScene, batched: bool) -> Result<Value, String> {
+        self.staged_scene = None;
+        let started = self.profile.then(Instant::now);
         let scene = Scene::upload(scene)?;
+        if let Some(started) = started {
+            eprintln!("iris-prepare {}", json!({"upload_ms":started.elapsed().as_secs_f64()*1000.,"vertices":scene.vertices,"batched":batched}));
+        }
+        let capture = batched.then(|| CaptureTerrain::new(scene.origin)).transpose()?;
         if let Some(active)=self.resources.as_mut().filter(|r|r.pack.hash==pack.hash){
-            active.scene=scene;
-            active.previous=None;
+            active.replace_scene(scene);
             active.buffers=None;
-            active.sequence=0;
+            self.capture=capture;
             return Ok(json!({"compiled_programs":active.pack.programs.len(),"driver":driver(),"reused":true}));
         }
         if self.checked.as_ref().is_none_or(|p|p.hash!=pack.hash){self.check(pack)?;}
         let compiled=self.checked.take().unwrap();
         let count = compiled.programs.len();
         self.resources = Some(Resources::new(compiled, scene)?);
+        self.capture=capture;
         Ok(json!({"compiled_programs":count,"driver":driver()}))
+    }
+    pub fn stage_preview(&mut self, token: String, pack_hash: String, scene: BakedScene) -> bool {
+        if self.capture.is_some() || self.resources.as_ref().is_none_or(|active| active.pack.hash != pack_hash) {
+            return false;
+        }
+        self.staged_scene = Some((token, SceneUpload::new(scene)));
+        true
+    }
+    pub fn upload_preview(&mut self, token: &str) -> Result<Option<bool>, String> {
+        let Some((_, upload)) = self.staged_scene.as_mut().filter(|(id, _)| id == token) else { return Ok(None); };
+        let started = self.profile.then(Instant::now);
+        let active = self.resources.as_ref().ok_or("尚未打开离线光影场景")?;
+        let step = upload.advance(&active.scene)?;
+        let ready = upload.ready();
+        if let Some(started) = started {
+            eprintln!("iris-upload-slice {}", json!({"bytes":step.bytes,"vertex_bytes":step.vertex_bytes,"gpu_copy_bytes":step.gpu_copy_bytes,
+                "ready":ready,"elapsed_ms":started.elapsed().as_secs_f64()*1000.}));
+        }
+        Ok(Some(ready))
+    }
+    pub fn discard_preview(&mut self, token: &str) {
+        if self.staged_scene.as_ref().is_some_and(|(id, _)| id == token) { self.staged_scene = None; }
+    }
+    pub fn activate_preview(&mut self, token: &str) -> Result<bool, String> {
+        if self.capture.is_some() || self.staged_scene.as_ref().is_none_or(|(id, upload)| id != token || !upload.ready()) {
+            return Ok(false);
+        }
+        let started = self.profile.then(Instant::now);
+        let (_, upload) = self.staged_scene.take().unwrap();
+        let residency = upload.residency;
+        let scene = upload.finish();
+        let vertices = scene.vertices;
+        self.resources.as_mut().ok_or("尚未打开离线光影场景")?.replace_scene(scene);
+        if let Some(started) = started {
+            eprintln!("iris-activate {}", json!({"swap_ms":started.elapsed().as_secs_f64()*1000.,"vertices":vertices,
+                "resident_spans":residency.resident_spans,"uploaded_spans":residency.uploaded_spans,"resident_vertex_bytes":residency.resident_vertex_bytes}));
+        }
+        Ok(true)
+    }
+    pub fn add_capture_batch(&mut self, source: CaptureBatchSource) -> Result<(), String> {
+        self.capture.as_mut().ok_or("尚未开始全景光影出图")?.append(source)
+    }
+    pub fn end_capture(&mut self) {
+        self.capture = None;
     }
     pub fn draw(&mut self, mut frame: DrawFrame) -> Result<Vec<u8>, String> {
         frame.validate()?;
+        let started = Instant::now();
+        let timers = self.profile.then(FrameTimestamps::new);
         let state = self.resources.as_mut().ok_or("尚未打开离线光影场景")?;
+        let eye_light = state.scene.eye_light(frame.camera);
+        let lighting = ShaderLighting::frame(state.lighting.filter(|_| !frame.isolated_capture), frame.time_counter,
+            eye_light, frame.rain, frame.thunder, state.pack.eye_half_life, state.pack.wetness_half_life, state.pack.dryness_half_life);
+        let torch_flicker=state.torch.at(frame.animation_seconds);
+        state.update_lightmap(frame.vanilla_day_cos.map(|daylight| LegacyLightmap { daylight,
+            rain:lighting.rain, thunder:lighting.thunder, night_vision:frame.night_vision, torch_flicker }));
+        state.scene.update_placements(&frame.placement_transforms)?;
+        let sort_started = Instant::now();
+        state.scene.sort_translucent(frame.camera, frame.moving_preview);
+        let sort_elapsed = sort_started.elapsed();
         if let Some(atlas) = frame.atlas_update.take() {
             state.scene.atlas = Texture::png(&atlas)?;
         }
-        let new_buffers=state
-            .buffers
-            .as_ref()
+        let targets = if frame.moving_preview { &mut state.motion_buffers } else { &mut state.buffers };
+        let new_buffers=targets.as_ref()
             .is_none_or(|b| b.width != frame.width || b.height != frame.height);
         if new_buffers {
-            state.buffers = Some(Buffers::new(
+            *targets = Some(Buffers::new(
                 &state.pack,
                 frame.width,
                 frame.height,
@@ -1039,13 +1256,25 @@ impl Engine {
             )?);
             state.previous = None;
         }
-        let mut buffer = state.buffers.take().unwrap();
+        let mut buffer = targets.take().unwrap();
         let reset = frame.reset_history
             || state
                 .previous
                 .as_ref()
                 .is_none_or(|old| !frame.follows(old));
         let sequence = if reset { 0 } else { state.sequence };
+        let capture = &mut self.capture;
+        let reduced_shadows = frame.moving_preview && capture.is_none() && state.shadows.size > 512;
+        if reduced_shadows && state.preview_shadows.is_none() {
+            state.preview_shadows = Some(ShadowTargets::new(512));
+        }
+        let shadows = if reduced_shadows {
+            state.preview_shadows.as_ref().unwrap_or(&state.shadows)
+        } else {
+            &state.shadows
+        };
+        let shadow_size = shadows.size;
+        let camera_clip = frame.moving_preview.then(|| CameraClip::new(&frame.projection, &frame.view));
         let mut rendering = Render {
             assets: state,
             buffer: &mut buffer,
@@ -1053,7 +1282,11 @@ impl Engine {
             scratch: &self.scratch,
             shadow_compare: self.compare,
             shadow_raw: self.raw,
+            shadows,
+            camera_clip: camera_clip.as_ref(),
             frame: &frame,
+            lighting,
+            eye_light,
             previous: state.previous.as_ref().filter(|_| !reset).unwrap_or(&frame),
             sequence,
             passes: Vec::new(),
@@ -1066,7 +1299,7 @@ impl Engine {
                     .clear_history(&state.pack, &self.framebuffer)?;
             }
             for sample in 0..frame.samples {
-                rendering.run(sample == 0,new_buffers&&sample==0)?;
+                rendering.run(sample == 0,new_buffers&&sample==0,capture,timers.as_ref())?;
                 if sample == 0 {
                     passes = std::mem::take(&mut rendering.passes);
                 } else {
@@ -1075,16 +1308,38 @@ impl Engine {
                 rendering.previous = &frame;
                 rendering.sequence += 1;
             }
-            rendering.read_final()
+            if let Some(timers) = &timers { timers.mark(2); }
+            let rgba = rendering.read_final()?;
+            if let Some(timers) = &timers { timers.mark(3); }
+            Ok(rgba)
         })();
         drop(rendering);
-        state.buffers = Some(buffer);
+        if frame.moving_preview {
+            state.motion_buffers = Some(buffer);
+        } else {
+            state.buffers = Some(buffer);
+        }
         if result.is_ok() {
+            if !frame.isolated_capture { state.lighting = Some(lighting); }
+            if let Some(timers) = &timers {
+                let [shadow_ms, scene_ms, readback_ms] = timers.stages_ms();
+                let visible_opaque = camera_clip.as_ref().map(|clip| state.scene.visible_opaque_vertices(clip));
+                eprintln!("iris-profile {}", json!({"moving":frame.moving_preview,"width":frame.width,"height":frame.height,
+                    "shadow_size":shadow_size,"samples":frame.samples,"vertices":state.scene.vertices,"visible_opaque":visible_opaque,"allocated_targets":new_buffers,
+                    "sort_ms":sort_elapsed.as_secs_f64()*1000.,"shadow_ms":shadow_ms,"scene_ms":scene_ms,
+                    "readback_ms":readback_ms,"total_ms":started.elapsed().as_secs_f64()*1000.}));
+            }
             state.sequence = sequence + u64::from(frame.samples);
+            let (capture_batches, capture_vertices) = capture.as_ref().map_or((0, 0), |c| (c.batches, c.vertices));
             self.report = json!({"archive":state.pack.name,"archive_sha256":state.pack.archive_sha256,"render_profile_sha256":state.pack.hash,"driver":driver(),
-              "compiled_programs":state.pack.programs.len(),"stages":passes,"vertices":state.scene.vertices,
+              "compiled_programs":state.pack.programs.len(),"stages":passes,"vertices":state.scene.vertices+capture_vertices,"placed_model_vertices":state.scene.placement_vertices(),
+              "capture_batches":capture_batches,
               "frame":state.sequence,"temporal_samples":frame.samples,"history_reset":reset,
-              "shader_time":frame.time_counter,"width":frame.width,"height":frame.height,"night_vision":frame.night_vision});
+              "shader_time":frame.time_counter,"width":frame.width,"height":frame.height,"night_vision":frame.night_vision,"shadow_size":shadow_size,
+              "client_lightmap":frame.vanilla_day_cos.is_some().then_some("java-1.20.1"),"eye_brightness":eye_light,
+              "entity_vertices":state.scene.placement_stage_vertices("gbuffers_entities"),"particle_vertices":state.scene.placement_stage_vertices("gbuffers_particles"),
+              "eye_brightness_smooth":lighting.eye.map(|value| value.round() as i32),"rain_strength":lighting.rain,"thunder_strength":lighting.thunder,"wetness":lighting.wetness,
+              "fog_color":frame.fog_color,"sky_color":frame.sky_color,"camera_fluid":frame.eye_in_water,"torch_flicker":torch_flicker});
             state.previous = Some(frame);
         } else {
             state.previous = None;
@@ -1093,6 +1348,13 @@ impl Engine {
     }
     pub fn report(&self) -> Value {
         self.report.clone()
+    }
+    pub fn release(&mut self) {
+        self.capture = None;
+        self.staged_scene = None;
+        self.resources = None;
+        self.checked = None;
+        unsafe { gl::Finish(); }
     }
 }
 impl Drop for Engine {

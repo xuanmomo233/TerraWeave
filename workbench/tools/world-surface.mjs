@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {inflateSync,gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {overworldRegionDirectory,worldSource} from './world-source.mjs';
+import {dimensions,overworld,overworldRegionDirectory,regionFilePattern,worldSource} from './world-source.mjs';
 import {baselineMinecraft,completeAnvilChunk,javaReleases,supportedDataVersion,supportedMinecraft} from '../minecraft-version.js';
 import {decodeAnvilLz4} from './anvil-lz4.mjs';
 import {normalizeAnvilPalette} from './anvil-block-palette.mjs';
@@ -10,6 +10,22 @@ import {parseNbt,readLevelNbt} from './nbt.mjs';
 export {parseNbt,readLevelNbt} from './nbt.mjs';
 
 let lastIndex;
+function inferDataVersion(regions){
+ let newest;
+ const count=Math.min(regions.length,16);
+ for(let i=0;i<count;i++){
+  const region=regions[Math.floor(i*(regions.length-1)/Math.max(1,count-1))];
+  let checked=0,found=0;
+  for(const {chunk} of readAnvilRegion(region.file)){
+   if(Number.isInteger(chunk?.DataVersion)){
+    newest=Math.max(newest??chunk.DataVersion,chunk.DataVersion);
+    if(++found===4)break;
+   }
+   if(++checked===32)break;
+  }
+ }
+ return newest;
+}
 export function worldClock(ticks){
  if(typeof ticks!=='bigint'&&!Number.isSafeInteger(ticks))return {day_time:null,moon_phase:0};
  const time=BigInt(ticks);
@@ -18,40 +34,46 @@ export function worldClock(ticks){
 export function worldIndex(source=worldSource()){
  const directory=source?.error?undefined:source?.directory;
  const region_directory=directory?source.region_directory:null;
+ const dimension=directory?source.dimension??overworld:overworld,{min_y,max_y}=dimensions[dimension];
  const regions=[],chunks=[];
- const regionFiles=region_directory?fs.readdirSync(region_directory).filter(name=>/^r\.-?\d+\.-?\d+\.mca$/.test(name)).sort():[];
+ const regionFiles=region_directory?fs.readdirSync(region_directory,{withFileTypes:true}).filter(entry=>entry.isFile()&&regionFilePattern.test(entry.name)).map(entry=>entry.name).sort():[];
  const files=regionFiles.map(file=>{const name=path.join(region_directory,file);return {file,name,stat:fs.statSync(name)};});
- const level=directory?fs.statSync(path.join(directory,'level.dat')):null;
- const environment=directory?[path.join(directory,'data/minecraft/world_clocks.dat'),
-  path.join(directory,'dimensions/minecraft/overworld/data/minecraft/weather.dat')].map(file=>{
-  const s=fs.statSync(file,{throwIfNoEntry:false});return [s?.size,s?.mtimeMs];
- }):[];
+ const level_file=directory?(source.level_file??path.join(directory,'level.dat')):undefined;
+ const level=level_file?fs.statSync(level_file,{throwIfNoEntry:false}):null;
+ const clocksFile=level?path.join(path.dirname(level_file),'data/minecraft/world_clocks.dat'):undefined;
+ const weather_file=region_directory?path.join(path.dirname(region_directory),'data/minecraft/weather.dat'):undefined;
+ const environment=[clocksFile,weather_file].map(file=>{
+  const s=file&&fs.statSync(file,{throwIfNoEntry:false});return s?[s.size,s.mtimeMs]:null;
+ });
  const stamp=JSON.stringify([source,level?.mtimeMs,level?.size,environment,files.map(({file,stat})=>[file,stat.size,stat.mtimeMs])]);
  if(lastIndex?.stamp===stamp)return lastIndex.index;
- const meta=level?readLevelNbt(path.join(directory,'level.dat'))?.Data:null;
+ const meta=level?readLevelNbt(level_file)?.Data:null;
  if(level&&!meta)throw Error('无法读取存档的 level.dat');
- const version=meta?.Version?.Name,data_version=meta?.DataVersion??meta?.Version?.Id;
- if(data_version!==undefined&&!supportedDataVersion(data_version)||version!==undefined&&!supportedMinecraft(version))
-  throw Error('此存档版本超出当前读取范围：'+(version??data_version));
- if(version&&data_version!==undefined&&javaReleases[version]!==data_version)
-  throw Error('存档版本 '+version+' 与 DataVersion '+data_version+' 不一致');
  for(const {file,name,stat} of files){const match=/^r\.(-?\d+)\.(-?\d+)\.mca$/.exec(file);if(stat.size<8192)continue;
   const header=Buffer.alloc(4096),fd=fs.openSync(name,'r');try{fs.readSync(fd,header,0,4096,0);}finally{fs.closeSync(fd);}
   const rx=Number(match[1]),rz=Number(match[2]);let count=0;
   for(let i=0;i<1024;i++){const entry=header.readUInt32BE(i*4),sector=entry>>>8;if(sector<2||!(entry&255)||sector*4096+5>stat.size)continue;chunks.push([rx*32+i%32,rz*32+Math.floor(i/32)]);count++;}
   if(count)regions.push({x:rx,z:rz,file:name,size:stat.size,mtime:stat.mtimeMs,chunks:count});
  }
+ const version=meta?.Version?.Name,data_version=meta?.DataVersion??meta?.Version?.Id??(directory&&!level?inferDataVersion(regions):undefined);
+ if(directory&&!level&&data_version===undefined)throw Error('未在 .mca 区块中找到可读取的 DataVersion');
+ if(data_version!==undefined&&!supportedDataVersion(data_version)||version!==undefined&&!supportedMinecraft(version))
+  throw Error('此存档版本超出当前读取范围：'+(version??data_version));
+ if(version&&data_version!==undefined&&javaReleases[version]!==data_version)
+  throw Error('存档版本 '+version+' 与 DataVersion '+data_version+' 不一致');
  const void_world=source?.void_world;
  const [x,,z]=void_world?.spawn??[0,0,0];
  const initial=void_world?[x-48,z-48,x+47,z+47]:[Infinity,Infinity,-Infinity,-Infinity];
  const bounds=chunks.reduce((b,[x,z])=>[Math.min(b[0],x*16),Math.min(b[1],z*16),Math.max(b[2],x*16+15),Math.max(b[3],z*16+15)],initial);
- const minecraft=version??baselineMinecraft;
- const clocks=directory&&data_version>=4786&&environment[0]?.[0]!==undefined
-  ?readLevelNbt(path.join(directory,'data/minecraft/world_clocks.dat'))?.data?.clocks:null;
- const clock=worldClock(clocks?.['minecraft:overworld']?.total_ticks??meta?.DayTime);
+ const minecraft=version??Object.entries(javaReleases).findLast(([,number])=>number<=data_version)?.[0]??baselineMinecraft;
+ const clocks=data_version>=4786&&environment[0]?readLevelNbt(clocksFile)?.data?.clocks:null;
+ const clock=worldClock(clocks?.[dimension]?.total_ticks??(dimension===overworld?meta?.DayTime:undefined));
  const revision=createHash('sha256').update(JSON.stringify([source?.world_uuid,minecraft,region_directory,regions.map(r=>[r.x,r.z,r.size,r.mtime])])).digest('hex');
- const environment_revision=level?createHash('sha256').update(JSON.stringify([revision,level.mtimeMs,level.size,environment])).digest('hex'):null;
- const index={directory,region_directory,world:source?.world,world_uuid:source?.world_uuid,paper_world_uuid:source?.paper_world_uuid,void_world,pristine_void:!!void_world&&!regionFiles.length,dimension:'minecraft:overworld',minecraft,data_version,bounds:chunks.length||void_world?bounds:null,chunk_count:chunks.length,region_count:regions.length,regions,chunks,revision,environment_revision,...clock,source:'saved_anvil_surface',limits:'Existing generated overworld only. Unknown or incomplete data stays unknown. Surface colors are a material approximation, not client lighting.'};
+ const environment_revision=directory?createHash('sha256').update(JSON.stringify([revision,level?.mtimeMs,level?.size,environment])).digest('hex'):null;
+ const index={directory,region_directory,level_file:level?level_file:undefined,weather_file,world:source?.world,world_uuid:source?.world_uuid,paper_world_uuid:source?.paper_world_uuid,
+  void_world,pristine_void:!!void_world&&!regionFiles.length,dimension,min_y,max_y,minecraft,data_version,version_source:directory?(level?'level.dat':'chunks'):undefined,
+  bounds:chunks.length||void_world?bounds:null,chunk_count:chunks.length,region_count:regions.length,regions,chunks,revision,environment_revision,...clock,
+  source:'saved_anvil_surface',limits:'Existing generated terrain in the selected dimension. Unknown or incomplete data stays unknown. Surface colors approximate materials.'};
  lastIndex={stamp,index};return index;
 }
 export function savedWorldCamera(index){
@@ -59,15 +81,17 @@ export function savedWorldCamera(index){
  const usable=pos=>Array.isArray(pos)&&pos.length===3&&pos.every(Number.isFinite)&&
   pos[0]>=index.bounds[0]&&pos[0]<=index.bounds[2]+1&&pos[2]>=index.bounds[1]&&pos[2]<=index.bounds[3]+1;
  const camera=player=>{
-  if(!player||!usable(player.Pos)||(player.Dimension!==undefined&&player.Dimension!=='minecraft:overworld'&&player.Dimension!==0))return null;
+  const expected=index.dimension??overworld,legacy=expected===overworld?0:expected==='minecraft:the_nether'?-1:1;
+  if(!player||!usable(player.Pos)||(player.Dimension??overworld)!==expected&&player.Dimension!==legacy)return null;
   const position=[player.Pos[0],player.Pos[1]+1.62,player.Pos[2]];
   const [yaw=0,pitch=0]=(Array.isArray(player.Rotation)?player.Rotation:[]).map(n=>Number.isFinite(n)?n*Math.PI/180:0);
   return {mode:'free',world_uuid:index.world_uuid,position,target:[position[0]-Math.sin(yaw)*Math.cos(pitch)*24,position[1]-Math.sin(pitch)*24,position[2]+Math.cos(yaw)*Math.cos(pitch)*24]};
  };
- const data=readLevelNbt(path.join(index.directory,'level.dat'))?.Data;
+ if(!index.level_file)return null;
+ const data=readLevelNbt(index.level_file)?.Data;
  const single=camera(data?.Player);if(single)return single;
  for(const relative of ['players/data','playerdata']){
-  const directory=path.join(index.directory,relative);
+  const directory=path.join(path.dirname(index.level_file),relative);
   if(!fs.statSync(directory,{throwIfNoEntry:false})?.isDirectory())continue;
   const recent=fs.readdirSync(directory).filter(name=>/^[a-f0-9-]{36}\.dat$/i.test(name))
    .map(name=>{const file=path.join(directory,name);return {file,mtime:fs.statSync(file,{throwIfNoEntry:false})?.mtimeMs??0};})
@@ -75,16 +99,20 @@ export function savedWorldCamera(index){
   for(const {file} of recent){const pose=camera(readLevelNbt(file));if(pose)return pose;}
  }
  const spawn=data?.spawn?.pos??[data?.SpawnX,data?.SpawnY,data?.SpawnZ];
- return usable(spawn)?{position:[spawn[0]+12,spawn[1]+12,spawn[2]-12],target:spawn,mode:'free',world_uuid:index.world_uuid}:null;
+ return (!index.dimension||index.dimension===overworld)&&usable(spawn)?{position:[spawn[0]+12,spawn[1]+12,spawn[2]-12],target:spawn,mode:'free',world_uuid:index.world_uuid}:null;
 }
 function packed(data,index,bits){const per=Math.floor(64/bits),value=data?.[Math.floor(index/per)];return value===undefined?null:Number((BigInt.asUintN(64,value)>>BigInt(index%per*bits))&((1n<<BigInt(bits))-1n));}
 export function stateName(palette){const name=palette?.Name;if(typeof name!=='string')return null;const properties=palette.Properties?Object.entries(palette.Properties).sort().map(([k,v])=>k+'='+v):[];return name+(properties.length?'['+properties.join(',')+']':'');}
-export function decodeSurfaceChunk(nbt){
+export function decodeSurfaceChunk(nbt,dimension=overworld){
  if(!completeAnvilChunk(nbt))throw Error('Unsupported or incomplete Anvil chunk');
  const sections=new Map((nbt.sections??[]).filter(s=>s.block_states).map(s=>[s.Y,s.block_states]));
+ const {min_y,max_y}=dimensions[dimension];
+ const topSection=Math.min(max_y,Math.max(...sections.keys())*16+15);
  function block(x,y,z){const section=sections.get(Math.floor(y/16));if(!section)return null;const palette=section.palette;if(!palette?.length)return null;const i=((y%16+16)%16)*256+z*16+x,idx=palette.length===1?0:packed(section.data,i,Math.max(4,Math.ceil(Math.log2(palette.length))));return idx===null?null:stateName(palette[idx]);}
- function surface(x,z,visibleOnly=false){const map=nbt.Heightmaps?.WORLD_SURFACE??nbt.Heightmaps?.MOTION_BLOCKING;let y=map?packed(map,z*16+x,9):null;y=y===null?319:y-65;if(y< -64)return {y:null,state:'minecraft:air',empty:true};
-  for(;y>=-64;y--){const state=block(x,y,z);if(state===null)return null;if(!/^minecraft:(air|cave_air|void_air)$/.test(state)&&!(visibleOnly&&/^minecraft:(barrier|structure_void|light)(\[|$)/.test(state)))return {y,state};}return {y:null,state:'minecraft:air',empty:true};
+ function surface(x,z,visibleOnly=false){const map=nbt.Heightmaps?.WORLD_SURFACE??nbt.Heightmaps?.MOTION_BLOCKING;const height=map?packed(map,z*16+x,9):null;
+  if(height===null&&!sections.size)return null;
+  let y=height===null?topSection:height+min_y-1;
+  for(;y>=min_y;y--){const state=block(x,y,z);if(state===null)return null;if(!/^minecraft:(air|cave_air|void_air)$/.test(state)&&!(visibleOnly&&/^minecraft:(barrier|structure_void|light)(\[|$)/.test(state)))return {y,state};}return {y:null,state:'minecraft:air',empty:true};
  }
  return {block,surface};
 }
@@ -130,16 +158,19 @@ export function* readAnvilRegion(file){
   }
  }finally{fs.closeSync(fd);}
 }
-export function readWorldChunk(cx,cz,directory,voidWorld){
- if(directory===undefined){
-  const source=worldSource();
-  directory=source?.error?null:source?.directory;
-  voidWorld=source?.void_world;
- }
- if(!directory)return null;
- const missing=voidWorld?voidAirChunk:null;
- const region=overworldRegionDirectory(directory);
+function chunkSource(source,voidWorld){
+ if(source===undefined)return worldSource();
+ return typeof source==='string'?{directory:source,void_world:voidWorld}:source;
+}
+export function readWorldChunk(cx,cz,source,voidWorld){
+ source=chunkSource(source,voidWorld);
+ if(!source||source.error)return null;
+ const missing=source.void_world?voidAirChunk:null;
+ const region=source.region_directory??(source.directory&&overworldRegionDirectory(source.directory));
  if(!region)return missing;
+ return readAnvilChunk(region,cx,cz,missing);
+}
+export function readAnvilChunk(region,cx,cz,missing=null){
  const file=path.join(region,'r.'+Math.floor(cx/32)+'.'+Math.floor(cz/32)+'.mca');if(!fs.existsSync(file))return missing;const fd=fs.openSync(file,'r');
  try{
   const {size}=fs.fstatSync(fd);
@@ -149,18 +180,19 @@ export function readWorldChunk(cx,cz,directory,voidWorld){
   return readChunkData(fd,size,location.readUInt32BE(),region,cx,cz,missing);
  }finally{fs.closeSync(fd);}
 }
-function surfaceChunk(nbt){
+function surfaceChunk(nbt,dimension){
  if(nbt===voidAirChunk)return {block:()=>'minecraft:air',surface:()=>({y:null,state:'minecraft:air',empty:true})};
- return nbt?decodeSurfaceChunk(nbt):null;
+ return nbt?decodeSurfaceChunk(nbt,dimension):null;
 }
-export function readSurfaceChunk(cx,cz,directory,voidWorld){return surfaceChunk(readWorldChunk(cx,cz,directory,voidWorld));}
-export function sampleSurface(x,z,visibleOnly=false,directory,voidWorld){if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||Math.abs(x)>30000000||Math.abs(z)>30000000)throw Error('Invalid world coordinate');const chunk=readSurfaceChunk(Math.floor(x/16),Math.floor(z/16),directory,voidWorld);return chunk?.surface((x%16+16)%16,(z%16+16)%16,visibleOnly)??null;}
+export function readSurfaceChunk(cx,cz,source,voidWorld){source=chunkSource(source,voidWorld);return surfaceChunk(readWorldChunk(cx,cz,source),source?.dimension);}
+export function sampleSurface(x,z,visibleOnly=false,source,voidWorld){if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||Math.abs(x)>30000000||Math.abs(z)>30000000)throw Error('Invalid world coordinate');const chunk=readSurfaceChunk(Math.floor(x/16),Math.floor(z/16),source,voidWorld);return chunk?.surface((x%16+16)%16,(z%16+16)%16,visibleOnly)??null;}
 export function materialColor(state){const id=state.replace('minecraft:','').split('[')[0];
  if(/water|bubble_column/.test(id))return 0x397ba8;if(/lava|fire/.test(id))return 0xd65b25;if(/snow|quartz|white_concrete|white_wool/.test(id))return 0xdce4e3;if(/sand|sandstone|end_stone/.test(id))return 0xc9bd88;if(/grass|moss/.test(id))return 0x738a4b;if(/leaves|vine|fern/.test(id))return 0x405f3b;if(/log|wood|planks|stairs|slab/.test(id)&&/oak|spruce|birch|jungle|acacia|mangrove|cherry/.test(id))return /dark_oak|spruce/.test(id)?0x69533b:0xa08658;if(/dirt|mud|farmland/.test(id))return 0x7f6950;if(/terracotta|bricks/.test(id))return 0xa77963;if(/glass/.test(id))return 0x99c2c2;if(/ice/.test(id))return 0x97bdcf;if(/deepslate|blackstone|basalt/.test(id))return 0x4f5357;return 0x8a8c85;
 }
 export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null,construction){
  if(![tx,tz,level].every(Number.isSafeInteger)||level<0||level>10||Math.abs(tx)>2000000||Math.abs(tz)>2000000)throw Error('Invalid surface tile');
- if(sliceY!==null&&(!Number.isSafeInteger(sliceY)||sliceY< -64||sliceY>319))throw Error('地图切片高度须在 Y -64 至 319 内');
+ const {min_y=-64,max_y=319}=index;
+ if(sliceY!==null&&(!Number.isSafeInteger(sliceY)||sliceY<min_y||sliceY>max_y))throw Error('地图切片高度须在 Y '+min_y+' 至 '+max_y+' 内');
  const file=sliceY===null?path.join(cacheRoot,`tile-${level}-${tx}-${tz}.json`):null;
  const step=2**level,size=64,span=step*size,minX=tx*span,minZ=tz*span;
  const parts=index.regions.filter(r=>r.x*512<minX+span&&(r.x+1)*512>minX&&r.z*512<minZ+span&&(r.z+1)*512>minZ);
@@ -173,7 +205,7 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
  let reader;
  function readTileChunk(cx,cz){
   const regionFile=regions.get(Math.floor(cx/32)+','+Math.floor(cz/32));
-  if(!regionFile)return missing&&!index.pristine_void?readSurfaceChunk(cx,cz,index.directory,index.void_world):surfaceChunk(missing);
+  if(!regionFile)return missing&&!index.pristine_void?readSurfaceChunk(cx,cz,index):surfaceChunk(missing,index.dimension);
   if(reader?.file!==regionFile){
    if(reader)fs.closeSync(reader.fd);
    reader=null;
@@ -185,7 +217,7 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
    }catch(error){fs.closeSync(fd);throw error;}
   }
   const entry=reader.header.readUInt32BE(chunkLocationOffset(cx,cz));
-  return surfaceChunk(readChunkData(reader.fd,reader.size,entry,index.region_directory,cx,cz,missing));
+  return surfaceChunk(readChunkData(reader.fd,reader.size,entry,index.region_directory,cx,cz,missing),index.dimension);
  }
  const chunks=new Map(),colors=Array(size*size).fill(0),heights=Array(size*size).fill(null),availability=Array(size*size).fill(0);let known=0;
  try{
@@ -198,9 +230,9 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
     s=chunk?.surface(lx,lz,true);
     const column=s&&construction?.column(x,z);
     if(column){
-     const top=Math.max(s.y??-64,...column.keys());
+     const top=Math.max(s.y??min_y,...column.keys());
      s={state:'minecraft:air',y:null,empty:true};
-     for(let y=top;y>=-64;y--){
+     for(let y=top;y>=min_y;y--){
       const state=construction.block(x,y,z,chunk.block(lx,y,lz));
       if(!state||/^minecraft:(air|cave_air|void_air|barrier|structure_void|light)(\[|$)/.test(state))continue;
       s={state,y,empty:false};break;

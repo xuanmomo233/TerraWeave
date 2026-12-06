@@ -59,10 +59,28 @@ test('legacy animation signs, stepped frames and unsupported expressions are han
  assert.ok(model.warnings.some(w=>w.includes('MoLang')));
 });
 
+test('Blockbench expressions animate a pose using degree math, time and temporary variables',async()=>{
+ const raw=fixture();
+ const expr='temp.wave = math.sin(query.anim_time * 360); return temp.wave * 16;';
+ raw.animations[0].animators.h.keyframes=[point(0,expr),point(1,expr)];
+ const model=parseBBModel(raw,t=>({source:t.source}));
+ assert.deepEqual(model.warnings,[]);
+ const built=await createBBModel(model,async()=>new THREE.Texture());
+ try{
+  const instance=modelInstance(built,{position:[0,0,0],yaw:0,scale:1,clip_id:'0'},[0,0,0],1000);
+  const group=instance.targets.get('h');
+  poseModel(instance,1250);
+  assert.equal(group.position.x,2);
+  poseModel(instance,1750);
+  assert.equal(group.position.x,0);
+ }finally{disposeBBModel(built);}
+});
+
 test('project model import preserves the source and reloads placements with planning visibility',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-bbmodel-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const raw=fixture();
+ raw.animations[0].animators.h.keyframes=[point(0,'q.anim_time * 16'),point(1,'q.anim_time * 16')];
  delete raw.textures[0].source;
  raw.textures[0].relative_path='pixels.png';
  const file=path.join(root,'亭子.bbmodel'),bytes=Buffer.from(JSON.stringify(raw));
@@ -73,11 +91,22 @@ test('project model import preserves the source and reloads placements with plan
  const store=()=>projectModels(path.join(root,'project'),planning,()=>uuid);
  const call=(name,args={})=>store().execute(name,args);
  const model=call('import_bbmodel',{path:file});
+ const models=path.join(root,'project','models');
  assert.equal(call('import_bbmodel',{path:file}).id,model.id);
- assert.deepEqual(fs.readFileSync(path.join(root,'project','models',model.id+'.bbmodel')),bytes);
+ assert.deepEqual(fs.readFileSync(path.join(models,model.id+'.bbmodel')),bytes);
+ const legacy='工坊播放数值关键帧，已跳过包含 MoLang 表达式的关键帧';
+ const old={...call('read_bbmodel',{model_id:model.id}),animations:[],warnings:[legacy]};
+ fs.writeFileSync(path.join(models,model.id+'.json'),JSON.stringify(old));
+ const index=path.join(models,'library.json'),saved=JSON.parse(fs.readFileSync(index,'utf8'));
+ saved.assets[0]={...saved.assets[0],clips:[],warnings:[legacy]};
+ fs.writeFileSync(index,JSON.stringify(saved));
  fs.rmSync(path.join(root,'pixels.png'));
  assert.equal(call('read_bbmodel',{model_id:model.id}).textures[0].source,source);
+ assert.equal(call('model_library').assets[0].clips[0].id,'0');
  const placement=call('save_model_placement',{model_id:model.id,position:[-1,64,20],plan_id:'plan',clip_id:'0'});
+ const recovered=call('read_bbmodel',{model_id:model.id}).animations[0].tracks[0].keys;
+ assert.equal(sampleAnimation(recovered,.25)[0],4);
+ assert.equal(call('model_library').assets[0].clips[0].id,'0');
  assert.equal(visibleModels(call('model_library'),planning.read(),uuid).length,1);
  layer.visible=false;
  assert.equal(visibleModels(call('model_library'),planning.read(),uuid).length,0);

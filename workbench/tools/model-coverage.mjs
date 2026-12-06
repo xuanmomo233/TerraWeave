@@ -6,7 +6,7 @@ import {buildState} from '../model-terrain.js';
 import {ROOT,PROJECT} from './creative-workbench.mjs';
 import {assetRoots} from './render-packs.mjs';
 const assetBase=path.join(PROJECT,'assets');
-const roots=[...assetRoots(assetBase),assetBase];
+const roots=[...assetRoots(assetBase,ROOT),assetBase];
 function asset(name){
  const found=roots.map(root=>path.join(root,name)).find(file=>fs.existsSync(file));
  if(!found)throw Error('Missing asset '+name);

@@ -29,6 +29,85 @@ const root=payload=>tag(10,'',payload);
 const str=(key,value)=>tag(8,key,text(value));
 const num=(key,value)=>tag(3,key,int(value));
 
+function flatRegion(directory,dataVersion,sectionY,state,minY){
+ fs.mkdirSync(directory,{recursive:true});
+ const palette=tag(9,'palette',list(10,compound(str('Name',state))));
+ const section=compound(tag(1,'Y',Buffer.from([sectionY&255])),tag(10,'block_states',compound(palette)));
+ const height=BigInt((sectionY+1)*16-minY);
+ const packed=Buffer.alloc(4+37*8);
+ packed.writeInt32BE(37);
+ let word=0n;
+ for(let i=0;i<7;i++)word|=height<<BigInt(i*9);
+ for(let i=0;i<37;i++)packed.writeBigUInt64BE(word,4+i*8);
+ const chunk=deflateSync(root(compound(num('DataVersion',dataVersion),str('Status','minecraft:full'),
+  tag(9,'sections',list(10,section)),tag(10,'Heightmaps',compound(tag(12,'WORLD_SURFACE',packed))))));
+ const bytes=Buffer.alloc(3*4096);
+ bytes.writeUInt32BE(2<<8|1,0);bytes.writeUInt32BE(chunk.length+1,8192);bytes[8196]=2;chunk.copy(bytes,8197);
+ const file=path.join(directory,'r.0.0.mca');
+ fs.writeFileSync(file,bytes);
+ return file;
+}
+
+test('bare Anvil region directories infer a Java release and preserve the chosen dimension without writing metadata',t=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-region-only-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true}));
+ const input=path.join(folder,'exported-chunks'),project=path.join(folder,'project');
+ const file=flatRegion(input,javaReleases['1.21.4'],3,'minecraft:netherrack',0);
+ const before=fs.readFileSync(file);
+ const source=saveWorldSource(input,undefined,project,'minecraft:the_nether');
+ const index=worldIndex(worldSource(project));
+ assert.equal(index.minecraft,'1.21.4');
+ assert.equal(index.dimension,'minecraft:the_nether');
+ assert.equal(index.version_source,'chunks');
+ assert.equal(index.day_time,null);
+ assert.equal(index.region_directory,input);
+ assert.equal(source.world_uuid,index.world_uuid);
+ assert.deepEqual(sampleSurface(0,0,false,index),{y:63,state:'minecraft:netherrack'});
+ assert.deepEqual(fs.readdirSync(input),['r.0.0.mca']);
+ assert.deepEqual(fs.readFileSync(file),before);
+});
+
+for(const [version,layout] of [
+ ['1.20.1',{overworld:'region',the_nether:'DIM-1/region',the_end:'DIM1/region'}],
+ ['26.1',{overworld:'dimensions/minecraft/overworld/region',the_nether:'dimensions/minecraft/the_nether/region',the_end:'dimensions/minecraft/the_end/region'}]
+])test('dimension-specific Anvil reads and heightmaps for Java '+version,t=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-dimension-read-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true}));
+ const world=path.join(folder,'world'),dataVersion=javaReleases[version];
+ flatRegion(path.join(world,layout.overworld),dataVersion,4,'minecraft:stone',-64);
+ flatRegion(path.join(world,layout.the_nether),dataVersion,3,'minecraft:netherrack',0);
+ flatRegion(path.join(world,layout.the_end),dataVersion,4,'minecraft:end_stone',0);
+ const level=gzipSync(root(compound(tag(10,'Data',compound(
+  num('DataVersion',dataVersion),tag(10,'Version',compound(str('Name',version),num('Id',dataVersion)))
+ )))));
+ fs.writeFileSync(path.join(world,'level.dat'),level);
+ assert.equal(identifyWorld(world).dimension,'minecraft:overworld');
+ const seen=new Set();
+ for(const [name,state,y] of [['overworld','stone',79],['the_nether','netherrack',63],['the_end','end_stone',79]]){
+  const key='minecraft:'+name,index=worldIndex(identifyWorld(world,folder,key));
+  assert.equal(identifyWorld(path.join(world,layout[name])).dimension,key);
+  assert.equal(index.version_source,'level.dat');
+  assert.equal(index.minecraft,version);
+  seen.add(index.world_uuid);
+  assert.deepEqual(sampleSurface(0,0,true,index),{y,state:'minecraft:'+state});
+  const surface=surfaceTile(0,0,0,path.join(folder,'cache'),index);
+  assert.equal(surface.heights[0],y);
+  assert.equal(surfaceTile(0,0,0,path.join(folder,'cache'),index,y).availability[0],2);
+  assert.equal(savedDetailSnapshot([0,y,0,0,y,0],index).blocks['0,'+y+',0'],'minecraft:'+state);
+  assert.ok(modelTile(0,0,path.join(folder,'models'),index).groups.some(group=>group.state==='minecraft:'+state));
+ }
+ assert.equal(seen.size,3);
+ if(version==='1.20.1'){
+  const paper=path.join(folder,'paper'),sibling=path.join(folder,'paper_nether'),nether=path.join(sibling,'DIM-1','region');
+  flatRegion(path.join(paper,'region'),dataVersion,4,'minecraft:stone',-64);
+  flatRegion(nether,dataVersion,3,'minecraft:netherrack',0);
+  fs.writeFileSync(path.join(paper,'level.dat'),level);
+  fs.writeFileSync(path.join(sibling,'level.dat'),level);
+  assert.equal(identifyWorld(paper,folder,'minecraft:the_nether').region_directory,nether);
+  assert.equal(identifyWorld(sibling).dimension,'minecraft:the_nether');
+ }
+});
+
 for(const [version,dataVersion] of Object.entries(javaReleases)){
  test('Java '+version+' 离线读取 · DataVersion '+dataVersion,t=>{
   const world=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-java-release-'));

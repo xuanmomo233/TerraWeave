@@ -372,7 +372,7 @@ pub fn workbench_complete(id:String,mut result:Value,project_epoch:u64)->Result<
  if q["reply"]!=false{reply(&r,&id,&result)?;}
  fs::remove_file(claimed).map_err(|e|e.to_string())
 }
-fn page_root(epoch:u64)->Result<PathBuf,String>{
+pub(crate) fn page_root(epoch:u64)->Result<PathBuf,String>{
  let active=active_project().lock().map_err(|e|e.to_string())?;
  active.check_page(epoch)?;
  Ok(active.root.clone())

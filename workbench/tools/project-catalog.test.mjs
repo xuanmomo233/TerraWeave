@@ -79,12 +79,15 @@ test('new projects preserve the original files and bind only their own save',asy
  fs.mkdirSync(path.join(ROOT,path.dirname(generated)),{recursive:true});
  fs.writeFileSync(path.join(ROOT,generated),'generated ownership fixture');
  fs.writeFileSync(path.join(ROOT,'authoring','generated-construction.json'),'{}');
+ const renderConfig=JSON.stringify({pack_order:[],roots:[],shader:'off'});
+ fs.writeFileSync(path.join(ROOT,'render-settings.json'),renderConfig);
  const parent=path.join(root,'backups');fs.mkdirSync(parent);
  const backup=await call('backup_project',{directory:parent});
  const restored=await call('restore_project_backup',{directory:backup.directory});
  assert.equal(fs.readFileSync(path.join(restored.project_directory,'planning.json'),'utf8'),planning);
  assert.equal(fs.readFileSync(path.join(restored.project_directory,generated),'utf8'),'generated ownership fixture');
  assert.equal(fs.readFileSync(path.join(restored.project_directory,'authoring','generated-construction.json'),'utf8'),'{}');
+ assert.equal(fs.readFileSync(path.join(restored.project_directory,'render-settings.json'),'utf8'),renderConfig);
  fs.appendFileSync(path.join(backup.directory,'planning.json'),' ');
  await assert.rejects(call('restore_project_backup',{directory:backup.directory}),/校验失败/);
  assert.equal((await call('list_projects')).length,5);

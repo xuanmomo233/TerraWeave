@@ -1,3 +1,5 @@
+import {animationContext,compileMolang,evaluateMolang} from './molang.mjs';
+
 const axes=['x','y','z'];
 const channels=new Set(['position','rotation','scale']);
 const curves=new Set(['linear','step','catmullrom','bezier']);
@@ -35,12 +37,13 @@ export function parseAnimations(raw,nodeIds,legacy,warnings){
     }
     const sign=axes.map((_,axis)=>legacy&&(axis===0&&channel!=='scale'||axis===1&&channel==='rotation')?-1:1);
     const point=value=>axes.map((axis,i)=>{
-     const n=finite(value?.[axis]??(channel==='scale'?1:0));
-     return n===null?null:n*sign[i];
+     const raw=value?.[axis]??(channel==='scale'?1:0),n=finite(raw);
+     if(n!==null)return n*sign[i];
+     try{compileMolang(raw);return {expression:raw,sign:sign[i]};}catch{return null;}
     });
     const before=point(frame.data_points[0]),after=point(frame.data_points[1]??frame.data_points[0]);
     if([...before,...after].includes(null)){
-     warnings.add('工坊播放数值关键帧，已跳过包含 MoLang 表达式的关键帧');
+     warnings.add('已跳过包含未知 MoLang 查询、函数或语法的关键帧');
      continue;
     }
     const interpolation=curves.has(frame.interpolation)?frame.interpolation:'linear';
@@ -68,18 +71,21 @@ const lerp=(a,b,t)=>a+(b-a)*t;
 const cubic=(a,b,c,d,t)=>lerp(lerp(lerp(a,b,t),lerp(b,c,t),t),lerp(lerp(b,c,t),lerp(c,d,t),t),t);
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));
 
-export function sampleAnimation(keys,time){
+const component=(value,context)=>typeof value==='number'?value:(value.sign??1)*evaluateMolang(value.expression,context);
+const vector=(values,context)=>values.map(value=>component(value,context));
+
+export function sampleAnimation(keys,time,context=animationContext(time)){
  let low=0,high=keys.length;
  while(low<high){
   const mid=(low+high)>>1;
   if(keys[mid].time<=time)low=mid+1;else high=mid;
  }
- if(low===0)return keys[0].before;
- if(low===keys.length)return keys.at(-1).after;
+ if(low===0)return vector(keys[0].before,context);
+ if(low===keys.length)return vector(keys.at(-1).after,context);
  const left=keys[low-1],right=keys[low],gap=right.time-left.time,alpha=(time-left.time)/gap;
- if(left.interpolation==='step')return left.after;
- return left.after.map((a,i)=>{
-  const b=right.before[i];
+ if(left.interpolation==='step')return vector(left.after,context);
+ return left.after.map((value,i)=>{
+  const a=component(value,context),b=component(right.before[i],context);
   if(left.interpolation==='bezier'||right.interpolation==='bezier'){
    const t1=clamp(left.right_time?.[i]??0,0,gap),t2=clamp(gap+(right.left_time?.[i]??0),0,gap);
    let min=0,max=1;
@@ -90,7 +96,8 @@ export function sampleAnimation(keys,time){
    return cubic(a,a+(left.right_value?.[i]??0),b+(right.left_value?.[i]??0),b,(min+max)/2);
   }
   if(left.interpolation==='catmullrom'||right.interpolation==='catmullrom'){
-   const previous=keys[low-2]?.after[i]??2*a-b,next=keys[low+1]?.before[i]??2*b-a;
+   const previous=keys[low-2]?component(keys[low-2].after[i],context):2*a-b;
+   const next=keys[low+1]?component(keys[low+1].before[i],context):2*b-a;
    return cubic(a,a+(b-previous)/6,b-(next-a)/6,b,alpha);
   }
   return lerp(a,b,alpha);

@@ -47,8 +47,10 @@ const fixtureMap=mapService({
  displayRegion:(region,kind,navigation_id)=>send({kind,region,navigation_id,snapshot:viewSnapshots.get(region.snapshot_id)})
 });
 let job={request:{id:'qa-map',kind:'map'}},reply,view,sequence=0,barrierWait=null,modelReads=0,clipboardText='',selectionDelay=0,browseReads=0,fullscreen=false,sceneAckHold,detailWait,residencyFixture,previewHold;const captures=[],openedPackFolders=[],openedProjectFolders=[],desktopQueue=[];
+let editorState=null;
 const tileReads={started:0,completed:0,failed:0};
 const preparedTabs=[];
+let missingDraftRequests=0;
 const capacityProbe=Promise.withResolvers();
 let probedRenderer;
 const pickedDirectories=[path.join(fixture,'带空格的 存档'),null];
@@ -95,6 +97,12 @@ async function bridge(command,args){
  }
  if(command!=='workbench_call')throw Error('Unsupported fixture command '+command);
  const {tool,args:input={}}=args;
+ if(tool==='read_editor_state')return {key:'qa-editor',state:editorState};
+ if(tool==='save_editor_state'){
+  if(editorState&&editorState.updated_at>input.state.updated_at)return {saved:false};
+  editorState=structuredClone(input.state);
+  return {saved:true};
+ }
  if(tool==='recommend_build_sites')return fixtureMap.execute(tool,input);
  if(tool==='review_draft'&&draftFixture.has(input.draft_id)){
   assert.equal(input.draft_revision,draftFixture.get(input.draft_id).revision);
@@ -141,7 +149,7 @@ async function bridge(command,args){
   if(tool==='undo_draft'||tool==='redo_draft'){draftUndoRequests++;return d;}
   if(tool==='preview_draft'||tool==='prepare_tab_view'){
    if(tool==='preview_draft')draftPreviewArgs=input;
-   if(previewHold?.id===d.id){
+   if(previewHold?.id===d.id&&(!previewHold.tool||previewHold.tool===tool)){
     const held=previewHold;previewHold=undefined;
     held.started.resolve();await held.release.promise;
    }
@@ -176,7 +184,9 @@ async function bridge(command,args){
  if(tool==='list_captures')return [...captures,...await callTool(tool,input)];
  if(tool==='get_scene_view')return send({kind:'scene_view'});
  if(tool==='capture_current_view')return send({kind:'capture_viewport',width:input.width??1280,height:input.height??800});
- if((tool==='preview_draft'||tool==='prepare_tab_view')&&input.draft_id==='qa-missing-draft')throw Error('草稿已删除或不存在');
+ if((tool==='preview_draft'||tool==='prepare_tab_view')&&input.draft_id==='qa-missing-draft'){
+  missingDraftRequests++;throw Error('草稿已删除或不存在');
+ }
  if(tool==='commit_tab_view')return {committed:true};
  if(tool==='prepare_tab_view'){
   if(input.kind==='panorama')return {kind:'world_scene',scene:await callTool('world_scene_info'),view_id:input.view_id,label:input.label};
@@ -214,6 +224,66 @@ async function bridge(command,args){
  if(tool==='capture_map')return send({kind:'capture_map',width:input.width??1280,height:input.height??800,view:input.view??view??{x:0,z:0,scale:4,rotation:0},planning_revision:planner.read().revision});
  throw Error('UI QA forbids real project/world mutation: '+tool);
 }
+async function checkStaleDraftTab(page,localRegion){
+ const obsoleteDraft={...localRegion,id:'qa-stale-preview',source:'design_draft',draft_id:'qa-missing-draft',draft_revision:1,design_visible:true,label:'临时草稿标签'};
+ const staleTab=page.locator('#document-tabs [role="tab"]').filter({hasText:obsoleteDraft.label});
+ const displayFixture=region=>send({kind:'display',region,snapshot:local.snapshot});
+ await displayFixture(obsoleteDraft);
+ await displayFixture(localRegion);
+ const inactive=await send({kind:'draft_deleted',draft_id:obsoleteDraft.draft_id});
+ assert.equal(inactive.tab_closed,true);
+ assert.equal(await staleTab.count(),0);
+ assert.equal((await send({kind:'scene_view'})).region_id,localRegion.id);
+ await displayFixture(obsoleteDraft);
+ await page.waitForFunction(async id=>{
+  const {state}=await window.__TAURI_INTERNALS__.invoke('workbench_call',{tool:'read_editor_state'});
+  return state?.active==='draft:'+id;
+ },obsoleteDraft.draft_id);
+ const previous=missingDraftRequests;
+ await staleTab.click();
+ try{
+  await staleTab.waitFor({state:'detached',timeout:12000});
+ }catch(error){
+  const status=await page.locator('#status').textContent();
+  const active=await staleTab.getAttribute('aria-selected').catch(()=>null);
+  throw Error('失效标签未关闭 · '+JSON.stringify({status,active,prepareRequests:missingDraftRequests-previous}),{cause:error});
+ }
+ assert.ok(missingDraftRequests>previous);
+ assert.equal((await send({kind:'scene_view'})).mode,'map');
+ await page.waitForFunction(()=>document.querySelector('#status').textContent==='草稿已不存在，已关闭标签');
+ await page.waitForFunction(async id=>{
+  const {state}=await window.__TAURI_INTERNALS__.invoke('workbench_call',{tool:'read_editor_state'});
+  return state?.active===null&&!state.tabs.some(tab=>tab.region.draft_id===id);
+ },obsoleteDraft.draft_id);
+ return {obsoleteDraft,staleTab,displayFixture};
+}
+async function checkDraftDeletionDuringOpen(page,localRegion){
+ const id='qa-draft-open-race',label='加载期间删除的测试方案';
+ const state={...draftFixture.get('qa-independent'),id,label};
+ draftFixture.set(id,state);
+ const saved={...localRegion,id:'qa-open-race-preview',source:'design_draft',draft_id:id,draft_revision:state.revision,label};
+ const staleTab=page.locator('#document-tabs [role="tab"]').filter({hasText:label});
+ const held={id,tool:'prepare_tab_view',started:Promise.withResolvers(),release:Promise.withResolvers()};
+ try{
+  await send({kind:'display',region:saved,snapshot:local.snapshot});
+  previewHold=held;
+  await send({kind:'display',region:localRegion,snapshot:local.snapshot});
+  await staleTab.and(page.locator('[aria-selected="false"]')).waitFor({state:'visible'});
+  await staleTab.click();
+  await Promise.race([held.started.promise,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('草稿准备未进入受控等待')),8000);timer.unref();})]);
+  await staleTab.and(page.locator('[aria-busy="true"]')).waitFor({state:'visible',timeout:5000});
+  draftFixture.delete(id);
+  await send({kind:'draft_deleted',draft_id:id});
+  await staleTab.waitFor({state:'detached'});
+  assert.equal(await page.locator('#tab-loading').evaluate(el=>el.hidden),true,'已取消的草稿不应继续显示打开进度');
+ }finally{
+  held.release.resolve();
+  draftFixture.delete(id);
+  if(previewHold===held)previewHold=undefined;
+ }
+ assert.equal((await send({kind:'scene_view'})).region_id,localRegion.id);
+ assert.equal(await staleTab.count(),0);
+}
 const server=http.createServer(async(req,res)=>{
  try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/__bridge'){let body='';for await(const b of req)body+=b;const q=JSON.parse(body);let result;try{result={result:await bridge(q.command,q.args??{})};}catch(e){result={error:e.message};}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;}
  const file=path.resolve(PROJECT,'dist','.'+(url.pathname==='/'?'/index.html':url.pathname));if(!file.startsWith(path.join(PROJECT,'dist')+path.sep))throw Error('Invalid route');let bytes=fs.readFileSync(file);
@@ -226,6 +296,19 @@ workflow:try{
  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-networking']});
  const mapStarted=performance.now();
  const deviceScaleFactor=Number(process.env.TERRAWEAVE_QA_DPR??1.5),page=await browser.newPage({viewport:{width:1600,height:1000},deviceScaleFactor}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>window.__qaComplete>=1,{},{timeout:60000});if(reply?.ok!==true)throw Error(reply?.error??'Map failed to open');
+ if(process.argv.includes('--stale-draft-tab')){
+  const detail={...local.region,id:'qa-world-detail',transient:true};
+  const {obsoleteDraft,staleTab,displayFixture}=await checkStaleDraftTab(page,detail);
+  await displayFixture(obsoleteDraft);
+  const active=await send({kind:'draft_deleted',draft_id:obsoleteDraft.draft_id});
+  assert.equal(active.tab_closed,true);
+  assert.equal(await staleTab.count(),0);
+  assert.equal((await send({kind:'scene_view'})).mode,'map');
+  await checkDraftDeletionDuringOpen(page,detail);
+  assert.deepEqual(errors,[]);
+  console.log('失效草稿标签验收通过 · 后台关闭、激活时恢复、当前标签删除和加载期间删除');
+  break workflow;
+ }
  try{await page.waitForFunction(()=>document.querySelector('#map-loading').hidden,{},{timeout:90000});}
  catch(error){
   const loading=await page.locator('#map-loading').textContent();
@@ -823,20 +906,7 @@ workflow:try{
  const rendered=await send({kind:'capture',region:{...local.region,id:'qa-world-detail',transient:true},snapshot:local.snapshot,width:1024,height:768,angles:['north','isometric'],min_y:local.region.bounds[1],max_y:local.region.bounds[4],show_grid:false,show_selection:false,show_plans:true,display_mode:'scene'});assert.equal(reply.ok,true);assert.equal(rendered.images.length,2);assert.equal(rendered.planning_revision,planner.read().revision);for(const image of rendered.images){const bytes=fs.readFileSync(image.path);assert.equal(bytes.readUInt32BE(16),1024);assert.equal(bytes.readUInt32BE(20),768);}await boundsCheck();assert.deepEqual(errors,[]);
  const barrierSnapshot=structuredClone(local.snapshot),p=[local.region.bounds[0]+2,local.region.bounds[1]+4,local.region.bounds[2]];barrierSnapshot.blocks[p.join(',')]='minecraft:barrier';const barrierRequest={kind:'capture',region:{...local.region,id:'qa-barrier',snapshot_hash:snapshotHash(barrierSnapshot)},snapshot:barrierSnapshot,width:1024,height:768,angles:['north'],min_y:local.region.bounds[1],max_y:local.region.bounds[4],show_grid:false,show_selection:false,show_plans:false,display_mode:'scene'};
  const hiddenBarrier=await send({...barrierRequest,show_invisible:false}),shownBarrier=await send({...barrierRequest,show_invisible:true});assert.equal(reply.ok,true);assert.ok(!shownBarrier.unsupported_states.includes('minecraft:barrier'));assert.notDeepEqual(fs.readFileSync(hiddenBarrier.images[0].path),fs.readFileSync(shownBarrier.images[0].path));fs.copyFileSync(shownBarrier.images[0].path,path.join(out,'barrier-helper.png'));assert.deepEqual(errors,[]);
- const obsoleteDraft={...localRegion,id:'qa-stale-preview',source:'design_draft',draft_id:'qa-missing-draft',draft_revision:1,design_visible:true,label:'临时草稿标签'};
- const staleTab=page.locator('#document-tabs [role="tab"]').filter({hasText:obsoleteDraft.label});
- const displayFixture=region=>send({kind:'display',region,snapshot:local.snapshot});
- await displayFixture(obsoleteDraft);
- await displayFixture(localRegion);
- const inactive=await send({kind:'draft_deleted',draft_id:obsoleteDraft.draft_id});
- assert.equal(inactive.tab_closed,true);
- assert.equal(await staleTab.count(),0);
- assert.equal((await send({kind:'scene_view'})).region_id,localRegion.id);
- await displayFixture(obsoleteDraft);
- await staleTab.click();
- await page.waitForFunction(()=>document.querySelector('#status').textContent==='草稿已不存在，已关闭标签');
- assert.equal(await staleTab.count(),0);
- assert.equal((await send({kind:'scene_view'})).mode,'map');
+ const {obsoleteDraft,staleTab,displayFixture}=await checkStaleDraftTab(page,localRegion);
  const independent=page.locator('[data-draft-id="qa-independent"]'),attached=page.locator('[data-draft-id="qa-attached"]');
  const draftMenu=name=>page.getByRole('menuitem',{name,exact:true});
  await attached.click({button:'right'});

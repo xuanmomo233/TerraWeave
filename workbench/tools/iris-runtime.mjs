@@ -6,6 +6,7 @@ import {volumeSceneInfo} from './world-volume.mjs';
 import {readLevelNbt,readWorldChunk,worldIndex} from './world-surface.mjs';
 import {baselineMinecraft,supportedMinecraft} from '../minecraft-version.js';
 import {assetRoots} from './render-packs.mjs';
+import {vanillaBiomeEffects} from './vanilla-assets.mjs';
 
 const aliases={gcolor:0,gdepth:1,gnormal:2,composite:3,gaux1:4,gaux2:5,gaux3:6,gaux4:7};
 function attachment(name){
@@ -81,7 +82,7 @@ function computeSchedule(source){
  return {groups:groups.length?groups:undefined,relative:relative.length?relative:[1,1]};
 }
 
-function customInputs(assets,archive,file,props,minecraft){
+function customInputs(assets,archive,file,props,minecraft,project){
  const images=[],textures=[],storage=[];
  const issues=[];
  for(const [key,value] of props){
@@ -119,7 +120,7 @@ function customInputs(assets,archive,file,props,minecraft){
    const [namespace,resource]=name.split(':');
    const snapshot=file+'.inputs';
    const vanilla=minecraft===baselineMinecraft?assets:path.join(assets,'vanilla',minecraft);
-   const dirs=namespace==='minecraft'?[...assetRoots(assets),vanilla]:[path.join(snapshot,'assets')];
+   const dirs=namespace==='minecraft'?[...assetRoots(assets,project),vanilla]:[path.join(snapshot,'assets')];
    for(const dir of dirs){
     if(!fs.existsSync(dir))continue;
     const root=fs.realpathSync(dir),candidate=path.join(root,namespace,resource);
@@ -135,7 +136,7 @@ function customInputs(assets,archive,file,props,minecraft){
  return {images,textures,storage,issues};
 }
 
-export function nativeIrisSources(assets,id,minecraft=baselineMinecraft){
+export function nativeIrisSources(assets,id,minecraft=baselineMinecraft,project=assets){
  if(typeof id!=='string'||!id.toLowerCase().endsWith('.zip')||/[\\/:]/.test(id)||id==='..')throw Error('无效的原版光影文件');
  if(!supportedMinecraft(minecraft))throw Error('无法为存档版本生成光影宏');
  const [major,minor,patch=0]=minecraft.split('.').map(Number);
@@ -145,9 +146,9 @@ export function nativeIrisSources(assets,id,minecraft=baselineMinecraft){
  const archive=readIrisArchive(file),programs=[],formats=Array(16).fill('RGBA8'),persistent=new Set();
  const overrides=readOverrides(file);
  const props=archive.files.get('shaders/shaders.properties')?.toString('utf8')??'';
- const inputs=customInputs(assets,archive,file,properties(props),minecraft);
+ const inputs=customInputs(assets,archive,file,properties(props),minecraft,project);
  const settings=applyOverrides((archive.files.get('shaders/shaders.settings')?.toString('utf8')??'').replaceAll('\r\n','\n'),overrides);
- const value=(source,name,backup)=>Number(new RegExp('\\b'+name+'\\s*=\\s*(-?[0-9.]+)\\s*;').exec(source)?.[1]??backup);
+ const value=(source,name,backup)=>Number(new RegExp('\\b'+name+'\\s*=\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)[fF]?\\s*;').exec(source)?.[1]??backup);
  let attachmentCount=8;
  const load=stage=>{
   const source=normalizeShaderHeader(applyOverrides(archive.expand(stage),overrides));
@@ -191,6 +192,8 @@ export function nativeIrisSources(assets,id,minecraft=baselineMinecraft){
  const pack={name:id,hash,archive_sha256:archive.hash,programs,...inputs,formats:formats.slice(0,attachmentCount),persistent:[...persistent],
   shadow_size:value(shaders,'shadowMapResolution',1024),noise_size:value(shaders,'noiseTextureResolution',256),
   shadow_translucent:!/^shadowTranslucent=false/m.test(props),
+  eye_half_life:value(shaders,'eyeBrightnessHalflife',10),
+  wetness_half_life:value(shaders,'wetnessHalflife',600),dryness_half_life:value(shaders,'drynessHalflife',200),
   shadow_distance:value(shaders,'shadowDistance',80),sun_path_rotation:value(shaders,'sunPathRotation',0),
   block_rules:blockRules(archive.files.get('shaders/block.properties')?.toString('utf8')??'')};
  return pack;
@@ -222,20 +225,25 @@ export function savedIrisInputs(volumeCache,{revision,environment_revision,chunk
  if(!Array.isArray(positions)||positions.length>2000||
   positions.some(p=>!Array.isArray(p)||p.length<2||p.slice(0,2).some(n=>!Number.isSafeInteger(n)||Math.abs(n)>1875000)))throw Error('光影区块请求无效');
  const modern=index.data_version>=4786;
- const weather=modern?readLevelNbt(path.join(index.directory,'dimensions/minecraft/overworld/data/minecraft/weather.dat'))?.data:
-  readLevelNbt(path.join(index.directory,'level.dat'))?.Data;
+ const weather=modern?(index.weather_file&&readLevelNbt(index.weather_file)?.data):
+  (index.level_file&&readLevelNbt(index.level_file)?.Data);
+ const seed=weather?.WorldGenSettings?.seed;
+ const seedBytes=typeof seed==='bigint'?Buffer.alloc(8):null;
+ if(seedBytes)seedBytes.writeBigInt64LE(seed);
  const chips=[];
  for(const [cx,cz] of positions){
-  const n=readWorldChunk(cx,cz,index.directory);if(!n)continue;
+  const n=readWorldChunk(cx,cz,index);if(!n)continue;
   const height=n.Heightmaps?.WORLD_SURFACE??n.Heightmaps?.MOTION_BLOCKING;
   const sections=(n.sections??[]).map(s=>{
    const palette=s.biomes?.palette??[],bits=Math.max(1,Math.ceil(Math.log2(palette.length)));
    return {y:s.Y,block:s.BlockLight?.toString('base64'),sky:s.SkyLight?.toString('base64'),
     biomes:palette.length?Array.from({length:64},(_,i)=>palette[packed(s.biomes.data,i,bits)]??palette[0]):[]};
   });
-  chips.push({x:cx,z:cz,top:height?Array.from({length:256},(_,i)=>packed(height,i,9)-64):null,sections});
+  chips.push({x:cx,z:cz,top:height?Array.from({length:256},(_,i)=>packed(height,i,9)+index.min_y):null,sections});
  }
  if(worldIndex().environment_revision!==index.environment_revision)throw Error('读取光照时存档已变化，请刷新预览');
  return {world_uuid:index.world_uuid,world_revision:index.revision,environment_revision:index.environment_revision,day_time:index.day_time,moon_phase:index.moon_phase,
-  raining:!!weather?.raining,thundering:!!weather?.thundering,chunks:chips};
+  raining:!!weather?.raining,thundering:!!weather?.thundering,min_y:index.min_y,
+  biome_zoom_seed:seedBytes?createHash('sha256').update(seedBytes).digest().readBigInt64LE().toString():undefined,
+  biome_effects:index.minecraft===baselineMinecraft?vanillaBiomeEffects():undefined,chunks:chips};
 }

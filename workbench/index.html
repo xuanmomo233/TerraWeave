@@ -175,6 +175,7 @@
  </div>
  <label for="scene-lighting-effect">光影效果</label>
  <select id="scene-lighting-effect"><option value="workbench">工坊光照</option><option value="pack">使用已选光影包</option></select>
+ <label class="checkbox"><input id="scene-lighting-low-power" type="checkbox">低配光影预览</label>
  <label class="checkbox" id="scene-night-vision-label"><input id="scene-night-vision" type="checkbox">夜视</label>
  <button type="button" id="scene-lighting-packs">光影包设置</button>
  <p id="scene-lighting-source" class="hint"></p>
@@ -183,6 +184,7 @@
 <dialog id="help-dialog" aria-labelledby="help-title"><h2 id="help-title" tabindex="-1" autofocus>编辑器操作</h2><div id="shortcut-help" role="region" aria-label="快捷键与操作说明" tabindex="0"></div><div class="dialog-actions"><button id="close-help">关闭</button></div></dialog>
 <dialog id="render-settings-dialog">
  <h2>渲染设置</h2>
+ <p class="hint">材质包和光影包文件可供多个工程使用。启用配置保存在当前工程。</p>
  <div class="render-pack-heading">
   <strong>材质包</strong>
   <button id="open-resourcepacks" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>打开材质包文件夹</button>
@@ -199,7 +201,7 @@
   <ul id="shader-compatibility-list"></ul>
  </details>
  <p id="render-settings-error" role="status"></p>
- <div class="dialog-actions"><button id="render-settings-close">关闭</button><button id="render-settings-save" class="accent">应用</button></div>
+ <div class="dialog-actions"><button id="release-gpu-cache" type="button" title="返回地图，再打开三维时重新加载">释放显卡缓存</button><button id="render-settings-close">关闭</button><button id="render-settings-save" class="accent">应用</button></div>
 </dialog>
 <dialog id="locate-position-dialog">
  <form id="locate-position-form">
@@ -276,10 +278,11 @@
   <div id="create-project-path-field" class="folder-field" hidden>
    <label for="create-project-path">存档目录</label>
    <div class="folder-picker">
-    <input id="create-project-path" type="text" placeholder="包含 level.dat 的存档根目录" aria-describedby="project-source-note">
+    <input id="create-project-path" type="text" placeholder="存档根目录或 .mca 区块目录" aria-describedby="project-source-note">
     <button type="button" data-world-folder-for="create-project-path" aria-label="浏览存档目录">浏览…</button>
    </div>
-   <p class="hint" id="project-source-note">读取这个目录里的存档，规划和草稿保存在独立工程中。</p>
+   <label>维度<select id="create-project-dimension"><option value="">自动识别</option><option value="minecraft:overworld">主世界</option><option value="minecraft:the_nether">下界</option><option value="minecraft:the_end">末地</option></select></label>
+   <p class="hint" id="project-source-note">区块目录可直接读取。目录名无法识别维度时，请手动选择。</p>
   </div>
   <p id="create-project-error" role="alert"></p>
   <div class="dialog-actions">
@@ -342,10 +345,11 @@
   <div class="folder-field">
    <label for="world-source-path">存档目录</label>
    <div class="folder-picker">
-    <input id="world-source-path" type="text" placeholder="包含 level.dat 的存档根目录" required autofocus>
+    <input id="world-source-path" type="text" placeholder="存档根目录或 .mca 区块目录" required autofocus>
     <button type="button" data-world-folder-for="world-source-path" aria-label="浏览存档目录">浏览…</button>
    </div>
   </div>
+  <label>维度<select id="world-source-dimension"><option value="">自动识别</option><option value="minecraft:overworld">主世界</option><option value="minecraft:the_nether">下界</option><option value="minecraft:the_end">末地</option></select></label>
   <p class="hint">工作台从原目录读取存档。工程文件、草稿和预览缓存保存在工程目录。</p>
   <label class="checkbox" id="world-source-relocate-label"><input id="world-source-relocate" type="checkbox">这是迁移后的同一个存档</label>
   <p id="world-source-error" role="alert"></p>

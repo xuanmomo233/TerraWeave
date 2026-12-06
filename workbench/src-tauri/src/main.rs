@@ -7,18 +7,29 @@ mod clipboard;
 #[cfg(windows)] mod iris_context;
 #[cfg(windows)] mod iris_pack;
 #[cfg(windows)] mod iris_mesh;
+#[cfg(windows)] mod iris_lighting;
 #[cfg(windows)] mod iris_pipeline;
 #[cfg(windows)] mod iris_native;
 #[cfg(not(windows))] mod iris_native {
  use serde_json::Value;
  const MESSAGE:&str="此平台尚未提供原版光影的 OpenGL 后端";
  #[tauri::command] pub async fn iris_check_pack(pack:Value)->Result<Value,String>{drop(pack);Err(MESSAGE.into())}
- #[tauri::command] pub async fn iris_prepare(pack:Value,scene:Value)->Result<Value,String>{drop((pack,scene));Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_prepare(pack:Value,scene:Value,batched:Option<bool>)->Result<Value,String>{let _=(pack,scene,batched);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_capture_batch(source:Value)->Result<(),String>{drop(source);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_end_capture()->Result<(),String>{Err(MESSAGE.into())}
  #[tauri::command] pub async fn iris_draw(frame:Value)->Result<Value,String>{drop(frame);Err(MESSAGE.into())}
+ #[tauri::command] pub fn iris_begin_preview(token:String,pack_hash:String,scene:Value){let _=(token,pack_hash,scene);}
+ #[tauri::command] pub fn iris_preview_part(token:String,models:Option<Value>,batches:Option<Value>,light:Option<Value>)->bool{let _=(token,models,batches,light);false}
+ #[tauri::command] pub async fn iris_stage_preview(token:String,eye:[f32;3])->Result<bool,String>{let _=(token,eye);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_upload_preview(token:String)->Result<Option<bool>,String>{drop(token);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_activate_preview(token:String)->Result<bool,String>{drop(token);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_discard_preview(token:String)->Result<(),String>{drop(token);Err(MESSAGE.into())}
+ #[tauri::command] pub fn iris_preview_buffer(token:String)->bool{drop(token);false}
  #[tauri::command] pub async fn iris_report()->Result<Value,String>{Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_release_gpu()->Result<(),String>{Ok(())}
 }
 use base64::{engine::general_purpose::STANDARD,Engine};
-use std::{fs,path::Path};
+use std::{fs,io::ErrorKind,path::Path};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -29,29 +40,51 @@ fn bounded(root:&Path,name:&str,max:u64)->Result<Vec<u8>,String>{
  fs::read(file).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn read_asset(name:String,minecraft:Option<String>,include_animation:Option<bool>)->Result<String,String>{
+fn read_asset(name:String,minecraft:Option<String>,include_animation:Option<bool>,project_epoch:u64)->Result<String,String>{
+ let root=workbench::page_root(project_epoch)?;
+ read_project_asset(&workbench::project().join("assets"),&root,&name,minecraft.as_deref(),include_animation)
+}
+fn render_roots(assets:&Path,project:&Path)->Result<Vec<String>,String>{
+ for dir in [project,assets] {
+  match fs::read(dir.join("render-settings.json")){
+   Ok(bytes)=>{
+    let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+    if value.is_null(){continue}
+    if let Some(roots)=value["roots"].as_array(){
+     return Ok(roots.iter().filter_map(|r|r.as_str().map(str::to_owned)).collect())
+    }
+    break;
+   }
+   Err(e) if e.kind()==ErrorKind::NotFound=>continue,
+   Err(e)=>return Err(e.to_string()),
+  }
+ }
+ Ok(vec!["liuyun-textures".into()])
+}
+fn read_project_asset(assets:&Path,project:&Path,name:&str,minecraft:Option<&str>,include_animation:Option<bool>)->Result<String,String>{
  let allowed=((name.starts_with("minecraft/models/")||name.starts_with("minecraft/blockstates/"))&&name.ends_with(".json"))||(name.starts_with("minecraft/textures/")&&name.ends_with(".png"));
  if !allowed{return Err("Unsupported asset type".into())}
- let assets=workbench::project().join("assets");
- let settings=fs::read(assets.join("render-settings.json")).ok().and_then(|data|serde_json::from_slice::<serde_json::Value>(&data).ok());
- let overlay=if let Some(roots)=settings.as_ref().and_then(|s|s["roots"].as_array()){
-  roots.iter().rev().filter_map(|r|r.as_str()).find_map(|r|{
-   if !(r.starts_with("resourcepacks/")||r.starts_with("render-pack-cache/")){return None;}
+ let overlay=render_roots(assets,project)?.iter().rev().find_map(|r|{
+   let parts=r.split('/').collect::<Vec<_>>();
+   let allowed=match parts.as_slice(){
+    ["liuyun-textures"]=>name.starts_with("minecraft/textures/block/"),
+    ["render-pack-cache",digest]=>digest.len()==64&&digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)),
+    ["resourcepacks",folder,"assets"]=>!matches!(*folder,""|"."|"..")&&!folder.chars().any(|c|c.is_control()||"\\:<>|?*".contains(c)),
+    _=>false,
+   };
+   if !allowed{return None}
    let root=assets.join(r).canonicalize().ok()?;
-   if !root.starts_with(assets.canonicalize().ok()?){return None;}
-   bounded(&root,&name,2_000_000).ok().map(|bytes|(bytes,root))
-  })
- }else if name.starts_with("minecraft/textures/block/"){
-  let root=assets.join("liuyun-textures");
-  bounded(&root,&name,2_000_000).ok().map(|bytes|(bytes,root))
- }else{None};
- let version=minecraft.as_deref().unwrap_or("1.20.1");
+   let base=assets.canonicalize().ok()?;
+   if root==base||!root.starts_with(base){return None}
+   bounded(&root,name,2_000_000).ok().map(|bytes|(bytes,root))
+ });
+ let version=minecraft.unwrap_or("1.20.1");
  if version.len()>12||!matches!(version.split('.').count(),2|3)
   ||!version.split('.').all(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())){
   return Err("Invalid Minecraft version".into());
  }
- let vanilla=if version=="1.20.1"{assets}else{assets.join("vanilla").join(version)};
- let (bytes,texture_root)=match overlay{Some(entry)=>entry,None=>(bounded(&vanilla,&name,2_000_000)
+ let vanilla=if version=="1.20.1"{assets.to_path_buf()}else{assets.join("vanilla").join(version)};
+ let (bytes,texture_root)=match overlay{Some(entry)=>entry,None=>(bounded(&vanilla,name,2_000_000)
   .or_else(|error|if name=="minecraft/textures/entity/banner_base.png" {
       bounded(&vanilla,"minecraft/textures/entity/banner/banner_base.png",2_000_000)
   }else{Err(error)})?,vanilla)};
@@ -163,9 +196,9 @@ fn main(){
  tauri::Builder::default().plugin(tauri_plugin_dialog::init()).setup(|app|{
   if let Some(window)=app.get_webview_window("main"){workbench::monitor_window(window);}
   Ok(())
- }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_draw,iris_native::iris_report,read_asset,open_pack_folder,open_project_folder,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
+ }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_capture_batch,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
 }
 #[cfg(test)]mod tests{
  use super::*;
- #[test]fn assets_remain_local(){assert!(bounded(Path::new("."),"../secret",10).is_err());assert!(read_asset("minecraft/../../secret.png".into(),None,None).is_err());assert!(read_asset("minecraft/textures/block/stone.png".into(),Some("..".into()),None).is_err());}
+ #[test]fn assets_remain_local(){let root=Path::new(".");assert!(bounded(root,"../secret",10).is_err());assert!(read_project_asset(root,root,"minecraft/../../secret.png",None,None).is_err());assert!(read_project_asset(root,root,"minecraft/textures/block/stone.png",Some(".."),None).is_err());}
 }

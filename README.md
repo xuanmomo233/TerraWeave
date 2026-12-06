@@ -10,15 +10,15 @@
 
 ## 下载
 
-当前桌面版本 [v0.7.12](https://github.com/xuanmomo233/TerraWeave/releases/tag/v0.7.12)。
+当前桌面版本 [v1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.0.0)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.12/TerraWeave-0.7.12-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v0.7.12/TerraWeave-0.7.12-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.0.0/TerraWeave-1.0.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.0.0/TerraWeave-1.0.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
 | [TerraWeave.jar 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.2.0/TerraWeave.jar) | 所有已验收的 Paper 版本共用同一份 JAR |
 
-v0.7.12 扩展了 MCP 的材质包、光影包和视图控制。视角移动加载新图块时会保留上一帧光影，光影预览和截图都由光影包计算夜视效果。此版本还加入了地形生成、建筑选址与草稿验收工具。需要向 Paper 写入方块时可使用 TerraWeave 插件 1.2.0。
+v1.0.0 改进了大场景光影预览和导出，新增低配预览、图块增量上传和显卡缓存释放。可直接读取 .mca 区块目录，并在主世界、下界与末地之间选择。材质包和光影包配置按工程保存，截图工具支持仅返回路径与元数据。
 
 ## 许可证与合作
 
@@ -28,7 +28,9 @@ v0.7.12 扩展了 MCP 的材质包、光影包和视图控制。视角移动加�
 
 Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`。也可运行安装包，选择 English 或简体中文以及安装目录，再从开始菜单启动。两个发行包均内置工作台所用的 Node.js 运行时。
 
-从「文件 → 世界存档来源」选择含 `level.dat` 的 Java 版存档根目录。工作台识别传统主世界区块目录和 26.1 起的 `dimensions/minecraft/overworld/region`，首次进入三维时按存档版本准备 Mojang 原版模型和贴图。资源缓存后可离线使用。
+从「文件 → 世界存档来源」选择 Java 版存档根目录或直接选择放有 `.mca` 的文件夹。裸区块目录会用区块里的 DataVersion 推断预览资源版本，存档时间等缺失的元数据保留为未知。工坊直接读取原文件夹。首次进入三维时会准备对应版本的 Mojang 原版模型和贴图，缓存后可离线使用。
+
+在存档来源或新建工程中可以选择主世界、下界和末地。工坊识别 Java 版的 `region`、`DIM-1`、`DIM1` 和 26.1 起的 `dimensions/minecraft` 布局，也可从旧版 Paper 的同名拆分世界读取对应维度。裸区块目录名无法识别维度时，可手动指定。每个维度使用独立的工程身份。下界和末地使用工坊环境光，下界内部可通过地图 Y 切片查看。
 
 点击标题栏的工程名称，或使用「文件 → 切换工程」。新工程可从空白规划、虚空世界或已有存档开始。「切换到此工程」会在当前窗口载入目标存档及其工程会话。「新窗口打开」用于同时操作多个工程。若目标工程已有窗口，可点「显示窗口」返回该窗口。每个工程独立保存规划、草稿和视图。
 
@@ -42,7 +44,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 ## Blockbench 模型与动画
 
-从「文件 → 模型库」导入 Blockbench 4.x 或 5.x 的 `.bbmodel`。支持立方体、多边形网格、分组枢轴和嵌入或同目录 PNG。动画下拉框可播放模型的数值位置、旋转和缩放关键帧，支持线性、阶梯、Catmull–Rom 和贝塞尔曲线。导入时会提示表达式、效果轨道和需要特殊骨骼求值的轨道。
+从「文件 → 模型库」导入 Blockbench 4.x 或 5.x 的 `.bbmodel`。支持立方体、多边形网格、分组枢轴和嵌入或同目录 PNG。动画下拉框可播放位置、旋转和缩放关键帧，支持线性、阶梯、Catmull–Rom 和贝塞尔曲线。关键帧可用 MoLang 的动画时间、数学函数和变量驱动。依赖游戏实体状态的表达式、效果轨道和特殊骨骼求值会显示提示。已有工程模型会从留存的 `.bbmodel` 恢复可播放的表达式轨道。
 
 选择一个模型和动画，填写世界 X、Y、Z、朝向与缩放，然后添加摆件。也可先在三维中选择方块，再用其顶面中心放置模型原点。摆件可以关联规划，随该规划及其图层显隐。模型原文件、贴图副本和摆件保存在工程的 `models` 目录并随工程备份。摆件可用于工坊三维构图和截图。游戏端使用需要匹配的资源包和模型部署。
 
@@ -54,7 +56,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 - `drafts/`、`history/`、`captures/`：设计草稿、实际世界修改记录、保存的预览图。
 - `test-server/`：Paper 1.20.1 测试服。Java 1.20.1 客户端连接 `127.0.0.1:25573`。
 
-离线读取器支持 [1.20.1 至 26.3 的 23 个 Java 正式版](workbench/minecraft-version.js)的主世界存档，支持 GZIP、Deflate、无压缩、LZ4 和外置区块。26.3 存档中的紧凑方块调色板会按该版本的默认方块状态解码。实景验收覆盖现有 1.20.1 地图、26.2 出图样例和 26.3 正式版生成的世界。开发工程可通过 `TERRAWEAVE_STATE` 指向独立工程目录。移动程序时保留 `tools` 和 `assets`，并更新本机的 MCP 路径。
+离线读取器支持 [1.20.1 至 26.3 的 23 个 Java 正式版](workbench/minecraft-version.js)的 Anvil 区块，支持 GZIP、Deflate、无压缩、LZ4 和外置区块。26.3 存档中的紧凑方块调色板会按该版本的默认方块状态解码。实景验收覆盖现有 1.20.1 地图、26.2 出图样例和 26.3 正式版生成的世界。开发工程可通过 `TERRAWEAVE_STATE` 指向独立工程目录。移动程序时保留 `tools` 和 `assets`，并更新本机的 MCP 路径。
 
 ## 编辑器操作
 
@@ -81,7 +83,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 「滚轮灵敏度」默认 20%，独立于 WASD 移动速度；可在右侧调整为 1%–100%，设置会保留。自由相机前后移动、环绕缩放和二维地图缩放都限制单次滚动幅度，避免鼠标或触控板的大幅输入造成视角跳跃。
 
-全景三维提示「部分实景图块未驻留」时，点「完整预览」可分批绘制整个存档的实景。相机按钮保存当前视角，按同样的方式补齐画面里的图块。启用光影时，超出单次绘制预算的全景预览使用工坊实景光照。
+全景三维提示「部分实景图块未驻留」时，点「完整预览」可分批绘制实景。相机按钮保存当前视角，按同样的方式补齐画面里的图块。启用光影时，各批共享阴影图与深度缓冲，整个画面使用当前光影包合成一次。
 
 窗口失焦会停止移动和转头。取消区域拖拽会恢复原边界。关闭最后一个三维文档会返回地图总览。截图时相机暂时锁定，结束后恢复视角。从局部实机视图导出全景图片后，也会回到原来的文档和位置。
 
@@ -125,10 +127,10 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 - 总览与导航：`world_map_info`、`world_map_tile`、`world_surface_at`、`open_map`、`browse_world`、`open_plan_detail`。
 - 全景三维：`world_scene_info`、`world_model_tile`、`open_world_scene`、`get_scene_view`、`capture_world_scene`、`inspect_captured_scene`。`get_scene_view` 读取用户当前相机；`capture_world_scene` 未指定角度时保存当前视角。全景及精细窗口截图均支持 `show_invisible` 控制屏障图标。`world_volume_tile` 仅作为粗体块空间分析接口，不用于实景画面。
-- 当前三维视图可用 `set_scene_camera` 设置世界坐标 `position` 和 `target`，并用 `expected_view_id` 校验当前标签。`get_scene_lighting` 读取预览设置、光影状态和实际显示帧的夜视状态。`set_scene_lighting` 按需设置 `day_time`、`pack` 和 `night_vision`，其中 `day_time: null` 恢复跟随存档时间。
-- `render_settings` 列出已安装的材质包和光影包。`set_resource_packs` 按从低到高的优先级应用 `pack_order`，空列表恢复原版材质。`set_shader_pack` 选择光影包 ID 或 `off`，`get_render_state` 核对桌面窗口实际加载的配置。
+- 当前三维视图可用 `set_scene_camera` 设置世界坐标 `position` 和 `target`，并用 `expected_view_id` 校验当前标签。`get_scene_lighting` 可读取光影状态、当前帧分辨率和光影场景准备次数。`set_scene_lighting` 支持 `day_time`、`pack`、`night_vision` 和 `low_power`，其中 `day_time: null` 恢复跟随存档时间。「场景光照 → 低配光影预览」也可以按工程切换。开启后，移动期间复用容量允许的已载入模型，按镜头裁剪不透明地形。停稳后补载附近图块并恢复清晰画面。截图按指定尺寸和光影包的原始阴影分辨率导出。
+- `render_settings` 列出安装的材质包和光影包。包文件可共用，启用的材质包顺序和光影包按工程保存。`set_resource_packs` 按从低到高的优先级应用 `pack_order`，空列表恢复原版材质。`set_shader_pack` 选择光影包 ID 或 `off`，`get_render_state` 核对当前工程窗口实际加载的配置。
 - `set_map_view` 立即打开指定中心、缩放、旋转和切片的地图。`set_scene_options` 控制三维预览模式、规划叠加、屏障标识，以及局部窗口的高度范围、网格和选区框。用 `get_scene_view` 读取当前视图选项和局部窗口高度范围。
-- `capture_current_view` 保存当前三维画面。传入 `include_image: false` 时，工具只返回截图的文件路径和元数据。
+- `capture_map`、`capture_world_scene`、`capture_views` 和 `capture_current_view` 均支持 `include_image: false`。PNG 仍保存在工程里，工具只返回文件路径和元数据。
 - 规划：`planning_state`、`create_layer`、`update_layer`、`save_plan`、`select_plan`、`inspect_plan`、`delete_plan`、`delete_layer`、`undo_plan`、`redo_plan`。
 - 已有局部数据：`list_regions`、`open_region`、`refresh_region`。`entity_id` 是稳定对象 ID，`id` 是具体保留版本；局部窗口大小属于渲染实现，不限制地图规划。
 - 精确讨论：`inspect_region`、`read_region_blocks`；有意义的旧版本用 `save_checkpoint` 固定。
@@ -139,7 +141,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 全景来自已保存的完整区块，使用实际方块状态、模型和贴图。F5 重新读取已经落盘的存档。水面隐藏相邻水方块之间的内部面，共享边界高度，并使用实际水贴图。当前世界中的甘蔗、竹子、炼药锅水面、箱子和旗帜均有渲染路径。
 
-告示牌可以从存档显示两面文字、染色与发光标记。旗帜按存档顺序绘制原版图案，选择容器时可以查看名称、槽位和物品数量。尚未生成的战利品保持待生成状态。实体动画、定制旗帜图案和透明排序仍可能与 Minecraft 不同。未知地形保持未知。预览和规划保存在工程内，实际施工由独立写入链路执行。
+告示牌可以从存档显示两面文字、染色与发光标记。旗帜按存档顺序绘制原版图案，选择容器时可以查看名称、槽位和物品数量。尚未生成的战利品保持待生成状态。透明方块随镜头按距离从远到近绘制，预览和截图使用相同的排序逻辑。基础渲染的夜视按 Minecraft 版本调整环境光，使用光影包时由光影包决定效果。实体动画、定制旗帜图案和复杂透明交叠仍可能与 Minecraft 不同。未知地形保持未知。预览和规划保存在工程内，实际施工由独立写入链路执行。
 
 ## 独立写入链路
 
@@ -155,7 +157,13 @@ TerraWeave 插件 1.2.0 在 Paper 1.20.1 至 26.3 范围内通过了 20 个官�
 
 在 Windows 工作台的「视图 → 渲染设置」选择光影目录中的原版 ZIP。BSL v8.4 与 Sildur’s Vibrant High v1.51 已在存档场景出图。计算管线使用 OpenGL 4.3，支持 `.csh`、固定或按画面尺寸计算的工作组、二维图像及存储缓冲。可以在光影目录放置同名 `.zip.txt`，按行写入 `选项名=值`，再应用光影。
 
+「渲染设置 → 释放显卡缓存」会返回地图并释放三维和光影资源。工程标签继续保留，再次打开三维时按需加载。MCP 可用 `release_gpu_cache` 执行相同操作。
+
 支持光影包声明的 PNG 纹理。若包声明了模组命名空间的纹理，例如 `fixture_mod:textures/probe.png`，可将导出的 PNG 放在 `shaderpacks/光影包.zip.inputs/assets/fixture_mod/textures/probe.png`。依赖 Distant Horizons 或 Voxy 的实时几何、模组帧缓冲或其他专用输入的包仍需对应数据适配。工作台按包的必需功能报告兼容问题。
+
+Java 1.20.1 主世界的离线光影使用原版计算规则生成 16 × 16 光照表，并从该版本的生物群系数据计算天空和雾色。对应亮度默认 50%，空气雾色使用 12 区块视距作为参考。水下跨生物群系时按 5 秒插值，岩浆和细雪使用各自的雾色。火把光照表以 20 Hz 更新，离线预览和截图使用可重复的随机序列。
+
+Java 1.20.1 的三维预览与截图会绘制盔甲架，并重建火把、营火、火焰与气泡柱等持续粒子。盔甲架的姿态来自同维度的 `entities/*.mca`，粒子来自显示中的方块状态。截图元数据会记录这两类内容的数量。战斗和爆炸等即时粒子需要相应的事件记录。
 
 ## 开发
 

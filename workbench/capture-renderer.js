@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {sortTransparentScene} from './transparent-sort.js';
 
 const directions={north:[0,.25,-1],south:[0,.25,1],east:[1,.25,0],west:[-1,.25,0],top:[0,1,0],isometric:[1,.8,-1]};
 export function captureCamera(width,height,origin,bounds,{name,position,target,up,fov=50}){
@@ -26,6 +27,7 @@ export function renderCapture(renderer,scene,camera,width,height){
  const previous=renderer.getRenderTarget();
  try{
   renderer.setRenderTarget(target);
+  sortTransparentScene(scene,camera);
   renderer.render(scene,camera);
   return readCapture(renderer,target);
  }finally{
@@ -54,6 +56,7 @@ export function paintCaptureBatch(renderer,scene,views,clear){
   for(const view of views){
    renderer.setRenderTarget(view.buffer);
    if(clear){renderer.setClearColor(background,1);renderer.clear(true,true,true);}
+   sortTransparentScene(scene,view.camera);
    renderer.render(scene,view.camera);
   }
  }finally{

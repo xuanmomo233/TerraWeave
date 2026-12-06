@@ -17,6 +17,15 @@ const available = destination => {
 };
 const preparing=new Map();
 const retryMetadataAfter=new Map();
+const biomeProfile=path.join(assets,'minecraft','.biome-rendering-1.20.1.json');
+const biomeEntry=/^data\/minecraft\/worldgen\/biome\/([a-z0-9_]+)\.json$/;
+let cachedBiomes;
+
+export function vanillaBiomeEffects(){
+ if(cachedBiomes)return cachedBiomes;
+ try{return cachedBiomes=JSON.parse(fs.readFileSync(biomeProfile,'utf8'));}
+ catch(error){if(error.code!=='ENOENT')throw error;}
+}
 
 async function versionDownload(version,signal){
  if(version===baselineMinecraft)return {sha1,size,url};
@@ -57,13 +66,21 @@ export async function ensureVanillaAssets(version=baselineMinecraft) {
  if(!supportedMinecraft(version))throw Error('不支持的原版资源版本：'+version);
  const parent=version===baselineMinecraft?assets:path.join(assets,'vanilla',version),destination=path.join(parent,'minecraft');
  const existing=available(destination),marker=path.join(destination,'.animation-metadata');
- if(existing&&(fs.existsSync(marker)||Date.now()<(retryMetadataAfter.get(version)??0)))return;
+ const needsBiomes=version===baselineMinecraft&&!fs.existsSync(biomeProfile);
+ if(existing&&(fs.existsSync(marker)&&!needsBiomes||Date.now()<(retryMetadataAfter.get(version)??0)))return;
  if (preparing.has(version)) return preparing.get(version);
  const job = (async () => {
   const staging = path.join(assets, '.vanilla-' + randomUUID());
   try {
    const bytes = await vanillaArchive(version,AbortSignal.timeout(existing?8000:90000));
-   const count=visitZipEntries(bytes,name=>animationMetadata.test(name)||!existing&&/^assets\/minecraft\/(?:(?:models|blockstates)\/[a-z0-9_/-]+\.json|textures\/[a-z0-9_/-]+\.png)$/.test(name),(name,data)=>{
+   const biomeEffects={};
+   const count=visitZipEntries(bytes,name=>needsBiomes&&biomeEntry.test(name)||animationMetadata.test(name)||!existing&&/^assets\/minecraft\/(?:(?:models|blockstates)\/[a-z0-9_/-]+\.json|textures\/[a-z0-9_/-]+\.png)$/.test(name),(name,data)=>{
+    const biome=biomeEntry.exec(name);
+    if(biome){
+     const {temperature,effects}=JSON.parse(data.toString('utf8'));
+     biomeEffects['minecraft:'+biome[1]]={temperature,sky:effects.sky_color,fog:effects.fog_color,water_fog:effects.water_fog_color};
+     return;
+    }
     const file = path.join(staging,name.slice('assets/minecraft/'.length));
     fs.mkdirSync(path.dirname(file),{recursive:true});
     fs.writeFileSync(file,data);
@@ -75,6 +92,11 @@ export async function ensureVanillaAssets(version=baselineMinecraft) {
     else fs.renameSync(staging,destination);
    }
    fs.writeFileSync(marker,'1');
+   if(needsBiomes&&biomeEffects['minecraft:plains']){
+    const pending=path.join(staging,'biome-rendering.json');
+    fs.mkdirSync(staging,{recursive:true});
+    fs.writeFileSync(pending,JSON.stringify(biomeEffects));fs.renameSync(pending,biomeProfile);
+   }
   } catch (error) {
    if (!available(destination)) throw Error('无法准备 '+version+' 原版三维资源：' + error.message);
    retryMetadataAfter.set(version,Date.now()+60_000);

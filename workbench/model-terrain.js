@@ -1,8 +1,8 @@
-import {invoke} from '@tauri-apps/api/core';
+import {invokeProject} from './workbench-api.js';
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {fluidGeometry} from './fluid-geometry.js';
-import {aquaticPlant} from './tools/fluid-shape.mjs';
+import {aquaticPlant,faceDirections} from './tools/fluid-shape.mjs';
 import {signFaceText,specialModel} from './special-models.js';
 import {baselineMinecraft,supportedMinecraft} from './minecraft-version.js';
 import {dyes} from './tools/block-entity-appearance.mjs';
@@ -11,7 +11,8 @@ import {modelProperties} from './tools/block-state-catalog.mjs';
 import {setTextureImage} from './texture-animation.js';
 export {selectVariants} from './tools/model-variants.mjs';
 const cache=new Map(),mats=new Map(),maps=new Map(),loader=new THREE.TextureLoader();
-async function json(url,minecraft=baselineMinecraft){const key=minecraft+'|'+url;if(!cache.has(key))cache.set(key,invoke('read_asset',{name:url.replace('/assets/',''),minecraft}).then(JSON.parse));return cache.get(key)}
+const cullDirections=new Map(['east','west','up','down','south','north'].map((face,i)=>[face,faceDirections[i]]));
+async function json(url,minecraft=baselineMinecraft){const key=minecraft+'|'+url;if(!cache.has(key))cache.set(key,invokeProject('read_asset',{name:url.replace('/assets/',''),minecraft}).then(JSON.parse));return cache.get(key)}
 async function model(id,read=json,seen=new Set()){
  if(seen.has(id)||seen.size>30)throw Error('Model parent cycle '+id);seen.add(id);
  const m=await read('/assets/minecraft/models/'+id.replace('minecraft:','')+'.json');
@@ -55,7 +56,7 @@ function texture(t,minecraft){
  const map=new THREE.Texture();
  map.userData.source=t;
  map.magFilter=THREE.NearestFilter;map.minFilter=THREE.NearestMipmapLinearFilter;map.colorSpace=THREE.SRGBColorSpace;map.generateMipmaps=true;
- map.userData.ready=invoke('read_asset',{name:'minecraft/textures/'+t+'.png',minecraft,includeAnimation:true}).then(result=>{
+ map.userData.ready=invokeProject('read_asset',{name:'minecraft/textures/'+t+'.png',minecraft,includeAnimation:true}).then(result=>{
   // The browser QA adapter also accepts static data URLs.
   const asset=result.startsWith('data:')?{url:result}:JSON.parse(result);
   return new Promise((resolve,reject)=>loader.load(asset.url,loaded=>{
@@ -199,7 +200,13 @@ export async function buildState(s,options={}){
  const vertices={south:[[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],north:[[X,y,z],[x,y,z],[x,Y,z],[X,Y,z]],east:[[X,y,Z],[X,y,z],[X,Y,z],[X,Y,Z]],west:[[x,y,z],[x,y,Z],[x,Y,Z],[x,Y,z]],up:[[x,Y,Z],[X,Y,Z],[X,Y,z],[x,Y,z]],down:[[x,y,z],[X,y,z],[X,y,Z],[x,y,Z]]};
  const defaultUV={up:[x,z,X,Z],down:[x,1-Z,X,1-z],north:[1-X,1-Y,1-x,1-y],south:[x,1-Y,X,1-y],west:[z,1-Y,Z,1-y],east:[1-Z,1-Y,1-z,1-y]};
  for(const [face,f]of Object.entries(e.faces)){
- if(f.cullface&&options.occlusionMask){const directions={east:[1,0,0],west:[-1,0,0],up:[0,1,0],down:[0,-1,0],south:[0,0,1],north:[0,0,-1]},normal=new THREE.Vector3(...directions[f.cullface]).applyEuler(new THREE.Euler(-(v.x??0)*Math.PI/180,-(v.y??0)*Math.PI/180,0,'YXZ')),axis=normal.toArray().map(n=>Math.round(n)),index=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].findIndex(d=>d.every((n,i)=>n===axis[i]));if(index>=0&&options.occlusionMask&(1<<index))continue;}
+ // Vanilla treats an unrecognized cullface, including 1.20.1 scaffolding's "bottom", as unculled.
+ const direction=cullDirections.get(f.cullface);
+ if(direction&&options.occlusionMask){
+  const normal=new THREE.Vector3(...direction).applyEuler(new THREE.Euler(-(v.x??0)*Math.PI/180,-(v.y??0)*Math.PI/180,0,'YXZ'));
+  const axis=normal.toArray().map(Math.round),index=faceDirections.findIndex(d=>d.every((n,i)=>n===axis[i]));
+  if(index>=0&&options.occlusionMask&(1<<index))continue;
+ }
  const a=vertices[face];if(!a)throw Error('Unknown face '+face);const uv=f.uv||defaultUV[face].map(n=>n*16);
  let u=[[uv[0]/16,1-uv[3]/16],[uv[2]/16,1-uv[3]/16],[uv[2]/16,1-uv[1]/16],[uv[0]/16,1-uv[1]/16]];
  for(let i=0;i<(f.rotation||0)/90;i++)u.unshift(u.pop());

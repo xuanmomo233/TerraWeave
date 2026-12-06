@@ -136,6 +136,11 @@ export function parseBBModel(input,loadTexture){
  }
  if(!nodes.length)throw Error('此工程没有可摆放的立方体或多边形网格');
  if(vertices>200000)throw Error('单个模型最多支持 200000 个三角形顶点');
+ const animations=modelAnimations(input,nodes,version,warnings);
+ return {format:version,nodes,textures,resolution,animations,warnings:[...warnings],vertex_count:vertices};
+}
+
+export function modelAnimations(input,nodes,version,warnings){
  const ids=new Set();
  function register(items){
   for(const item of items){
@@ -145,6 +150,5 @@ export function parseBBModel(input,loadTexture){
   }
  }
  register(nodes);
- const animations=parseAnimations(input.animations,ids,version.startsWith('4'),warnings);
- return {format:version,nodes,textures,resolution,animations,warnings:[...warnings],vertex_count:vertices};
+ return parseAnimations(input.animations,ids,version.startsWith('4'),warnings);
 }

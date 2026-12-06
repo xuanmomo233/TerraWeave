@@ -88,7 +88,7 @@ command = 'D:\TerraWeave\runtime\node.exe'
 args = ['D:\TerraWeave\tools\creative-workbench.mjs', '--stdio']
 cwd = 'D:\TerraWeave'
 startup_timeout_sec = 20
-tool_timeout_sec = 180
+tool_timeout_sec = 450
 
 [mcp_servers.map_workbench.env]
 TERRAWEAVE_STATE = 'D:\TerraWeave\project-state\workbench'
