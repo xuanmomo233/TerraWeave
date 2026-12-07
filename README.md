@@ -48,6 +48,36 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 工坊支持打开含模组方块的 Minecraft Java 版存档，包括 Forge 和 Fabric 世界。从「文件 → 世界存档来源」选择存档，再到「渲染设置 → 打开模组文件夹」，把存档对应版本的模组和依赖 JAR 放进 `assets/mods`，然后点击「扫描并加载模组」。预览使用工坊已支持的方块模型、贴图及专用渲染。模组和依赖由用户自行提供。
 
+### 已验证的模组预览
+
+下表以 Java 1.20.1 的实际 JAR 为主，列出已验证的模型和存档外观范围。
+
+| 模组 | 已验证的预览内容 |
+| --- | --- |
+| Doday 1.1.2 | 108 个注册方块的代表状态、模型和贴图 |
+| Supplementaries | 书堆、罐子、笼子、黑板、花箱、路标、挂旗、布告栏、展示架及部分装饰动画。Moonlight、Farmer’s Delight 等联动资源从对应依赖 JAR 读取 |
+| FramedBlocks 9.4.3 | 单双伪装材质、斜面与楼梯、可调厚度和折叠偏移。已检查 206 个注册方块的 908 组状态 |
+| Rechiseled | 方块模型和随邻块变化的 Fusion 连纹贴图 |
+| Beautify!、Decorative Blocks、Twigs、Handcrafted、Architects Palette | 装饰方块的模型、贴图和适用的朝向或连接状态。Beautify! 吊盆和画框读取存档中的植物或图案状态 |
+| Create、Create Deco | 已验证的装饰方块模型和贴图。Create Deco 的共用标牌模型从 Create JAR 读取 |
+| Macaw’s 系列 | Windows、Roofs、Furniture、Doors、Trapdoors、Bridges、Fences and Walls、Lights and Lamps、Paths and Pavings、Stairs 的方块资源 |
+| Every Compat (Wood Good) | 验证了 82 个联动模块与依赖组合。包括 Quark、Woodworks、Storage Drawers、Macaw’s 系列、Refurbished Furniture、Blocks + 等的跨模组木材方块，并涵盖单双箱、吊扇、营火和壁挂火把等专用预览 |
+
+<details>
+<summary>Every Compat 已核对的联动依赖（按模组 ID）</summary>
+
+- `absentbydesign`、`another_furniture`、`architects_palette`、`backpacked`、`barkcarpets`、`bbb`、`beautifulcampfires`、`beautify`、`bewitchment`、`blocksplus`、`blockus`、`buildersaddition`、`buildersdelight`
+- `campchair`、`cfm`、`clutter`、`copperagebackport`、`corail_pillar`、`create`、`dawnoftimebuilder`、`decoration_delight`、`decorative_blocks`、`dramaticdoors`、`excessive_building`、`exlineawnings`、`farmersdelight`、`friendsandfoes`、`functionalstorage`、`furnish`
+- `handcrafted`、`hearth_and_home`、`infinitybuttons`、`lightmanscurrency`、`lolmct`、`lolmcv`、`mctb`、`mcwbridges`、`mcwdoors`、`mcwfences`、`mcwfurnitures`、`mcwlights`、`mcwpaths`、`mcwroofs`、`mcwstairs`、`mcwtrpdoors`、`mcwwindows`、`mighty_mail`、`missingwilds`、`more_beautiful_torches`、`mosaic_carpentry`
+- `nfm`、`oreberriesreplanted`、`pokecube_legends`、`premium_wood`、`quark`、`redbits`、`redeco`、`refurbished_furniture`、`regions_unexplored`、`shutter`、`sob`、`storagedelight`、`storagedrawers`、`stylishstiles`
+- `table_top_craft`、`timber_frames`、`tropicraft`、`twigs`、`twilightforest`、`unusual_furniture`、`valhelsia_furniture`、`valhelsia_structures`、`variantvanillablocks`、`vct`、`villagersplus`、`wilderwild`、`woodenhoppers`、`woodster`、`woodworks`、`xercamod`、`youkaishomecoming`
+
+Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta 形状使用 2.0.0 验证。联动方块的注册名和基础模型可在[模块映射](workbench/tools/everycompat-modules.mjs)中查看。
+
+</details>
+
+其他模组提供标准方块状态、JSON 模型和贴图时可尝试加载。由模组代码生成的模型、容器内容和动画需要相应的专用渲染适配。[更多加载与预览说明](workbench/SDK.md#插件与-mcp-使用指南)
+
 ## Blockbench 模型与动画
 
 从「文件 → 模型库」导入 Blockbench 4.x 或 5.x 的 `.bbmodel`。支持立方体、多边形网格、分组枢轴和嵌入或同目录 PNG。动画下拉框可播放位置、旋转和缩放关键帧，支持线性、阶梯、Catmull–Rom 和贝塞尔曲线。关键帧可用 MoLang 的动画时间、数学函数和变量驱动。依赖游戏实体状态的表达式、效果轨道和特殊骨骼求值会显示提示。已有工程模型会从留存的 `.bbmodel` 恢复可播放的表达式轨道。
