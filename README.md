@@ -1,12 +1,20 @@
 # 织境工坊
 
-织境工坊是面向 Minecraft Java 版的地图规划与三维创作工作台。可以从空白规划、虚空世界或已有存档开始，在二维地图上划分区域、设计路网和标注地点，再到三维场景里细化建筑、布置 Blockbench 模型、预览光影和保存截图。
-
-工坊支持生成地形、保存和验收设计草稿，也可以通过 MCP 与 Codex 协作。验收后的方块方案可由配套写入工具和 Paper 插件应用到游戏世界。
+织境工坊是供 AI 与用户协作的 Minecraft Java 版地图创作工作台。用户和 AI 一起规划区域、设计地形和制作建筑。AI 通过 MCP 操作工坊，用户在二维地图与三维场景中查看草稿、提出修改和验收方案。验收后的方块方案可由配套写入工具和 Paper 插件应用到游戏世界。
 
 **项目维护者** [xuanmomo233](https://github.com/xuanmomo233) · **合作及商业授权 QQ** `1451759359`
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+## 使用方式
+
+打开支持 MCP 的 AI 客户端，例如 Codex，把下面这段话复制发给你的 AI。
+
+```text
+请阅读这个项目的 README，协助我安装织境工坊并配置 MCP。连接后，请通过 MCP 操作工坊，和我一起规划区域、设计地形和制作建筑。
+
+https://github.com/xuanmomo233/TerraWeave.git
+```
 
 ## 下载
 
