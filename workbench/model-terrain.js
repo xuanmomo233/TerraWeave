@@ -25,7 +25,8 @@ async function json(url,minecraft=baselineMinecraft){const key=minecraft+'|'+url
 async function model(id,read=json,seen=new Set()){
  if(seen.has(id)||seen.size>30)throw Error('Model parent cycle '+id);seen.add(id);
  const raw=await read('/assets/'+resourcePath('models',id,'.json'));
- const m=raw.loader==='architects_palette:wrapped'&&raw.wrapped_model?raw.wrapped_model:raw;
+ const m=raw.loader==='architects_palette:wrapped'&&raw.wrapped_model?raw.wrapped_model:
+  raw.loader==='framework:open_model'&&Array.isArray(raw.components)?{...raw,elements:raw.components}:raw;
  if(m.parent&&!/^(?:minecraft:)?builtin\//.test(m.parent)){
   const p=await model(m.parent,read,seen);
   return {...p,...m,textures:{...p.textures,...m.textures},display:{...p.display,...m.display},elements:m.elements??p.elements};
@@ -324,11 +325,17 @@ export async function buildState(s,options={}){
  if(/^(?:glow_)?item_frame$/.test(id))props.map??='false';
  const standalone=id.startsWith('supplementaries:')?standaloneDecoration(id,props,options.blockEntity):undefined;
  const {wood,bs}=standalone?{}:await readBlockState(id,props,read);
- const donorTextures=wood?await woodDonorTextures(wood,read):null;
- const chest=everyCompatChest(wood,props.type);
+ const compatWood=wood??(id.startsWith('everycomp:')?everyCompatWood(id)?.choices.values().next().value:undefined);
+ let chest=everyCompatChest(compatWood,props.type);
+ if(chest&&!wood){
+  const variants=selectVariants(bs,props,options.variantIndices);
+  const models=await Promise.all(variants.map(variant=>model(variant.model,read).catch(()=>null)));
+  if(models.some(input=>input?.elements?.length))chest=null;
+ }
+ const donorTextures=wood||chest?await woodDonorTextures(compatWood,read):null;
  if(chest){
   const chestMaterial=()=>mkmat(chest.sprite,id,false,false,0,
-   donorTextures?.planks??wood.namespace+':block/'+wood.wood+'_planks',chest.pattern);
+   donorTextures?.planks??compatWood.namespace+':block/'+compatWood.wood+'_planks',chest.pattern);
   const crate=chest.closet?[{geometry:closetModel(props),material:chestMaterial()}]:
    specialModel(chest.trapped?'trapped_chest':'chest',props,chestMaterial);
   return [...crate,...water];
@@ -346,6 +353,13 @@ export async function buildState(s,options={}){
  if(wood)input=everyCompatTextures(input,wood,donorTextures);
  const supplementary=standalone??(id.startsWith('supplementaries:')?
   await supplementariesModels(input,id,props,options.blockEntity,modelId=>model(modelId,read),read):undefined);
+ const models=supplementary?.models??[{model:input}];
+ const fanBase=/^refurbished_furniture:block\/(.+_ceiling_fan)_base_(?:on|off)$/.exec(v.model??'')?.[1];
+ if(fanBase){
+  const blade=await model('refurbished_furniture:extra/'+fanBase+'_blade',read);
+  const motion=props.powered==='true'?{axis:[0,1,0],pivot:[.5,.5,.5],spin:50*20*Math.PI/180}:undefined;
+  models.push({model:wood?everyCompatTextures(blade,wood,donorTextures):blade,motion,unculled:true});
+ }
  if(supplementary?.notice){
   const part=noticeBoardPart(supplementary.notice);
   if(part){orientVariant(part.geometry,v);specialParts.push(part);}
@@ -367,7 +381,7 @@ export async function buildState(s,options={}){
    specialParts.push(part);
   }
  }
- for(const {model:m,transform,tintId,unculled,motion} of supplementary?.models??[{model:input}]){
+ for(const {model:m,transform,tintId,unculled,motion} of models){
  if(!m.elements?.length)throw Error('模型需要特殊渲染: '+s);
  const animated=orientMotion(motion,v);
  for(const e of m.elements){const [x,y,z]=e.from.map(n=>n/16),[X,Y,Z]=e.to.map(n=>n/16);
@@ -375,6 +389,8 @@ export async function buildState(s,options={}){
  const vertices={south:[[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],north:[[X,y,z],[x,y,z],[x,Y,z],[X,Y,z]],east:[[X,y,Z],[X,y,z],[X,Y,z],[X,Y,Z]],west:[[x,y,z],[x,y,Z],[x,Y,Z],[x,Y,z]],up:[[x,Y,Z],[X,Y,Z],[X,Y,z],[x,Y,z]],down:[[x,y,z],[X,y,z],[X,y,Z],[x,y,Z]]};
  const defaultUV={up:[x,z,X,Z],down:[x,1-Z,X,1-z],north:[1-X,1-Y,1-x,1-y],south:[x,1-Y,X,1-y],west:[z,1-Y,Z,1-y],east:[1-Z,1-Y,1-z,1-y]};
  for(const [face,f]of Object.entries(e.faces)){
+ const a=vertices[face];if(!a)throw Error('Unknown face '+face);
+ if(a[0].every((coordinate,i)=>coordinate===a[1][i])||a[0].every((coordinate,i)=>coordinate===a[3][i]))continue;
  // Vanilla treats an unrecognized cullface, including 1.20.1 scaffolding's "bottom", as unculled.
  const direction=cullDirections.get(f.cullface);
  if(direction&&options.occlusionMask&&!unculled){
@@ -382,7 +398,7 @@ export async function buildState(s,options={}){
   const axis=normal.toArray().map(Math.round),index=faceDirections.findIndex(d=>d.every((n,i)=>n===axis[i]));
   if(index>=0&&options.occlusionMask&(1<<index))continue;
  }
- const a=vertices[face];if(!a)throw Error('Unknown face '+face);const uv=f.uv||defaultUV[face].map(n=>n*16);
+ const uv=f.uv||defaultUV[face].map(n=>n*16);
  let u=[[uv[0]/16,1-uv[3]/16],[uv[2]/16,1-uv[3]/16],[uv[2]/16,1-uv[1]/16],[uv[0]/16,1-uv[1]/16]];
  for(let i=0;i<(f.rotation||0)/90;i++)u.unshift(u.pop());
  if(v.uvlock&&(v.x||v.y))u=lockFaceUV(u,face,v);

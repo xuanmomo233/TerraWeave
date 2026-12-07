@@ -10,13 +10,15 @@
 
 ## 下载
 
-当前桌面版本 [v1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.1.0)。
+当前桌面版本 [v1.1.1](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.1.1)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.0/TerraWeave-1.1.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.0/TerraWeave-1.1.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.1/TerraWeave-1.1.1-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.1/TerraWeave-1.1.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
 | [Paper 桥接 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar) | 用于向游戏世界应用方案，支持模板实体数据 |
+
+v1.1.1 补齐 Every Compat 的吊扇、单双箱与营火和火把粒子预览，并修复多个联动模块的注册名和材质读取。
 
 v1.1.0 支持将 WorldEdit 和 Litematica 模板导入草稿，保留盔甲架姿势与装备、箱内物品和告示牌文字。三维预览扩展了 FramedBlocks 的伪装几何、Every Compat 的跨模组木材，以及 Supplementaries 的装饰与动画。从「渲染设置 → 打开模组文件夹」放入自己的模组和依赖 JAR，再点「扫描并加载模组」。发行包不附带这些 JAR。
 

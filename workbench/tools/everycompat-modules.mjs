@@ -3,7 +3,7 @@
 // A template after | overrides prefix_oak_family, and the third field marks foliage.
 export const everyCompatModules=[
  ['abd','absentbydesign',`
-  carved^ wall_stripped^log wall^log wall^planks
+  fence_log^ wall_stripped^log wall^log wall^planks
  `],
  ['abnww','woodworks',`
   chiseled^bookshelf|chiseled_acacia_bookshelf trapped^chest trapped^closet|trapped_bamboo_closet beehive|spruce_beehive boards
@@ -25,11 +25,12 @@ export const everyCompatModules=[
   bark_carpet
  `],
  ['bc','beautifulcampfires',`
-  campfire soul_campfire
+  campfire|acacia_campfire soul_campfire|acacia_soul_campfire
  `],
  ['bca','buildersaddition',`
   counter^andesite counter^blackstone counter^deepslate counter^diorite counter^granite
-  fence_log^ vertical_slab
+  arcade^ bedside_table^ bench^ bookshelf^ cabinet^ chair^ cupboard^ hedge^||leaf
+  shelf^ small_cupboard^ stool^ support_bracket^ table^ vertical_slab
  `],
  ['bd','beautify',`
   blinds picture_frame trellis
@@ -67,7 +68,7 @@ export const everyCompatModules=[
   window_pane window
  `],
  ['cab','copperagebackport',`
-  shelf
+  shelf|minecraft:oak_shelf
  `],
  ['cc','campchair',`
   camp_chair
@@ -154,10 +155,11 @@ export const everyCompatModules=[
   shutter shutter
  `],
  ['mbt','more_beautiful_torches',`
-  stripped^log_redstone_torch stripped^log_redstone_wall_torch stripped^log_soul_torch stripped^log_soul_wall_torch stripped^log_torch
-  stripped^log_wall_torch log_redstone_torch log_redstone_wall_torch log_soul_torch log_soul_wall_torch
-  log_torch log_wall_torch planks_redstone_torch planks_redstone_wall_torch planks_soul_torch
-  planks_soul_wall_torch planks_torch planks_wall_torch
+  stripped^log_redstone_torch stripped^log_redstone_wall_torch|stripped_oak_log_redstone_torch_wall stripped^log_soul_torch
+  stripped^log_soul_wall_torch|stripped_oak_log_soul_torch_wall stripped^log_torch stripped^log_wall_torch|stripped_oak_log_torch_wall
+  log_redstone_torch log_redstone_wall_torch|oak_log_redstone_torch_wall log_soul_torch log_soul_wall_torch|oak_log_soul_torch_wall
+  log_torch log_wall_torch|oak_log_torch_wall planks_redstone_torch planks_redstone_wall_torch|oak_planks_redstone_torch_wall
+  planks_soul_torch planks_soul_wall_torch|oak_planks_soul_torch_wall planks_torch planks_wall_torch|oak_planks_torch_wall
  `],
  ['mc','mosaic_carpentry',`
   mosaic_slab|spruce_mosaic_slab mosaic_stairs|spruce_mosaic_stairs mosaic|spruce_mosaic
@@ -299,7 +301,7 @@ export const everyCompatModules=[
   table
  `],
  ['uf','unusual_furniture',`
-  bookshelf^ chair^ stool^ table^ beam bench celling_lamp chair coffee_table
+  carved^ beam bench celling_lamp chair coffee_table
   drawer|jungle_drawer open_riser_stairs railing shelf stool
   table
  `],

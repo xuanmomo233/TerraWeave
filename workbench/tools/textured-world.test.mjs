@@ -23,6 +23,7 @@ import {animatedDecorationMesh,placeDecoration} from '../decoration-motion.js';
 import {connectingNeighbors} from './connecting-neighbors.mjs';
 import {recolorWoodPixels} from '../wood-palette.js';
 import {everyCompatWood} from './everycompat-assets.mjs';
+import {emitterKind} from '../world-particle-emitters.js';
 
 test('Fusion texture UVs follow saved neighbor states and preserve legacy full atlas proportions',async()=>{
  const id='rechiseled:test_connecting';
@@ -134,6 +135,70 @@ test('Every Compat resolves registered prefixes and the actual donor texture pat
  const pixels=new Uint8ClampedArray([128,100,80,255,255,230,20,255]);
  recolorWoodPixels(pixels,new Uint8ClampedArray([200,40,25,255]),new Uint8ClampedArray([0,0,0,255,0,0,0,0]));
  assert.deepEqual([...pixels],[200,40,25,255,255,230,20,255]);
+});
+
+test('Every Compat renders placeholder chests and one-sided table details from supplied assets',async()=>{
+ const crate='everycomp:bp/biomesoplenty/redwood_trapped_chest';
+ const raw='/assets/everycomp/models/block/fixture.json';
+ const files={
+  '/assets/everycomp/blockstates/bp/biomesoplenty/redwood_trapped_chest.json':{variants:{'':{model:'everycomp:block/fixture'}}},
+  [raw]:{textures:{particle:'minecraft:block/acacia_planks'}},
+  '/assets/buildersdelight/blockstates/oak_table_1.json':{variants:{'':{model:'buildersdelight:block/oak_table_1'}}},
+  '/assets/buildersdelight/models/block/oak_table_1.json':{elements:[{
+   from:[4,0,0],to:[4,16,16],faces:{north:{texture:'#missing'},east:{texture:'buildersdelight:block/oak_table_1'}}}]}
+ };
+ const options={
+  readJson:async name=>{if(!Object.hasOwn(files,name))throw Error(name);return files[name];},
+  makeMaterial:(sprite,id,tint,blend,emission,fallback,pattern)=>({sprite,pattern})
+ };
+ const [chest]=await buildState(crate+'[facing=east,type=right]',options);
+ assert.equal(chest.material.sprite,'everycomp:entity/chest/bp/biomesoplenty/redwood_trapped_chest_right');
+ assert.equal(chest.material.pattern.sprite,'blocksplus:entity/chest/acacia_trapped/right');
+ assert.ok(chest.geometry.attributes.position.count>4);
+ chest.geometry.dispose();
+ files[raw]={elements:[{from:[0,0,0],to:[8,8,8],faces:{east:{texture:'everycomp:block/fixture'}}}]};
+ const [direct]=await buildState(crate,options);
+ assert.equal(direct.material.sprite,'everycomp:block/fixture');
+ direct.geometry.dispose();
+ const [table]=await buildState('everycomp:bdl/biomesoplenty/redwood_table_1',options);
+ assert.equal(table.geometry.attributes.position.count,4);
+ table.geometry.dispose();
+ assert.equal(everyCompatWood('everycomp:abd/biomesoplenty/fence_log_redwood').candidates[0],'absentbydesign:fence_log_oak');
+ assert.equal(everyCompatWood('everycomp:mbt/biomesoplenty/stripped_redwood_log_soul_wall_torch').candidates[0],
+  'more_beautiful_torches:stripped_oak_log_soul_torch_wall');
+ assert.equal(emitterKind('everycomp:bc/biomesoplenty/redwood_soul_campfire[facing=east,lit=true]'),'soul_campfire');
+ assert.equal(emitterKind('everycomp:bc/biomesoplenty/redwood_soul_campfire[lit=false]'),null);
+ assert.equal(emitterKind('everycomp:mbt/biomesoplenty/redwood_log_redstone_wall_torch[lit=false]'),null);
+});
+
+test('Every Compat reads Refurbished Furniture fan blades and rotates only the powered rotor',async()=>{
+ const id='everycomp:rfm/biomesoplenty/redwood_dark_ceiling_fan';
+ const base='refurbished_furniture:block/oak_dark_ceiling_fan_base_off';
+ const wood='refurbished_furniture:block/oak_dark_ceiling_fan';
+ const files={
+  '/assets/refurbished_furniture/blockstates/oak_dark_ceiling_fan.json':{variants:{
+   'facing=north,powered=false':{model:base,x:90},'facing=north,powered=true':{model:base,x:90}}},
+  '/assets/refurbished_furniture/models/block/oak_dark_ceiling_fan_base_off.json':{
+   elements:[{from:[4,12,4],to:[12,16,12],faces:{down:{texture:wood}}}]},
+  '/assets/refurbished_furniture/models/extra/oak_dark_ceiling_fan_blade.json':{
+   parent:'refurbished_furniture:block/ceiling_fan_blade',textures:{body:wood}},
+  '/assets/refurbished_furniture/models/block/ceiling_fan_blade.json':{
+   loader:'framework:open_model',components:[{from:[2,8,9],to:[12,8,24],faces:{up:{texture:'#body'}}}]}
+ };
+ const options={
+  readJson:async name=>{if(!Object.hasOwn(files,name))throw Error(name);return files[name];},
+  makeMaterial:(sprite,id,tint,blend,emission,fallback,pattern)=>({sprite,pattern})
+ };
+ const powered=await buildState(id+'[facing=north,powered=true]',options);
+ assert.equal(powered.length,2);
+ const rotor=powered.find(part=>part.motion);
+ assert.ok(rotor);
+ assert.ok(rotor.motion.axis[2]<-.999);
+ assert.equal(rotor.material.pattern.mask,'everycomp:block/rfm/oak_ceiling_fan_m');
+ const stopped=await buildState(id+'[facing=north,powered=false]',options);
+ assert.equal(stopped.reduce((count,part)=>count+part.geometry.attributes.position.count,0),8);
+ assert.ok(stopped.every(part=>!part.motion));
+ for(const part of [...powered,...stopped])part.geometry.dispose();
 });
 
 test('Supplementaries captives keep bucket variants and animate without replacing geometry',async()=>{

@@ -48,16 +48,26 @@ export function everyCompatTextures(model,{module,namespace,wood,family,base,pre
   const mapped=basename.replace(tokens,(_,separator)=>separator+wood);
   const material=kind==='leaf'||/leaves|foliage/.test(basename)?'leaves':
    /stripped.*(?:log|stem)|(?:log|stem).*stripped/.test(basename)||prefix.startsWith('stripped')?'stripped':
-   /(?:log|stem|wood|beam|palisade)/.test(basename)||['beam','palisade'].includes(family)?'log':'planks';
+   /(?:log|stem|wood|beam|palisade)/.test(basename)||['beam','palisade','campfire','soul_campfire'].includes(family)?'log':'planks';
   const cap=/(?:_top|_end)$/.test(basename)&&['log','stripped'].includes(material)?'_top':'';
   const donor=(material==='stripped'?'stripped_':'')+wood+'_'+(material==='stripped'?'log':material)+cap;
   const suffix='_'+family;
   const special='everycomp:block/'+module+'/'+namespace+'/'+(family||prefix)+'/'+(mapped.endsWith(suffix)?mapped.slice(0,-suffix.length):mapped);
-  return {sprite:special,fallback:donorTextures[material+cap]??namespace+':block/'+donor,pattern:space+':'+file};
+  const original=space+':'+file;
+  const pattern=base==='refurbished_furniture'&&family.endsWith('_ceiling_fan')?
+   {sprite:original,mask:'everycomp:block/rfm/oak_ceiling_fan_m'}:original;
+  return {sprite:special,fallback:donorTextures[material+cap]??namespace+':block/'+donor,pattern};
  }
  const textures=Object.fromEntries(Object.entries(model.textures??{}).map(([key,value])=>[key,adapt(value)]));
  let count=0;
+ const repairBooks=base==='clutter'&&family==='wall_bookshelf';
+ const opposites={east:'west',west:'east',down:'up'};
  const elements=model.elements?.map(element=>({...element,faces:Object.fromEntries(Object.entries(element.faces??{}).map(([key,face])=>{
+  if(repairBooks&&face.texture==='#missing'&&!Object.hasOwn(textures,'missing')){
+   const opposite=element.faces[opposites[key]];
+   const replacement=opposite&&opposite.texture!=='#missing'?opposite:element.faces.north;
+   if(replacement?.texture&&replacement.texture!=='#missing')face={...face,texture:replacement.texture,uv:replacement.uv};
+  }
   const value=adapt(face.texture);
   if(value===face.texture)return [key,face];
   let ref;
@@ -69,7 +79,7 @@ export function everyCompatTextures(model,{module,namespace,wood,family,base,pre
 }
 
 export function everyCompatChest(wood,type){
- if(!wood||!['q','mcv','abnww'].includes(wood.module))return null;
+ if(!wood||!['q','mcv','abnww','vvb','bp'].includes(wood.module))return null;
  const closet=wood.module==='abnww'&&wood.family==='closet';
  if(!closet&&!['chest','trapped_chest'].includes(wood.family))return null;
  const half=type==='left'||type==='right'?type:'normal';
@@ -78,6 +88,17 @@ export function everyCompatChest(wood,type){
  const name=trapped?'trapped_chest':'chest';
  const variant=(trapped?'trapped':'normal')+suffix;
  const root='everycomp:entity/chest/'+wood.module+'/'+wood.namespace+'/'+wood.wood;
+ if(wood.module==='bp'){
+  const species=trapped?'acacia_trapped':'acacia';
+  return {sprite:root+'_'+name+suffix,trapped,pattern:{
+   sprite:'blocksplus:entity/chest/'+species+'/'+(half==='normal'?species:half),
+   mask:'everycomp:entity/bp/chest_'+half+'_m'}};
+ }
+ if(wood.module==='vvb'){
+  return {sprite:root+'_'+name+suffix,trapped,pattern:{
+   sprite:'variantvanillablocks:entity/chest/acacia_chest'+suffix,
+   mask:'everycomp:quark_variant_chests/oak_chest_'+half+'_m'}};
+ }
  if(wood.module==='abnww'){
   const species=closet?'bamboo':'oak',maskName=closet?'normal'+suffix:half;
   return {sprite:closet?root+'/'+variant:root+'_'+name+suffix,trapped,closet,pattern:{
