@@ -22,7 +22,7 @@ import {planningService,PLANNING_TOOLS} from './planning-service.mjs';
 import {projectModels,MODEL_TOOLS} from './project-models.mjs';
 import {mapService,MAP_TOOLS,desktopCaptureTimeout} from './map-service.mjs';
 import {worldIndex} from './world-surface.mjs';
-import {assetRoots,ensurePackAnimationMetadata,readRenderConfig,readRenderSettings,saveRenderSettings} from './render-packs.mjs';
+import {assetRoots,ensurePackAnimationMetadata,loadModAssets,maxRenderSources,readRenderConfig,readRenderSettings,saveRenderSettings} from './render-packs.mjs';
 import {checkIrisSupport,nativeIrisSources,savedIrisInputs} from './iris-runtime.mjs';
 import {ensureVanillaAssets} from './vanilla-assets.mjs';
 import {snapshotDelta} from '../snapshot-delta.js';
@@ -32,7 +32,7 @@ const store=projectStore(ROOT);
 const planning=planningService(ROOT,()=>store.listRegions(),()=>worldSource()?.world_uuid);
 const models=projectModels(ROOT,planning,()=>worldSource()?.world_uuid);
 const invocation=new AsyncLocalStorage();
-const renderSettingsWrites=new Set(['save_render_settings','set_resource_packs','set_shader_pack']);
+const renderSettingsWrites=new Set(['save_render_settings','set_resource_packs','set_shader_pack','load_mod_assets']);
 const metadataWrites=new Set([...PLANNING_TOOLS.filter(t=>!t.annotations?.readOnlyHint).map(t=>t.name),'save_map_view','save_workspace','update_draft','backup_project','relocate_world_source','convert_design_export','open_region','commit_tab_view','set_scene_camera','set_scene_lighting','set_scene_options','set_map_view']);
 for(const tool of MODEL_TOOLS)if(!tool.annotations?.readOnlyHint)metadataWrites.add(tool.name);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -295,7 +295,8 @@ TOOLS.push(
 TOOLS.push({name:'create_void_world',description:'Create a local empty world for a project without a linked world, retaining its planning overlays.',inputSchema:schema({name:{type:'string'}},['name'])});
 TOOLS.push({name:'ui_snapshot',description:'Read editor panels in one consistent lightweight response.',inputSchema:schema({}),annotations:{readOnlyHint:true}});
 TOOLS.push({name:'render_settings',description:'List the offline workbench resource pack stack and available shader profiles.',inputSchema:schema({}),annotations:{readOnlyHint:true}});
-const packOrder={type:'array',items:{type:'string'},maxItems:20,uniqueItems:true},shaderPack={type:'string'};
+const packOrder={type:'array',items:{type:'string'},maxItems:maxRenderSources,uniqueItems:true},shaderPack={type:'string'};
+TOOLS.push({name:'load_mod_assets',description:'Scan the local assets/mods folder and load static Minecraft block assets from its JARs into the current project. render_settings returns the folder and catalog.',inputSchema:schema({})});
 TOOLS.push(
  {name:'save_render_settings',description:'Set the resource pack stack, the offline shader, or both. Omitted settings are retained.',inputSchema:schema({pack_order:packOrder,shader:shaderPack})},
  {name:'set_resource_packs',description:'Apply an ordered stack of installed resource packs from low to high priority. Pass an empty array for vanilla resources.',inputSchema:schema({pack_order:packOrder},['pack_order'])},
@@ -397,14 +398,14 @@ async function execute(name,args){
   try{minecraft=worldIndex().minecraft;}catch{}
   const assets=path.join(PROJECT,'assets'),project_key=hash(ROOT).slice(0,24);
   if(renderSettingsWrites.has(name)){
-   if(args.pack_order===undefined&&args.shader===undefined)throw Error('请指定材质包顺序或光影包');
+   if(name!=='load_mod_assets'&&args.pack_order===undefined&&args.shader===undefined)throw Error('请指定材质包顺序或光影包');
    if(name==='set_shader_pack'&&args.shader!=='off'&&desktopStatus().running){
     const shader=readRenderSettings(assets,minecraft,ROOT).shaders.find(entry=>entry.id===args.shader);
     if(!shader?.supported)throw Error(shader?.issues.join(' · ')||'请选择工作台支持的光影配置');
     await desktopRequest({kind:'check_shader_pack',shader:args.shader},{start:false});
    }
    const before=JSON.stringify(readRenderConfig(assets,ROOT)),paths=JSON.stringify(assetRoots(assets,ROOT));
-   const result=saveRenderSettings(assets,args,minecraft,ROOT);
+   const result=name==='load_mod_assets'?loadModAssets(assets,minecraft,ROOT):saveRenderSettings(assets,args,minecraft,ROOT);
    const reload_assets=paths!==JSON.stringify(assetRoots(assets,ROOT));
    const changed=reload_assets||before!==JSON.stringify(readRenderConfig(assets,ROOT));
    let reply;
@@ -534,7 +535,7 @@ async function invokeTool(name,args={}){
 }
 async function handle(q){
  if(q.id===undefined)return null;const ok=result=>({jsonrpc:'2.0',id:q.id,result});
- if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'1.0.0'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
+ if(q.method==='initialize')return ok({protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'TerraWeave',version:'1.1.0'},instructions:'TerraWeave offline map planning and saved-world preview. For AI construction, assign every authored area to a planning object before drafting. Use planning_state and inspect_plan to reuse a suitable plan, or save_plan to create one. Pass its plan_id to create_draft and use the same plan for refinements of the same area. Use separate plans for independently hideable parts. Directly generated terrain, water, trees and paths need their own planning ownership recorded in the project. For a generated save verify hide and show in both panoramic and local 3D. After applying, check the committed write receipt and that hiding and showing the plan updates its built blocks, then restore the prior visibility. Use export_draft to hand off an immutable revision to the separate world writer MCP. open_world_scene renders complete block models and textures with a free camera; do not replace visible scenery with colored voxels. get_scene_view reads the actual user camera. capture_world_scene defaults to that observed view and freezes block states, model geometry and texture atlas; explicit angles/custom cameras remain available. inspect_captured_scene verifies its exact source. show_invisible reveals barrier glyphs without changing world blocks. planning_state and inspect_plan provide selected map geometry and notes; save_plan supports areas/routes/markers independent of chunk size. Hide/show is separate from deletion. capture_map freezes map planning geometry. browse_world/open_plan_detail enter a saved-world detail view; create_draft with plan_id supports sparse world-scale designs. capture_views supports precise cameras and cutaways. Distinguish saved-world renders, live blocks, planning and drafts; workbench lighting/animation differs from Minecraft-client screenshots. Repeated navigation reuses bounded caches.'});
  if(q.method==='ping')return ok({});if(q.method==='tools/list')return ok({tools:TOOLS});
  if(q.method==='tools/call')try{
   const r=await callTool(q.params.name,q.params.arguments??{}),content=[{type:'text',text:JSON.stringify(r)}];

@@ -62,8 +62,12 @@ fn render_roots(assets:&Path,project:&Path)->Result<Vec<String>,String>{
  Ok(vec!["liuyun-textures".into()])
 }
 fn read_project_asset(assets:&Path,project:&Path,name:&str,minecraft:Option<&str>,include_animation:Option<bool>)->Result<String,String>{
- let allowed=((name.starts_with("minecraft/models/")||name.starts_with("minecraft/blockstates/"))&&name.ends_with(".json"))||(name.starts_with("minecraft/textures/")&&name.ends_with(".png"));
+ let allowed=name.split_once('/').is_some_and(|(namespace,rest)|{
+  !namespace.is_empty()&&namespace.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b"_.-".contains(&b))&&
+  (((rest.starts_with("models/")||rest.starts_with("blockstates/")||rest.starts_with("soft_fluids/")||rest.starts_with("geo/")||rest.starts_with("animations/"))&&rest.ends_with(".json"))||(rest.starts_with("textures/")&&(rest.ends_with(".png")||rest.ends_with(".png.mcmeta"))))
+ });
  if !allowed{return Err("Unsupported asset type".into())}
+ let max_bytes=if name.ends_with(".png"){16*1024*1024}else{2_000_000};
  let overlay=render_roots(assets,project)?.iter().rev().find_map(|r|{
    let parts=r.split('/').collect::<Vec<_>>();
    let allowed=match parts.as_slice(){
@@ -76,7 +80,22 @@ fn read_project_asset(assets:&Path,project:&Path,name:&str,minecraft:Option<&str
    let root=assets.join(r).canonicalize().ok()?;
    let base=assets.canonicalize().ok()?;
    if root==base||!root.starts_with(base){return None}
-   bounded(&root,name,2_000_000).ok().map(|bytes|(bytes,root))
+   if let Some(png)=name.strip_suffix(".mcmeta"){
+    let file=root.join(png).canonicalize().ok()?;
+    if !file.starts_with(&root)||!file.is_file(){return None}
+    let mut metadata=bounded(&root,name,64_000).ok()
+      .and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+      .filter(|value|value.is_object()).unwrap_or_else(||serde_json::json!({}));
+    let mut prefix=[0;24];
+    if fs::File::open(file).and_then(|mut stream|std::io::Read::read_exact(&mut stream,&mut prefix)).is_ok()
+        && &prefix[..8]==b"\x89PNG\r\n\x1a\n" && &prefix[12..16]==b"IHDR" {
+     let width=u32::from_be_bytes(prefix[16..20].try_into().unwrap());
+     let height=u32::from_be_bytes(prefix[20..24].try_into().unwrap());
+     metadata["texture_size"]=serde_json::json!([width,height]);
+    }
+    return Some((metadata.to_string().into_bytes(),root))
+   }
+   bounded(&root,name,max_bytes).ok().map(|bytes|(bytes,root))
  });
  let version=minecraft.unwrap_or("1.20.1");
  if version.len()>12||!matches!(version.split('.').count(),2|3)
@@ -84,11 +103,17 @@ fn read_project_asset(assets:&Path,project:&Path,name:&str,minecraft:Option<&str
   return Err("Invalid Minecraft version".into());
  }
  let vanilla=if version=="1.20.1"{assets.to_path_buf()}else{assets.join("vanilla").join(version)};
- let (bytes,texture_root)=match overlay{Some(entry)=>entry,None=>(bounded(&vanilla,name,2_000_000)
+ let (bytes,texture_root)=match overlay{Some(entry)=>entry,None=>(bounded(&vanilla,name,max_bytes)
   .or_else(|error|if name=="minecraft/textures/entity/banner_base.png" {
       bounded(&vanilla,"minecraft/textures/entity/banner/banner_base.png",2_000_000)
   }else{Err(error)})?,vanilla)};
  if !name.ends_with(".png"){return String::from_utf8(bytes).map_err(|e|e.to_string());}
+ if bytes.len()<24||&bytes[..8]!=b"\x89PNG\r\n\x1a\n"||&bytes[12..16]!=b"IHDR" {return Err("Invalid PNG texture".into());}
+ let width=u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+ let height=u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+ if width==0||height==0||width>8192||height>8192||u64::from(width)*u64::from(height)>16_777_216 {
+  return Err("PNG texture exceeds the preview size limit".into());
+ }
  let url=format!("data:image/png;base64,{}",STANDARD.encode(bytes));
  if include_animation!=Some(true){return Ok(url);}
  // Read the sidecar from the same pack as the selected PNG.
@@ -101,6 +126,7 @@ fn read_project_asset(assets:&Path,project:&Path,name:&str,minecraft:Option<&str
 fn open_pack_folder(kind:&str)->Result<(),String>{
  let folder=match kind{
   "resourcepacks"=>"resourcepacks",
+  "mods"=>"mods",
   "shaderpacks"=>"shaderpacks",
   _=>return Err("未知的渲染资源目录".into()),
  };
@@ -155,8 +181,11 @@ fn center_view_cursor(window:tauri::Window,x:i32,y:i32)->Result<(),String>{
  Ok(())
 }
 #[tauri::command]
-async fn pick_design_export(window:tauri::Window)->Result<Option<String>,String>{
- let dialog=window.dialog().file().set_title("选择原建筑导出文件").add_filter("工坊建筑文件", &["json"]).set_parent(&window);
+async fn pick_design_export(window:tauri::Window,template:Option<bool>)->Result<Option<String>,String>{
+ let dialog=window.dialog().file().set_parent(&window);
+ let dialog=if template.unwrap_or(false) {
+  dialog.set_title("导入建筑模板").add_filter("WorldEdit / Litematica", &["schem","schematic","litematic"])
+ }else{dialog.set_title("选择原建筑导出文件").add_filter("工坊建筑文件", &["json"])};
  let picked=tauri::async_runtime::spawn_blocking(move||dialog.blocking_pick_file()).await.map_err(|e|e.to_string())?;
  picked.map(|entry|entry.into_path().map_err(|e|e.to_string()).and_then(|path|
   path.into_os_string().into_string().map_err(|_|"该文件路径无法转换为文本".into()))).transpose()

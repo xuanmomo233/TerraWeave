@@ -16,6 +16,369 @@ import {textureAnimation,textureFrame} from '../texture-animation.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {cellsInChunk,makeIndex,patchLocalIndex} from '../chunk-index.js';
 import {affectedChunkColumns,snapshotDelta} from '../snapshot-delta.js';
+import {resourcePath} from './resource-location.mjs';
+import {drawSavedMap} from '../notice-board.js';
+import {buildCaptiveMob} from '../supplementaries-creatures.js';
+import {animatedDecorationMesh,placeDecoration} from '../decoration-motion.js';
+import {connectingNeighbors} from './connecting-neighbors.mjs';
+import {recolorWoodPixels} from '../wood-palette.js';
+import {everyCompatWood} from './everycompat-assets.mjs';
+
+test('Fusion texture UVs follow saved neighbor states and preserve legacy full atlas proportions',async()=>{
+ const id='rechiseled:test_connecting';
+ const files={
+  '/assets/rechiseled/blockstates/test_connecting.json':{variants:{'':{model:'rechiseled:block/test'}}},
+  '/assets/rechiseled/models/block/test.json':{loader:'fusion:model',type:'fusion:connecting',
+   connections:{type:'fusion:match_state',block:'rechiseled:adjacent',properties:{open:['true']}},
+   elements:[{from:[0,0,0],to:[16,16,16],faces:{south:{texture:'rechiseled:block/connected'}}}]},
+  '/assets/rechiseled/textures/block/connected.png.mcmeta':{fusion:{type:'connecting',connections:{type:'false'}},texture_size:[128,128]}
+ };
+ const model=async neighbor=>{
+  const data=connectingNeighbors((x,y,z)=>x===1&&y===0&&z===0?neighbor:null,0,0,0);
+  const [part]=await buildState(id,{neighbors:data,readJson:async n=>files[n],makeMaterial:()=>({})});
+  const uv=Array.from(part.geometry.attributes.uv.array);part.geometry.dispose();return uv;
+ };
+ const stock=await model('rechiseled:adjacent[open=false]'),connected=await model('rechiseled:adjacent[open=true]');
+ assert.equal(stock[0],0);
+ assert.equal(stock[1],7/8);
+ assert.equal(connected[0],1/8);
+ assert.equal(connected[1],7/8);
+});
+
+test('FramedBlocks separates two saved camouflage materials and Every Compat keeps source alpha',async()=>{
+ const cube=n=>({elements:[{from:[0,0,0],to:[16,16,16],faces:{up:{texture:n},north:{texture:n}}}]});
+ const files={
+  '/assets/minecraft/blockstates/stone.json':{variants:{'':{model:'minecraft:block/stone'}}},
+  '/assets/minecraft/models/block/stone.json':cube('minecraft:block/stone'),
+  '/assets/minecraft/blockstates/oak_planks.json':{variants:{'':{model:'minecraft:block/oak_planks'}}},
+  '/assets/minecraft/models/block/oak_planks.json':cube('minecraft:block/oak_planks'),
+  '/assets/another_furniture/blockstates/oak_chair.json':{variants:{'facing=north,tucked=false,variant=1':{model:'another_furniture:block/oak_chair'}}},
+  '/assets/another_furniture/models/block/oak_chair.json':cube('another_furniture:block/chair/oak_back'),
+ };
+ const readJson=async name=>{if(!files[name])throw Error(name);return files[name];};
+ const makeMaterial=(sprite,id,tint,blend,emission,fallback,pattern)=>({sprite,fallback,pattern});
+ const appearance=blockEntityAppearance({id:'framedblocks:framed_double_slab',
+  camo:{type:'framedblocks:block',state:{Name:'minecraft:oak_planks'}},
+  camo_two:{type:'framedblocks:block',state:{Name:'minecraft:stone'}}});
+ const halves=await buildState('framedblocks:framed_double_slab',{readJson,makeMaterial,blockEntity:appearance});
+ assert.equal(halves.length,2);
+ for(const p of halves)p.geometry.computeBoundingBox();
+ const oak=halves.find(p=>p.material.sprite==='block/oak_planks'),stone=halves.find(p=>p.material.sprite==='block/stone');
+ assert.equal(oak.geometry.boundingBox.max.y,.5);assert.equal(stone.geometry.boundingBox.min.y,.5);
+ halves.forEach(p=>p.geometry.dispose());
+ const [chair]=await buildState('everycomp:af/biomesoplenty/redwood_chair[facing=north]',{readJson,makeMaterial});
+ assert.equal(chair.material.fallback,'biomesoplenty:block/redwood_planks');
+ assert.equal(chair.material.pattern,'another_furniture:block/chair/oak_back');
+ chair.geometry.dispose();
+ const base=new Uint8ClampedArray([20,20,20,255,120,120,120,91,15,15,15,0]);
+ recolorWoodPixels(base,new Uint8ClampedArray([50,12,5,255,195,120,45,255]));
+ assert.deepEqual([...base],[50,12,5,255,195,120,45,91,15,15,15,0]);
+});
+
+test('FramedBlocks uses saved adjustable heights and corner offsets',async()=>{
+ const readJson=async name=>{
+  if(name.includes('/blockstates/'))return {variants:{'':{model:'minecraft:block/'+name.split('/').at(-1).replace('.json','')}}};
+  return {elements:[{from:[0,0,0],to:[16,16,16],faces:{up:{texture:'block/'+name.split('/').at(-1).replace('.json','')}}}]};
+ };
+ const makeMaterial=sprite=>({sprite});
+ const camo={state:{Name:'minecraft:oak_planks'}},camo_two={state:{Name:'minecraft:stone'}};
+ const shapes=[
+  ['framed_adj_double_slab',{first_height:5},[[0,5/16],[5/16,1]]],
+  ['framed_collapsible_copycat_block',{offsets:3|(4<<4)},[[3/16,12/16]]],
+  ['framed_collapsible_block[face=up]',{offsets:2|(4<<5)|(6<<10)|(8<<15)},[[0,14/16]]],
+ ];
+ for(const [state,nbt,bounds] of shapes){
+  const id='framedblocks:'+state.split('[')[0];
+  const appearance=blockEntityAppearance({id,camo,camo_two,...nbt});
+  const parts=await buildState('framedblocks:'+state,{readJson,makeMaterial,blockEntity:appearance});
+  const actual=parts.map(({geometry})=>{
+   geometry.computeBoundingBox();
+   const {min,max}=geometry.boundingBox;
+   geometry.dispose();
+   return [min.y,max.y];
+  }).sort((a,b)=>a[0]-b[0]);
+  assert.deepEqual(actual,bounds,state);
+ }
+ const unnamed=blockEntityAppearance({id:'framedblocks:framed_adj_double_slab',first_height:12});
+ assert.equal(unnamed.firstHeight,12);
+});
+
+test('Every Compat resolves registered prefixes and the actual donor texture path',async()=>{
+ const id='everycomp:q/regions_unexplored/vertical_redwood_planks';
+ assert.equal(everyCompatWood(id).candidates[0],'quark:vertical_oak_planks');
+ assert.ok(everyCompatWood('everycomp:lc/regions_unexplored/shelf_2x2_redwood').candidates.includes('lightmanscurrency:shelf_2x2_oak'));
+ assert.ok(everyCompatWood('everycomp:mcf/regions_unexplored/redwood_picket_fence').candidates.includes('mcwfences:oak_picket_fence'));
+ const files={
+  '/assets/quark/blockstates/vertical_oak_planks.json':{variants:{'':{model:'quark:block/vertical_oak_planks'}}},
+  '/assets/quark/models/block/vertical_oak_planks.json':{elements:[{from:[0,0,0],to:[16,16,16],faces:{north:{texture:'quark:block/vertical_oak_planks'}}}]},
+  '/assets/regions_unexplored/blockstates/redwood_planks.json':{variants:{'':{model:'regions_unexplored:block/redwood_planks'}}},
+  '/assets/regions_unexplored/models/block/redwood_planks.json':{elements:[{from:[0,0,0],to:[16,16,16],faces:{north:{texture:'regions_unexplored:block/planks/redwood'}}}]},
+ };
+ const [part]=await buildState(id,{readJson:async name=>{
+  if(!Object.hasOwn(files,name))throw Error(name);
+  return files[name];
+ },makeMaterial:(sprite,block,tint,blend,emission,fallback,pattern)=>({sprite,fallback,pattern})});
+ assert.equal(part.material.fallback,'regions_unexplored:block/planks/redwood');
+ assert.equal(part.material.pattern,'quark:block/vertical_oak_planks');
+ part.geometry.dispose();
+ files['/assets/quark/blockstates/oak_trapped_chest.json']={variants:{'':{model:'quark:block/oak_chest'}}};
+ const [chest]=await buildState('everycomp:q/regions_unexplored/redwood_trapped_chest[type=left,facing=east]',{
+  readJson:async name=>{
+   if(!Object.hasOwn(files,name))throw Error(name);
+   return files[name];
+  },makeMaterial:(sprite,block,tint,blend,emission,fallback,pattern)=>({sprite,fallback,pattern})});
+ assert.equal(chest.material.sprite,'everycomp:entity/chest/q/regions_unexplored/redwood_trapped_chest_left');
+ assert.deepEqual(chest.material.pattern,{sprite:'quark:quark_variant_chests/oak/trap_left',
+  mask:'everycomp:quark_variant_chests/oak_chest_left_m'});
+ chest.geometry.dispose();
+ const pixels=new Uint8ClampedArray([128,100,80,255,255,230,20,255]);
+ recolorWoodPixels(pixels,new Uint8ClampedArray([200,40,25,255]),new Uint8ClampedArray([0,0,0,255,0,0,0,0]));
+ assert.deepEqual([...pixels],[200,40,25,255,255,230,20,255]);
+});
+
+test('Supplementaries captives keep bucket variants and animate without replacing geometry',async()=>{
+ const colors=(14<<24)|(11<<16)|(3<<8)|1;
+ const jar=blockEntityAppearance({id:'supplementaries:jar',BucketHolder:{
+  Bucket:{id:'minecraft:tropical_fish_bucket',tag:{BucketVariantTag:colors}},FishTexture:7}});
+ assert.equal(jar.mob.type,'minecraft:tropical_fish');
+ assert.equal(jar.mob.variants.Variant,colors);
+ assert.equal(jar.fluid,'minecraft:water');
+ const textures=[];
+ const fish=await buildCaptiveMob(jar.mob,async(name,tint)=>{
+  textures.push([name,tint]);return new THREE.MeshLambertMaterial();
+ });
+ assert.deepEqual(textures,[['minecraft:entity/fish/tropical_b',0x3c44aa],
+  ['minecraft:entity/fish/tropical_b_pattern_4',0xb02e26]]);
+ const tail=fish.group.children[1],geometry=tail.children[0].geometry;
+ fish.animate(.1);const start=tail.rotation.y;
+ fish.animate(1);assert.notEqual(tail.rotation.y,start);
+ assert.equal(tail.children[0].geometry,geometry);
+ assert.equal(await buildCaptiveMob({type:'missingmod:animal'},async()=>null),null);
+ fish.group.traverse(node=>{if(node.isMesh){node.geometry.dispose();node.material.dispose();}});
+ const decoration=animatedDecorationMesh({geometry:new THREE.BoxGeometry(),material:new THREE.MeshLambertMaterial(),
+  motion:{pivot:[.5,.5,.5],axis:[0,1,0],spin:1}},[12,3,8],{},0);
+ const frame=decoration.matrix.clone(),mesh=decoration.geometry;
+ placeDecoration(decoration,500);
+ assert.ok(!decoration.matrix.equals(frame));
+ assert.equal(decoration.geometry,mesh);
+ assert.ok(new THREE.Vector3(.5,.5,.5).applyMatrix4(decoration.matrix).distanceTo(new THREE.Vector3(12.5,3.5,8.5))<1e-8);
+ decoration.geometry.dispose();decoration.material.dispose();
+});
+
+test('Supplementaries decorations use saved cannon aim, clock time and both sides of flag patterns',async()=>{
+ const modelPath=name=>'/assets/supplementaries/models/block/'+name+'.json';
+ const statePath=name=>'/assets/supplementaries/blockstates/'+name+'.json';
+ const stub={elements:[{from:[7,0,7],to:[9,16,9],faces:{north:{texture:'block/spruce_planks'}}}]};
+ const files={
+  [statePath('clock_block')]:{variants:{'':{model:'supplementaries:block/clock'}}},
+  [modelPath('clock')]:stub,
+  [statePath('flag_red')]:{variants:{'':{model:'supplementaries:block/flag'}}},
+  [modelPath('flag')]:stub,
+ };
+ const render=async (state,nbt,context)=>buildState(state,{
+  blockEntity:blockEntityAppearance(nbt,context),
+  readJson:async name=>{assert.ok(files[name],name);return files[name];},
+  makeMaterial:(texture,id,tint)=>({texture,tint})
+ });
+ const straight=await render('supplementaries:cannon[facing=north]',{id:'supplementaries:cannon',yaw:0,pitch:0});
+ const aimed=await render('supplementaries:cannon[facing=north]',{id:'supplementaries:cannon',yaw:40,pitch:23});
+ assert.notDeepEqual(straight[0].geometry.attributes.position.array,aimed[0].geometry.attributes.position.array);
+ const morning=await render('supplementaries:clock_block[facing=north,two_faced=true]',{id:'supplementaries:clock_block'},{day_time:0});
+ const noon=await render('supplementaries:clock_block[facing=north,two_faced=true]',{id:'supplementaries:clock_block'},{day_time:6000});
+ const hands=parts=>parts.filter(part=>part.material.texture.endsWith('clock_hand')).flatMap(part=>Array.from(part.geometry.attributes.position.array));
+ assert.equal(hands(morning).length,48);
+ assert.notDeepEqual(hands(morning),hands(noon));
+ const flag=await render('supplementaries:flag_red[facing=west]',{id:'supplementaries:flag',Patterns:[{Pattern:'cr',Color:11}]});
+ const pattern=flag.find(part=>part.material.texture.endsWith('/cross'));
+ assert.equal(pattern.geometry.index.count,12);
+ assert.equal(pattern.material.tint,0x3c44aa);
+ for(const part of [...straight,...aimed,...morning,...noon,...flag])part.geometry.dispose();
+});
+
+test('Supplementaries displays the saved notice page and map colors, and rests block items on the shelf',async t=>{
+ const pixels=Buffer.alloc(128*128);pixels.set([6,7,18,26,246]);
+ let map;
+ const ink=[];
+ const context={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),
+  putImageData:value=>{map=value.data;},measureText:text=>({width:text.length*5}),fillText:text=>ink.push(text)};
+ assert.equal(drawSavedMap(context,pixels.toString('base64')),true);
+ assert.deepEqual([...map.slice(0,20)],[127,178,56,255,67,94,29,255,255,0,0,255,167,167,167,255,127,167,150,255]);
+ const original=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>context})};
+ t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
+ const surface={elements:[{from:[0,0,0],to:[16,16,16],faces:{north:{texture:'block/stone'},up:{texture:'block/stone'}}}]};
+ const shelf={elements:[{from:[0,1,13],to:[16,4,16],faces:{up:{texture:'supplementaries:block/item_shelf'}}}]};
+ const assets={
+  '/assets/supplementaries/blockstates/notice_board.json':{variants:{'facing=east':{model:'supplementaries:block/notice_board',y:90}}},
+  '/assets/supplementaries/models/block/notice_board.json':surface,
+  '/assets/supplementaries/blockstates/item_shelf.json':{variants:{'facing=west':{model:'supplementaries:block/item_shelf',y:270}}},
+  '/assets/supplementaries/models/block/item_shelf.json':shelf,
+  '/assets/example/models/item/display_cube.json':{parent:'example:block/display_cube'},
+  '/assets/example/models/block/display_cube.json':{...surface,textures:{},display:{fixed:{scale:[.5,.5,.5],rotation:[0,90,0]}},gui_light:'side'},
+ };
+ async function build(block,appearance){
+  const parts=await buildState(block,{blockEntity:appearance,readJson:async name=>assets[name],
+   makeMaterial:sprite=>({sprite})});
+  for(const p of parts){p.geometry.computeBoundingBox();p.geometry.dispose();}
+  return parts;
+ }
+ const book=blockEntityAppearance({id:'supplementaries:notice_board',PageNumber:3,Items:[{Slot:0,id:'minecraft:written_book',
+  components:{'minecraft:written_book_content':{pages:[{raw:{text:'第一页'}},{raw:{text:'第二页\n码头'}}]}}}]});
+ const notice=await build('supplementaries:notice_board[facing=east,has_book=true]',book);
+ assert.deepEqual(ink,['第二页','码头']);
+ assert.ok(notice.find(p=>p.material.map).geometry.boundingBox.min.x>1);
+ const mapped=await build('supplementaries:notice_board[facing=east,has_book=true]',
+  {kind:'supplementaries_notice_board',map_id:2,map_colors:pixels.toString('base64')});
+ assert.ok(mapped.find(p=>p.material.map).geometry.boundingBox.max.y===1);
+ const display=await build('supplementaries:item_shelf[facing=west]',{kind:'supplementaries_display_item',item:'example:display_cube'});
+ const object=display.find(p=>p.material.sprite==='block/stone').geometry.boundingBox;
+ assert.equal(object.min.y,.25);
+ assert.ok(Math.abs((object.max.x+object.min.x)/2-29/32)<1e-6);
+});
+
+test('Supplementaries road signs keep independent arrows, text and wood, and buntings keep directional colors',async t=>{
+ const model=name=>'/assets/supplementaries/models/block/'+name+'.json';
+ const state=name=>'/assets/supplementaries/blockstates/'+name+'.json';
+ const assets={
+  [state('sign_post')]:{variants:{'':{model:'supplementaries:block/sign_post'}}},
+  [model('sign_post')]:{loader:'supplementaries:sign_post'},
+  [model('sign_posts/template')]:{elements:[{from:[-4,2,6],to:[16,7,7],faces:{north:{texture:'#sign'}}}]},
+  [state('rope_buntings')]:{multipart:[{apply:{model:'supplementaries:block/bunting'}}]},
+  [model('bunting')]:{loader:'supplementaries:bunting'},
+ };
+ const drawn=[],before=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>({fillText:text=>drawn.push(text),strokeText(){}})})};
+ t.after(()=>{if(before===undefined)delete globalThis.document;else globalThis.document=before;});
+ async function build(block,nbt){
+  const parts=await buildState(block,{readJson:async name=>{if(!assets[name])throw Error(name);return assets[name];},
+   blockEntity:blockEntityAppearance(nbt),makeMaterial:(sprite,id,tint,blend,emission,fallback)=>({sprite,fallback})});
+  for(const part of parts){part.geometry.computeBoundingBox();part.geometry.dispose();}
+  return parts;
+ }
+ const signs=await build('supplementaries:sign_post',{id:'supplementaries:sign_post',
+  SignDown:{Active:1,Left:0,Yaw:90,WoodType:'biomesoplenty:redwood',
+   TextHolder:{message:['{"text":"红木码头"}'],color:'blue',has_glowing_text:1}},
+  SignUp:{Active:1,Left:1,Yaw:180,WoodType:'minecraft:spruce',
+   TextHolder:{message:[{text:'山路'}],color:'yellow'}}});
+ assert.deepEqual(drawn,['红木码头','山路']);
+ const redwood=signs.find(p=>p.material.fallback==='biomesoplenty:block/redwood_planks');
+ const spruce=signs.find(p=>p.material.sprite==='supplementaries:block/sign_posts/sign_post_spruce');
+ assert.ok(redwood&&spruce);
+ assert.ok(redwood.geometry.boundingBox.max.y<.5&&spruce.geometry.boundingBox.min.y>.5);
+ const labels=signs.filter(part=>part.material.isMaterial);
+ assert.equal(labels.length,2);
+ assert.ok(labels[0].material.isMeshBasicMaterial);
+ assert.ok(labels[0].geometry.boundingBox.max.x-labels[0].geometry.boundingBox.min.x>.9);
+ assert.ok(labels[1].geometry.boundingBox.max.z-labels[1].geometry.boundingBox.min.z>.9);
+
+ const flags={id:'supplementaries:rope_buntings',Items:[
+  {Slot:3,id:'supplementaries:bunting',Count:1,tag:{Color:'light_blue'}},
+  {Slot:2,id:'supplementaries:bunting',Count:1,tag:{Color:'red'}}]};
+ const row=await build('supplementaries:rope_buntings[flip_tile=false]',flags);
+ assert.equal(row.length,4);
+ assert.equal(row.filter(part=>part.motion).length,2);
+ const blue=row.find(p=>p.material.sprite.endsWith('bunting_light_blue'));
+ const red=row.find(p=>p.material.sprite.endsWith('bunting_red'));
+ assert.equal(blue.geometry.boundingBox.max.x,1);
+ assert.equal(red.geometry.boundingBox.min.z,0);
+ const rotated=await build('supplementaries:rope_buntings[flip_tile=true]',flags);
+ assert.equal(rotated.find(p=>p.material.sprite.endsWith('bunting_red')).geometry.boundingBox.max.z,1);
+});
+
+test('Supplementaries rotates chalk and keeps a flower box slot empty',async()=>{
+ const model=(namespace,name)=>'/assets/'+namespace+'/models/block/'+name+'.json';
+ const state=(namespace,name)=>'/assets/'+namespace+'/blockstates/'+name+'.json';
+ const simple=texture=>({elements:[{from:[6,0,6],to:[10,12,10],faces:{up:{texture}}}]});
+ const assets={
+  [state('supplementaries','blackboard')]:{variants:{'facing=east':{model:'supplementaries:block/board',y:90}}},
+  [model('supplementaries','board')]:{loader:'supplementaries:blackboard',frame:'supplementaries:block/frame'},
+  [model('supplementaries','frame')]:simple('supplementaries:block/blackboard'),
+  [state('supplementaries','flower_box')]:{variants:{'face=wall':{model:'supplementaries:block/flower_box'}}},
+  [model('supplementaries','flower_box')]:{loader:'supplementaries:flower_box',box:'supplementaries:block/tray'},
+  [model('supplementaries','tray')]:simple('supplementaries:block/tray'),
+  [state('minecraft','dandelion')]:{variants:{'':{model:'minecraft:block/dandelion'}}},
+  [model('minecraft','dandelion')]:simple('minecraft:block/dandelion'),
+  [model('supplementaries','plants/ginger_flower')]:simple('snowyspirit:block/ginger_pot'),
+ };
+ async function build(block,nbt){
+  const parts=await buildState(block,{readJson:async name=>assets[name],
+   blockEntity:blockEntityAppearance(nbt),makeMaterial:(texture,id,tint,blend,emission)=>({texture,tint,emission})});
+  for(const part of parts){part.geometry.computeBoundingBox();part.geometry.dispose();}
+  return parts;
+ }
+ const pixels=Array(16).fill(0n);pixels[0]=14n;pixels[15]=1n<<60n;
+ const board=await build('supplementaries:blackboard[facing=east,glowing=true]',{id:'supplementaries:blackboard',Pixels:pixels});
+ const red=board.find(p=>p.material.tint===0x993333),white=board.find(p=>p.material.tint===0xffffff);
+ assert.ok(red&&white);
+ assert.equal(red.material.emission,15);
+ assert.equal(red.geometry.boundingBox.min.x,5/16);
+ assert.equal(red.geometry.boundingBox.min.y,15/16);
+ assert.equal(white.geometry.boundingBox.min.y,0);
+ const planter=await build('supplementaries:flower_box[face=wall]',{id:'supplementaries:flower_box',Items:[
+  {Slot:2,id:'snowyspirit:ginger_flower',Count:1},{Slot:0,id:'minecraft:dandelion',Count:1}]});
+ const vanilla=planter.find(p=>p.material.texture==='block/dandelion'),modded=planter.find(p=>p.material.texture==='snowyspirit:block/ginger_pot');
+ assert.equal(planter.length,3);
+ assert.ok(vanilla.geometry.boundingBox.max.x<.5&&modded.geometry.boundingBox.min.x>.5);
+ assert.ok(modded.geometry.boundingBox.min.z>.5);
+});
+
+test('Supplementaries renders saved books, liquid level and a cross-mod timber fill',async()=>{
+ const state=name=>'/assets/supplementaries/blockstates/'+name+'.json';
+ const model=name=>'/assets/supplementaries/models/block/'+name+'.json';
+ const cube=texture=>({elements:[{from:[6,0,4],to:[10,10,12],faces:{up:{texture}}}]});
+ const variant=name=>({variants:{'':{model:'supplementaries:block/'+name}}});
+ const files={
+  [state('book_pile')]:variant('book_pile'),[model('book_pile')]:{loader:'supplementaries:book_pile'},
+  [model('books/book_written')]:cube('supplementaries:block/books/book_written'),
+  [model('books/book_enchanted')]:cube('supplementaries:block/books/book_enchanted'),
+  [state('jar')]:variant('jar'),[model('jar')]:{loader:'supplementaries:jar',model:'supplementaries:block/jar_model',liquid_width:8,liquid_max_height:12,liquid_y_offset:1},
+  [model('jar_model')]:cube('supplementaries:block/jar_top'),
+  '/assets/moonlight/soft_fluids/honey.json':{still_texture:'moonlight:block/soft_fluids/honey_liquid'},
+  [state('timber_frame')]:variant('timber_frame_loader'),
+  [model('timber_frame_loader')]:{loader:'supplementaries:frame_block',overlay:'supplementaries:block/timber_frame_overlay'},
+  [model('timber_frame_overlay')]:cube('supplementaries:block/timber_frame'),
+  '/assets/farmersdelight/blockstates/rich_soil.json':{variants:{'':{model:'farmersdelight:block/rich_soil'}}},
+  '/assets/farmersdelight/models/block/rich_soil.json':cube('farmersdelight:block/rich_soil'),
+ };
+ const parts=async (state,entity)=>{
+  const rendered=await buildState(state,{
+   blockEntity:blockEntityAppearance(entity),readJson:async name=>{if(!files[name])throw Error(name);return files[name];},
+   makeMaterial:(texture,_id,_tint,blend)=>({texture,blend})
+  });
+  return rendered.map(({geometry,material})=>{
+   geometry.computeBoundingBox();const top=geometry.boundingBox.max.y;geometry.dispose();
+   return {...material,top};
+  });
+ };
+ const books=await parts('supplementaries:book_pile[books=2]',{id:'supplementaries:book_pile',Items:[
+  {Slot:1,id:'minecraft:written_book',Count:1},{Slot:0,id:'minecraft:enchanted_book',Count:1}]});
+ assert.deepEqual(books.map(part=>part.texture),['supplementaries:block/books/book_enchanted','supplementaries:block/books/book_written']);
+ assert.ok(books[1].top>books[0].top);
+ const jar=await parts('supplementaries:jar',{id:'supplementaries:jar',FluidHolder:{Fluid:'moonlight:honey',Count:6}});
+ assert.deepEqual(jar[1],{texture:'moonlight:block/soft_fluids/honey_liquid',blend:true,top:7/16});
+ const frame=await parts('supplementaries:timber_frame[has_block=true]',{id:'supplementaries:timber_frame',Mimic:{Name:'farmersdelight:rich_soil'}});
+ assert.ok(frame.some(part=>part.texture==='farmersdelight:block/rich_soil'));
+});
+
+test('mod blockstates resolve namespaced model parents and textures',async()=>{
+ const assets={
+  '/assets/furniture/blockstates/cabinet.json':{variants:{'facing=east':{model:'furniture:block/cabinet',y:90}}},
+  '/assets/furniture/models/block/cabinet.json':{parent:'library:block/cabinet_shape',render_type:'forge:translucent',
+   textures:{panel:'furniture:block/cabinet.v2'}},
+  '/assets/library/models/block/cabinet_shape.json':{
+   elements:[{from:[0,0,0],to:[12,8,10],faces:{up:{texture:'#panel'},south:{texture:'minecraft:block/oak_planks'}}}]},
+ };
+ const parts=await buildState('furniture:cabinet[facing=east]',{
+  readJson:async name=>{assert.ok(assets[name],name);return assets[name];},
+  makeMaterial:(texture,id,tint,translucent)=>({texture:resourcePath('textures',texture,'.png'),translucent})
+ });
+ assert.deepEqual(parts.map(p=>p.material),[
+  {texture:'furniture/textures/block/cabinet.v2.png',translucent:true},
+  {texture:'minecraft/textures/block/oak_planks.png',translucent:true}
+ ]);
+ for(const p of parts)p.geometry.dispose();
+ assert.throws(()=>resourcePath('models','furniture:../secret','.json'),/无效/);
+});
 
 test('lily pads keep their tinted, cutout surface instead of a missing-model cube',async()=>{
  const face={texture:'#leaf',tintindex:0};

@@ -41,6 +41,7 @@ export function snapshotBytes(snapshot){
  const canonical={schema:1,minecraft:snapshot.minecraft,world:snapshot.world,uuid:snapshot.uuid,bounds:snapshot.bounds,blocks:orderedBlocks(snapshot.blocks)};
  if(snapshot.context_blocks)canonical.context_blocks=orderedBlocks(snapshot.context_blocks);
  if(snapshot.block_entities&&Object.keys(snapshot.block_entities).length)canonical.block_entities=orderedBlocks(snapshot.block_entities);
+ if(snapshot.armor_stands?.length)canonical.armor_stands=snapshot.armor_stands;
  return JSON.stringify(canonical);
 }
 export function projectStore(root){

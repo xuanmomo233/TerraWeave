@@ -3,6 +3,7 @@ import {awaitTextures} from './model-terrain.js';
 import {updateAnimatedTexture} from './texture-animation.js';
 import {DEFAULT_RENDER_CAPACITY} from './render-capacity.js';
 import {compactBlockLookup,compactModelBytes,compactWorldMesh,coordinateOf,indexCount,vertexCount} from './compact-world-mesh.js';
+import {animatedDecorationMesh,placeDecoration} from './decoration-motion.js';
 
 export function createTextureAtlas(materials,previous,maxDimension=Infinity){
   const maps=[...new Set([...materials].map(m=>m.map).filter(Boolean))];
@@ -85,7 +86,7 @@ export const MAX_SCENE_VERTICES=DEFAULT_RENDER_CAPACITY.maxVertices;
 const helper=s=>/^minecraft:(barrier|structure_void|light)(\[|$)/.test(s);
 export const modelGroupKey=(g,minecraft)=>{
  const key=[minecraft,g.state,g.mask,g.fluid_mask,g.fluid_corners,g.block_entity,g.variantIndices];
- if(g.model_state)key.push(g.model_state);
+ if(g.model_state||g.neighbors)key.push(g.model_state,g.neighbors);
  return JSON.stringify(key);
 };
 const keyFor=modelGroupKey;
@@ -127,9 +128,19 @@ export class TexturedWorld{
  }
  trimTileCache(){while(this.cache.size>this.capacity.cpuTiles)this.cache.delete(this.cache.keys().next().value);}
  setShowInvisible(value,map){this.showInvisible=value;if(map&&this.markerMaterial.map!==map){this.markerMaterial.map=map;this.markerMaterial.needsUpdate=true;}for(const group of this.meshes.values())for(const child of group.children)if(child.isPoints)child.visible=value;}
- dispose(group){for(const child of group.children)child.geometry.dispose();}
+ dispose(group){for(const child of group.children)if(!child.userData.motion)child.geometry.dispose();}
  clear(){this.cancelUpdate();for(const group of this.meshes.values()){this.scene.remove(group);this.dispose(group);}this.meshes.clear();this.lookups.clear();for(const mat of this.materials.values())mat.dispose();this.materials.clear();this.atlas?.texture.dispose();this.atlas=null;this.signature='';this.coverageKey='';this.residentRevision=undefined;this.completeResidency=undefined;this.loadedVertices=0;this.loadedCost=0;this.omittedTiles=0;this.lastUpdate=undefined;}
- rebase(origin,bounds){this.origin=[...origin];this.cutBounds=bounds;for(const group of this.meshes.values())group.position.set(...group.userData.origin.map((n,i)=>n-origin[i]));this.uniforms.active.value=!!bounds;if(bounds){this.uniforms.min.value.set(...bounds.slice(0,3).map((n,i)=>n-origin[i]));this.uniforms.max.value.set(...bounds.slice(3).map((n,i)=>n+1-origin[i]));}}
+ rebase(origin,bounds){
+  const changed=JSON.stringify(bounds)!==JSON.stringify(this.cutBounds);
+  this.origin=[...origin];this.cutBounds=bounds;
+  for(const group of this.meshes.values())group.position.set(...group.userData.origin.map((n,i)=>n-origin[i]));
+  if(changed)for(const mesh of this.motionMeshes())this.showDecoration(mesh);
+  this.uniforms.active.value=!!bounds;
+  if(bounds){
+   this.uniforms.min.value.set(...bounds.slice(0,3).map((n,i)=>n-origin[i]));
+   this.uniforms.max.value.set(...bounds.slice(3).map((n,i)=>n+1-origin[i]));
+  }
+ }
  indexTiles(info){
   const result=new Map(),world=info.bounds??[-64,-64,-64,63,319,63];
   for(const [cx,cz,y0,y1] of [...info.occupied_chunks,...(info.helper_chunks??[])]){
@@ -213,7 +224,7 @@ export class TexturedWorld{
     if(!this.prepared.has(key)){
      let pending=this.pendingParts.get(key);
      if(!pending){
-      pending=Promise.resolve(this.parts(modelState,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices}))
+      pending=Promise.resolve(this.parts(modelState,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices,neighbors:g.neighbors}))
        .then(parts=>this.prepared.set(key,parts)).finally(()=>this.pendingParts.delete(key));
       this.pendingParts.set(key,pending);
      }
@@ -321,7 +332,7 @@ export class TexturedWorld{
   return m;
  }
  bake(tile,origin,resources=this,pass){
-  const {atlas}=resources,buckets=new Map(),markers=[];
+  const {atlas}=resources,buckets=new Map(),markers=[],motions=[];
   for(const g of tile.groups){
    if(helper(g.state)){
     if(pass!=='opaque'&&g.state==='minecraft:barrier')for(const p of g.positions)markers.push(...coordinateOf(p).map(n=>n+.5));
@@ -329,6 +340,13 @@ export class TexturedWorld{
    }
    for(const part of this.prepared.get(keyFor(g,tile.minecraft))??[]){
     if(pass&&!!part.material.transparent!==(pass==='transparent'))continue;
+    if(part.motion){
+     for(const encoded of g.positions){
+      const anchor=coordinateOf(encoded),owner=[anchor[0]+tile.bounds[0],anchor[1],anchor[2]+tile.bounds[2]];
+      motions.push(animatedDecorationMesh(part,anchor,{tile,motionOwner:owner},this.motionTime??0));
+     }
+     continue;
+    }
     const key=this.style(part.material);
     if(!buckets.has(key))buckets.set(key,{source:part.material,items:[],vertices:0,indices:0});
     const bucket=buckets.get(key);
@@ -340,8 +358,12 @@ export class TexturedWorld{
   const tileKey=tile.x+','+tile.z;
   if(pass!=='transparent'||!resources.lookups.has(tileKey))resources.lookups.set(tileKey,compactBlockLookup(tile.groups));
   const group=new THREE.Group(),tileOrigin=[tile.bounds[0],0,tile.bounds[2]];
-  group.userData={origin:tileOrigin,tile};
+  group.userData={origin:tileOrigin,tile,motions};
   group.position.set(...tileOrigin.map((n,i)=>n-origin[i]));
+  for(const mesh of motions){
+   this.showDecoration(mesh);
+   group.add(mesh);
+  }
   for(const bucket of buckets.values()){
    const mesh=compactWorldMesh(bucket,atlas,this.atlasMaterial(bucket.source,resources));
    mesh.userData={tile,atlasSource:bucket.source};
@@ -484,9 +506,25 @@ export class TexturedWorld{
   finally{if(this.loading===task){this.loading=null;this.loadingSignature='';}}
  }
  stateAt(x,y,z){const key=Math.floor(x/32)+','+Math.floor(z/32),encoded=(y+64)*1024+((z%32+32)%32)*32+(x%32+32)%32;return this.lookups.get(key)?.get(encoded);}
- meshList(){return [...this.meshes.values()].flatMap(group=>group.children.filter(child=>child.isMesh));}
- animate(now){return this.enabled&&(this.atlas?.animate?.(now)??false);}
+ meshList(){return [...this.meshes.values()].flatMap(group=>group.children.filter(child=>child.isMesh&&child.visible));}
+ motionMeshes(){return [...this.meshes.values()].flatMap(group=>group.userData.motions??[]);}
+ showDecoration(mesh){
+  const bounds=this.cutBounds,owner=mesh.userData.motionOwner;
+  mesh.visible=!bounds||!owner.every((n,i)=>n>=bounds[i]&&n<=bounds[i+3]);
+ }
+ animate(now,animateTextures=true){
+  let changed=this.enabled&&animateTextures&&(this.atlas?.animate?.(now)??false);
+  this.texturesChanged=changed;
+  const time=Math.floor(now/50)*50;
+  if(time!==this.motionTime){
+   this.motionTime=time;
+   if(this.enabled)for(const mesh of this.motionMeshes())if(mesh.visible){placeDecoration(mesh,time);changed=true;}
+  }
+  return changed;
+ }
  hitBlock(hit){
+  const owner=hit.object.userData.motionOwner;
+  if(owner)return {coordinate:owner,state:this.stateAt(...owner),normal:hit.face.normal.clone().transformDirection(hit.object.matrixWorld).toArray()};
   const tile=hit.object.userData.tile,encoded=hit.object.geometry.getAttribute('blockOwner').getX(hit.face.a);
   const [x,y,z]=coordinateOf(encoded),coordinate=[x+tile.bounds[0],y,z+tile.bounds[2]];
   return {coordinate,state:this.stateAt(...coordinate),appearance:tile.block_entities?.[coordinate.join()],normal:hit.face.normal.toArray()};

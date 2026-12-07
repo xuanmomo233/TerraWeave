@@ -23,9 +23,11 @@ function coordinate(key){
   Math.abs(p[0])>30000000||Math.abs(p[2])>30000000||p[1]<-64||p[1]>319)throw Error('无效的方块坐标 '+key);
  return p;
 }
-const stateOk=s=>typeof s==='string'&&/^minecraft:[a-z0-9_]+(?:\[[a-z0-9_=-]+(?:,[a-z0-9_=-]+)*\])?$/.test(s)&&s.length<=512;
+const stateOk=s=>typeof s==='string'&&/^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[a-z0-9_.-]+=[a-z0-9_.-]+(?:,[a-z0-9_.-]+=[a-z0-9_.-]+)*\])?$/.test(s)&&!s.includes('..')&&s.length<=512;
 const signState=s=>typeof s==='string'&&/^minecraft:[a-z0-9_]+_sign(?:\[|$)/.test(s);
 const exactEntityState=s=>typeof s==='string'&&/^minecraft:(?:chest|trapped_chest|barrel|(?:[a-z_]+_)?shulker_box|[a-z_]+_banner)(?:\[|$)/.test(s);
+const standChanges=record=>record.batches.flatMap(batch=>batch.stand_changes??[]);
+const finiteVector=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
 export function validateDesignPacket(value,{allowLocalWorld=false}={}){
  const plain=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
  const validWorld=validId(value?.world_uuid)||allowLocalWorld&&/^local-[a-f0-9]{32}$/.test(value?.world_uuid??'');
@@ -36,6 +38,22 @@ export function validateDesignPacket(value,{allowLocalWorld=false}={}){
  for(const table of [value.base,value.changes,value.previously_applied])for(const [key,state] of Object.entries(table)){
   coordinate(key);
   if(!stateOk(state)||!Object.hasOwn(value.base,key))throw Error('缺少原始方块状态 '+key);
+ }
+ if(value.block_entities!==undefined){
+  if(!plain(value.block_entities))throw Error('无效的模板方块实体');
+  for(const [key,detail] of Object.entries(value.block_entities)){
+   coordinate(key);
+   const state=value.changes[key]??value.base[key];
+   if(!plain(detail)||!(detail.template_sign&&signState(state)||Array.isArray(detail.template_items)&&/^minecraft:(chest|trapped_chest)(\[|$)/.test(state)))throw Error('模板方块实体与目标方块不匹配 '+key);
+  }
+ }
+ if(value.armor_stands!==undefined){
+  if(!plain(value.armor_stands)||Object.keys(value.armor_stands).length>2048)throw Error('无效的模板盔甲架');
+  for(const [key,stand] of Object.entries(value.armor_stands)){
+   if(!/^[a-f0-9]{32}$/.test(key)||stand?.type!=='minecraft:armor_stand'||!finiteVector(stand.position,3)||!finiteVector(stand.rotation,2))
+    throw Error('无效的模板盔甲架数据');
+   coordinate(stand.position.map(Math.floor).join(','));
+  }
  }
  return value;
 }
@@ -56,7 +74,7 @@ function summary(record){
  const batches=record.batches;
  return {operation_id:record.id,world_uuid:record.world_uuid,draft_id:record.draft_id,draft_revision:record.draft_revision,
   kind:record.kind,complete:record.complete,batches_committed:batches.length,batches_total:record.batch_ends.length,
-  changed:batches.reduce((n,b)=>n+b.changed,0),already:batches.reduce((n,b)=>n+b.already,0),
+  changed:batches.reduce((n,b)=>n+b.changed,0),armor_stands_changed:standChanges(record).length,already:batches.reduce((n,b)=>n+b.already,0),
   conflict_count:batches.reduce((n,b)=>n+b.conflicts.length,0),conflicts:batches.flatMap(b=>b.conflicts.slice(0,128)).slice(0,128),
   undoable:batches.every(b=>b.undoable===true),error:record.error};
 }
@@ -76,6 +94,7 @@ export function bridgeTransport(directory,{timeout=90_000}={}){
   if(heartbeat.world_uuid!==request.world_uuid)throw Error('写入目标与方案世界 UUID 不一致');
   if(request.minecraft&&heartbeat.minecraft!==request.minecraft)
    throw Error('方案版本 '+request.minecraft+' 与目标服 '+heartbeat.minecraft+' 不一致');
+  if(request.template_details&&heartbeat.template_details!==1)throw Error('目标服需要新版工坊桥接才能写入模板的盔甲架、箱子和告示牌数据');
   if(heartbeat.sign_payload!==1&&request.blocks?.some(block=>
    Object.hasOwn(block,'before_sign')||Object.hasOwn(block,'after_sign')||signState(block.state)||signState(block.before)))
    throw Error('目标服的配套插件需要升级，才能写入或撤销告示牌');
@@ -135,9 +154,14 @@ export function worldWriter({directory,send}){
   record.error=undefined;
   try{
    for(let index=record.batches.length;index<record.batch_ends.length;index++){
-    const request={action:'apply_blocks',world_uuid:record.world_uuid,...(record.minecraft?{minecraft:record.minecraft}:{}),physics:false,durable:true,blocks:record.edits.slice(record.batch_ends[index-1]??0,record.batch_ends[index])};
+    const edits=record.edits.slice(record.batch_ends[index-1]??0,record.batch_ends[index]);
+    const stands=edits.filter(e=>e.stand_id);
+    const request={action:'apply_blocks',world_uuid:record.world_uuid,...(record.minecraft?{minecraft:record.minecraft}:{}),physics:false,durable:true,blocks:edits.filter(e=>!e.stand_id)};
+    if(record.template_details)request.template_details=true;
+    if(stands.length)request.armor_stands=stands;
     const receipt=await send(idFor(record.id+'/'+index),request);
     if(receipt.world_uuid!==record.world_uuid||!Array.isArray(receipt.changes)||!Array.isArray(receipt.conflicts))throw Error('插件返回了无效的写入回执');
+    if(stands.length&&!Array.isArray(receipt.stand_changes))throw Error('插件没有返回盔甲架写入回执');
     record.batches.push(receipt);
     durable(file(record.id),record);
    }
@@ -163,17 +187,35 @@ export function worldWriter({directory,send}){
     ready(operations,id,design.world_uuid);
     if(previous.some(r=>r.draft_revision>design.draft_revision))throw Error('存在更新的已提交方案修订');
     const applied={...design.previously_applied};
+    const knownEntities=new Map(),knownStands=new Map();
     for(const r of previous)for(const change of changesIn(r)){
      const key=keyOf(change);
      if(change.after===design.base[key])delete applied[key];else applied[key]=change.after;
+     if(Object.hasOwn(change,'after_entity'))knownEntities.set(key,{base:knownEntities.get(key)?.base??{value:change.before_entity},current:change.after_entity});
     }
-    const edits=[...new Set([...Object.keys(design.changes),...Object.keys(applied)])].sort().map(key=>{
+    for(const r of previous)for(const change of standChanges(r))knownStands.set(change.stand_id,change.after_stand);
+    const details=design.block_entities??{},stands=design.armor_stands??{};
+    const templateDetails=!!(design.block_entities||design.armor_stands||previous.some(r=>r.template_details));
+    const entityKeys=templateDetails?[...new Set([...Object.keys(details),...knownEntities.keys()])]:[];
+    const edits=[...new Set([...Object.keys(design.changes),...Object.keys(applied),...entityKeys])].sort().map(key=>{
      const [x,y,z]=coordinate(key),before=applied[key]??design.base[key],state=design.changes[key]??design.base[key];
      if(!stateOk(state)||!stateOk(before))throw Error('方案没有保留先前写入位置的原始方块 '+key);
-     return {x,y,z,before,state};
+     const edit={x,y,z,before,state},known=knownEntities.get(key);
+     if(Object.hasOwn(details,key)){
+      edit.after_entity=details[key];
+      if(known)edit.before_entity=known.current;
+     }else if(known&&templateDetails&&state===design.base[key]&&known.base.value!==null){
+      edit.before_entity=known.current;
+      edit.after_entity=known.base.value;
+     }
+     return edit;
     });
+    for(const stand_id of new Set([...Object.keys(stands),...knownStands.keys()])){
+     const before_stand=knownStands.get(stand_id)??null,after_stand=stands[stand_id]??null;
+     if(JSON.stringify(before_stand)!==JSON.stringify(after_stand))edits.push({stand_id,before_stand,after_stand});
+    }
     const record={id,digest,order:operations.length,kind:'apply',world_uuid:design.world_uuid,draft_id:design.draft_id,
-     draft_revision:design.draft_revision,plan_id:design.plan_id,minecraft:design.minecraft,label:design.label,edits,batch_ends:batchEnds(edits),batches:[],complete:false};
+     draft_revision:design.draft_revision,plan_id:design.plan_id,minecraft:design.minecraft,label:design.label,edits,batch_ends:batchEnds(edits),batches:[],complete:false,...(templateDetails?{template_details:true}:{})};
     durable(file(id),record);
     return resume(record);
    }));
@@ -205,8 +247,9 @@ export function worldWriter({directory,send}){
     const edits=changesIn(source).map(c=>({x:c.x,y:c.y,z:c.z,before:c.after,state:c.before,
      ...(Object.hasOwn(c,'after_entity')?{before_entity:c.after_entity,after_entity:c.before_entity}:
       Object.hasOwn(c,'after_sign')?{before_sign:c.after_sign,after_sign:c.before_sign}:{})}));
+    for(const c of standChanges(source))edits.push({stand_id:c.stand_id,before_stand:c.after_stand,after_stand:c.before_stand});
     const record={id:next,parent:id,order:operations.length,kind:direction,world_uuid:original.world_uuid,
-     draft_id:original.draft_id,draft_revision:original.draft_revision,plan_id:original.plan_id,minecraft:source.minecraft??source.batches.find(b=>b.minecraft)?.minecraft,label:original.label,edits,batch_ends:batchEnds(edits),batches:[],complete:false};
+     draft_id:original.draft_id,draft_revision:original.draft_revision,plan_id:original.plan_id,minecraft:source.minecraft??source.batches.find(b=>b.minecraft)?.minecraft,label:original.label,edits,batch_ends:batchEnds(edits),batches:[],complete:false,...(original.template_details?{template_details:true}:{})};
     durable(file(next),record);
     return resume(record);
    }));

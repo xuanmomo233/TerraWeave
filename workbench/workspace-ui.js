@@ -118,6 +118,7 @@ export function mountWorkspaceUI(context){
   for(const id of ['layer','layer-number','single-layer','grid','outline'])$(id).disabled=busy||!r||r.panorama;
   $('draft-fill').disabled=busy||!d||!!blocked;
   $('draft-fill').title=blocked;
+  $('template-open').disabled=busy||!d||!!blocked;
   if(blocked&&['paint','erase'].includes(activeTool))toolChanged('select');
   document.querySelectorAll('[data-tool="box"],[data-tool="paint"],[data-tool="erase"]').forEach(e=>{
    e.disabled=!!r?.panorama||!!blocked&&e.dataset.tool!=='box';
@@ -535,10 +536,10 @@ export function mountWorkspaceUI(context){
  document.querySelectorAll('[data-tool]').forEach(e=>e.onclick=()=>chooseTool(e.dataset.tool));
  const saveBounds=b=>run(()=>call('set_selection',{region_id:context.getRegion().id,bounds:b,label:$('label').value||'区域'}));
  function assertDraftEditable(){const reason=draftEditBlock();if(reason)throw Error(reason);}
- async function editDraft(args){
+ async function editDraft(args,tool='edit_draft'){
   assertDraftEditable();
   const previous=currentDraft()?.revision??context.getRegion()?.draft_revision;
-  const result=await call('edit_draft',{...args,preview:{mode:editedPreviewMode(),keep_camera:true,reveal_changes:context.getRegion()?.reveal_changes}});
+  const result=await call(tool,{...args,preview:{mode:editedPreviewMode(),keep_camera:true,reveal_changes:context.getRegion()?.reveal_changes}});
   if(previous===undefined||result.revision>previous)historyScope='draft';
   return result;
  }
@@ -569,6 +570,35 @@ export function mountWorkspaceUI(context){
  };
  for(const mode of ['target','base','diff'])$('draft-'+mode).onclick=()=>run(()=>call('preview_draft',{draft_id:context.getRegion().draft_id,mode,keep_camera:true}));
  $('draft-fill').onclick=()=>run(()=>{const d=currentDraft();if(!d)throw Error('请先创建草稿');return editDraft({draft_id:d.id,fill:{bounds:bounds('d'),state:$('block-state').value}});});
+ const templateDialog=$('template-dialog'),templateAxes=['x','y','z'];
+ let templateDraft;
+ $('template-open').onclick=()=>{
+  const region=context.getRegion();
+  templateDraft=region.draft_id;
+  const origin=picked?.key===activeKey&&picked.snapshot===region.snapshot_hash?picked.coordinate:
+   region.focus_position??region.loaded_bounds.slice(0,3).map((n,i)=>(n+region.loaded_bounds[i+3])/2);
+  templateAxes.forEach((axis,i)=>$('template-'+axis).value=Math.floor(origin[i]));
+  $('template-air').checked=false;
+  templateDialog.showModal();
+ };
+ $('template-cancel').onclick=()=>templateDialog.close();
+ $('template-browse').onclick=async()=>{
+  try{const file=await invoke('pick_design_export',{template:true});if(file)$('template-path').value=file;}
+  catch(error){say(String(error));}
+ };
+ $('template-form').onsubmit=event=>{
+  event.preventDefault();
+  const args={draft_id:templateDraft,path:$('template-path').value.trim(),
+   origin:templateAxes.map(axis=>$('template-'+axis).valueAsNumber),include_air:$('template-air').checked};
+  templateDialog.close();
+  return run(async()=>{
+   if(currentDraft()?.id!==args.draft_id)throw Error('当前草稿已切换，请重新选择模板放置位置');
+   const result=await editDraft(args,'import_building_template');
+   const info=result.template;
+   const skipped=info.skipped_entities+info.skipped_block_entities;
+   return {...result,message:'模板导入草稿第 '+result.revision+' 版 · '+info.placed_cells+' 个方块坐标 · '+info.armor_stands+' 个盔甲架 · '+info.block_entities+' 处方块附加数据'+(skipped?' · 跳过 '+skipped+' 个其它实体或方块实体':'')+(result.preview_error?'。预览刷新失败：'+result.preview_error:'')};
+  },'正在导入建筑模板…');
+ };
  $('detail-object-action').onclick=()=>{const r=context.getRegion();if(!r?.draft_id)return call('open_map');openDraftAction('delete',currentDraft()??{id:r.draft_id,label:r.label});};
  $('undo').onclick=()=>undoContext(false);$('redo').onclick=()=>undoContext(true);
  $('compact').onclick=()=>run(()=>call('compact_storage'));

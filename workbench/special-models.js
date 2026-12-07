@@ -8,18 +8,19 @@ function cuboid(size,center,uvSize,offset=[0,0],textureSize=[64,64]){
 }
 function orient(g,facing){g.translate(-.5,0,-.5);g.rotateY(({north:0,east:-1,south:2,west:1}[facing]??0)*Math.PI/2);g.translate(.5,0,.5);return g;}
 const signMaterials=new Map();
-function signInk(side,hanging){
+export function signInk(side,hanging,singleLine=false){
  if(!side?.lines.some(Boolean))return null;
- const key=JSON.stringify([side,hanging]);
+ const key=JSON.stringify([side,hanging,singleLine]);
  if(signMaterials.has(key))return signMaterials.get(key);
  const canvas=document.createElement('canvas');
- canvas.width=128;canvas.height=hanging?72:64;
+ canvas.width=128;canvas.height=singleLine?20:hanging?72:64;
  const ctx=canvas.getContext('2d');
  ctx.textAlign='center';ctx.textBaseline='middle';
- ctx.font=(hanging?16:14)+'px "Microsoft YaHei", monospace';
+ ctx.font=(singleLine?17:hanging?16:14)+'px "Microsoft YaHei", monospace';
  ctx.fillStyle='#'+side.color.toString(16).padStart(6,'0');
- for(const [row,text] of side.lines.entries()){
-  const y=(row+.5)*canvas.height/4;
+ const lines=singleLine?side.lines.slice(0,1):side.lines;
+ for(const [row,text] of lines.entries()){
+  const y=(row+.5)*canvas.height/(singleLine?1:4);
   if(side.glowing){
    ctx.strokeStyle=side.color===0x1d1d21?'#bdb8a6':'#252121';
    ctx.lineWidth=2;
@@ -34,6 +35,12 @@ function signInk(side,hanging){
  const ink=new Ink({map,alphaTest:.35});
  signMaterials.set(key,ink);
  return ink;
+}
+
+export function roadSignText(ink,transform){
+ const material=signInk(ink,false,true);
+ if(!material)return null;
+ return {geometry:new THREE.PlaneGeometry(15/16,9/64).applyMatrix4(transform),material};
 }
 
 export function signFaceText(id,appearance,element,face,board){
@@ -143,6 +150,25 @@ function chestModel(id,props,makeMaterial){
  boxes.push(cuboid([lockWidth/16,4/16,1/16],[lockCenter/16,9/16,.5/16],[lockWidth,4,1],[2,4]));
  const suffix=left||right?'_'+type:'';
  return [{geometry:orient(mergeGeometries(boxes),props.facing),material:makeMaterial('entity/chest/'+sprite+suffix,id,false)}];
+}
+
+export function closetModel(props){
+ const height=props.type==='right'?16:14,hingeRight=props.hinge==='right';
+ const back=cuboid([14/16,height/16,11/16],[.5,height/32,6.5/16],[14,height,11]);
+ const door=cuboid([14/16,height/16,4/16],[.5,height/32,13/16],[14,height,4],[0,11+height]);
+ const geometry=mergeGeometries([back,door]);
+ back.dispose();door.dispose();
+ if(hingeRight){
+  const index=geometry.index;
+  geometry.translate(-.5,0,0).scale(-1,1,1).translate(.5,0,0);
+  for(let i=0;i<index.count;i+=3){
+   const second=index.getX(i+1);
+   index.setX(i+1,index.getX(i+2));
+   index.setX(i+2,second);
+  }
+ }
+ const opposite={north:'south',east:'west',south:'north',west:'east'};
+ return orient(geometry,opposite[props.facing??'south']);
 }
 
 export function specialModel(id,props,makeMaterial,appearance,minecraft=baselineMinecraft){

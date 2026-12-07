@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {Matrix4,Vector3} from 'three';
 import {createTextureAtlas,modelGroupKey} from './textured-world.js';
+import {decorationMatrix} from './decoration-motion.js';
 import {awaitTextures} from './model-terrain.js';
 import {callWorkbench,invokeProject} from './workbench-api.js';
 import {cameraMedium} from './tools/fluid-shape.mjs';
@@ -52,6 +53,10 @@ function modelMeshes(group){
  group?.traverseVisible(node=>{if(node.isMesh)result.push(node);});
  return result;
 }
+function previewMeshes(data){
+ return [...modelMeshes(data.modelGroup),...(!data.region?.panorama?(data.chunks?.motionMeshes?.()??[]):[]),
+  ...(data.lod?.enabled?(data.lod.motionMeshes?.()??[]).filter(mesh=>mesh.visible):[])];
+}
 function lightPositions(data,tiles=loadedTiles(data.lod)){
  const keys=new Set();
  const column=(x,z)=>{keys.add(x+','+z);};
@@ -75,7 +80,7 @@ function meshSource(geometry,material,atlas,stage){
   rect:[x/d,1-(y+h)/d,w/d,h/d],color:[color>>16&255,color>>8&255,color&255],stage};
 }
 
-function terrainItems({lod,chunks,snapshot,region},tiles=loadedTiles(lod),includeLocal=true){
+function terrainItems({lod,chunks,snapshot,region},tiles=loadedTiles(lod),includeLocal=true,motionTime){
  const items=[],missing=new Set();
  for(const tile of tiles){
   for(const g of tile.groups){
@@ -83,12 +88,14 @@ function terrainItems({lod,chunks,snapshot,region},tiles=loadedTiles(lod),includ
    const positions=positionsFor(tile,g,region.panorama?null:snapshot.bounds);
    if(!positions.length)continue;
    for(const part of parts){
+    if(part.motion&&motionTime===undefined)continue;
     if(part.material.wireframe)missing.add(g.state);
-    else items.push({geometry:part.geometry,material:part.material,state:g.state,positions});
+    else items.push({geometry:part.geometry,material:part.material,state:g.state,positions,motion:part.motion,motionTime});
    }
   }
  }
  if(includeLocal&&!region.panorama)for(const mesh of chunks.meshes()){
+  if(mesh.userData.motion)continue;
   const {ps,s}=mesh.userData;
   if(!ps?.length||!s||/^minecraft:(?:barrier|structure_void|light)(\[|$)/.test(s))continue;
   if(mesh.material.wireframe)missing.add(s);
@@ -99,14 +106,18 @@ function terrainItems({lod,chunks,snapshot,region},tiles=loadedTiles(lod),includ
 
 function terrainSourceBuilder(atlas,pack){
  const models=[],batches=[],cache=new Map(),ids=new Map();
- const add=({geometry,material,state,positions})=>{
+ const add=({geometry,material,state,positions,motion,motionTime})=>{
   const water=!!material.userData.water;
   const stage=material.transparent?'gbuffers_water':blockEntity.test(state)?'gbuffers_block':'gbuffers_terrain';
-  const key=[geometry.id,material.id,stage].join(':');
+  const key=[geometry.id,material.id,stage,motionTime??''].join(':');
   let model=cache.get(key);
   if(model===undefined){
    model=models.length;cache.set(key,model);
-   models.push(meshSource(geometry,material,atlas,stage));
+   if(motion){
+    const posed=geometry.clone().applyMatrix4(decorationMatrix(motion,motionTime));
+    models.push(meshSource(posed,material,atlas,stage));
+    posed.dispose();
+   }else models.push(meshSource(geometry,material,atlas,stage));
   }
   const idKey=water?'minecraft:water':state;
   if(!ids.has(idKey))ids.set(idKey,entityId(state,pack.block_rules,water));
@@ -405,7 +416,7 @@ export class OfflineIrisView{
   if(this.backgroundWork||this.background||this.backgroundErrorKey===data.key)return;
   const job={key:data.key,token:crypto.randomUUID(),ready:false};
   this.background=this.backgroundWork=job;
-  const shader=this.shader,placed=modelMeshes(data.modelGroup);
+  const shader=this.shader,placed=previewMeshes(data);
   const {source,environment,coverage,lightKey}=this.sceneInputKey(data);
   const current=()=>this.background===job&&this.viewKey===job.key;
   let prepared,begun=false;
@@ -481,7 +492,7 @@ export class OfflineIrisView{
     resident=old;
    }
   }
-  const placed=resident?[]:modelMeshes(modelGroup);
+  const placed=resident?[]:previewMeshes(data);
   const shader=this.shader;
   const animationTime=data.animationTime??performance.now();
   const cameraMoved=()=>!exportFrame&&this.queued&&this.residentFor(this.queued);
@@ -533,8 +544,7 @@ export class OfflineIrisView{
     return mesh.matrixWorld.toArray();
    });
   }else if(placed.length){
-   modelGroup.updateWorldMatrix(true,true);
-   frame.placement_transforms=placed.map(mesh=>mesh.matrixWorld.toArray());
+   frame.placement_transforms=placed.map(mesh=>{mesh.updateWorldMatrix(true,false);return mesh.matrixWorld.toArray();});
   }
   if(this.lastDayTime!==dayTime)frame.reset_history=true;
   let atlasVersion=this.atlasVersion;
@@ -619,7 +629,7 @@ export class OfflineIrisView{
     const tiles=batch.map(entry=>entry.tile);
     const {world}=await callWorkbench('offline_iris_inputs',{shader,...source,chunk_positions:lightPositions(data,tiles),light_only:true});
     if(world.world_uuid!==region.world_uuid)throw Error('全景光影批次的存档已变化');
-    const terrain=terrainItems(data,tiles);
+    const terrain=terrainItems(data,tiles,true,animationTime);
     for(const state of terrain.missing)missing.add(state);
     for(const geometry of irisTerrainBatches(terrainSources(terrain.items,header.atlas,inputs.pack),Math.min(nativeTerrainLimit,lod.capacity.maxVertices))){
      await invoke('iris_capture_batch',{source:{...geometry,light:world.chunks}});

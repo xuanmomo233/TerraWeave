@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import {wantedChunks,cellsInChunk} from './chunk-index.js';
 import {updateAnimatedTexture} from './texture-animation.js';
 import {sortTransparentInstances} from './transparent-sort.js';
+import {animatedDecorationMesh,placeDecoration} from './decoration-motion.js';
 export class ChunkRenderer {
  constructor(scene,parts,origin){this.scene=scene;this.parts=parts;this.origin=origin;this.loaded=new Map();this.animatedMaps=[];this.epoch=0;this.busy=false;this.stats={};}
- reset(index,cap,min=-Infinity){this.epoch++;for(const v of this.loaded.values())this.dispose(v);this.loaded.clear();this.animatedMaps=[];this.index=index;this.cap=cap;this.min=min;this.stats={built:0,evicted:0,buildMs:0,activeChunks:0,activeBlocks:0};}
+ reset(index,cap,min=-Infinity){this.epoch++;for(const v of this.loaded.values())this.dispose(v);this.loaded.clear();this.animatedMaps=[];this.motions=[];this.index=index;this.cap=cap;this.min=min;this.stats={built:0,evicted:0,buildMs:0,activeChunks:0,activeBlocks:0};}
  dispose(v){this.scene.remove(v.group);v.group.traverse(o=>{if(o.isInstancedMesh)o.dispose()});v.group.clear();}
  async update(x,z,radius,maxChunks=36,{parts=this.parts,dirty,prepare,chooseVariants,minecraft,geometry=this,isCurrent=()=>true}={}){
   const {index,cap,min,origin,replace=false}=geometry;
@@ -19,10 +20,10 @@ export class ChunkRenderer {
     const cells=cellsInChunk(chunk,cap,min),group=new THREE.Group(),batches=new Map();
     staged.set(chunk.id,{group,count:cells.length});
     for(const cell of cells){
-     const key=JSON.stringify([cell.s,cell.mask,cell.fluid_mask,cell.fluid_corners,cell.block_entity,cell.model_state]);
+     const key=JSON.stringify([cell.s,cell.mask,cell.fluid_mask,cell.fluid_corners,cell.block_entity,cell.model_state,cell.neighbors]);
      if(!batches.has(key))batches.set(key,{
       state:cell.s,modelState:cell.model_state??cell.s,
-      options:{occlusionMask:cell.mask,fluidMask:cell.fluid_mask,fluidCorners:cell.fluid_corners,blockEntity:cell.block_entity},cells:[]
+      options:{occlusionMask:cell.mask,fluidMask:cell.fluid_mask,fluidCorners:cell.fluid_corners,blockEntity:cell.block_entity,neighbors:cell.neighbors},cells:[]
      });
      batches.get(key).cells.push(cell);
     }
@@ -32,6 +33,10 @@ export class ChunkRenderer {
       const models=await parts(modelState,{...options,variantIndices:indices});
       if(!current())return;
       for(const part of models){
+       if(part.motion){
+        for(const cell of items)group.add(animatedDecorationMesh(part,cell.p.map((p,i)=>p-origin[i]),{ps:[cell],s:state},this.motionTime??0));
+        continue;
+       }
        const mesh=new THREE.InstancedMesh(part.geometry,part.material,items.length),matrix=new THREE.Matrix4();
        const offset=part.placeholder?.5:0;
        items.forEach(({p},i)=>{
@@ -60,7 +65,9 @@ export class ChunkRenderer {
    }
    for(const [id,entry] of staged){this.scene.add(entry.group);this.loaded.set(id,entry);}
    Object.assign(this,{index,cap,min,origin});
-   this.animatedMaps=[...new Set(this.meshes().map(mesh=>mesh.material.map).filter(map=>map?.userData.animation))];
+   const meshes=this.meshes();
+   this.animatedMaps=[...new Set(meshes.map(mesh=>mesh.material.map).filter(map=>map?.userData.animation))];
+   this.motions=meshes.filter(mesh=>mesh.userData.motion);
    committed=true;
    this.stats.built+=staged.size;
    this.stats.buildMs+=performance.now()-started;
@@ -72,5 +79,16 @@ export class ChunkRenderer {
   }
  }
  meshes(){return [...this.loaded.values()].flatMap(v=>v.group.children)}
- animate(now){let changed=false;for(const map of this.animatedMaps)if(updateAnimatedTexture(map,now))changed=true;return changed;}
+ motionMeshes(){return this.motions??[];}
+ animate(now,animateTextures=true){
+  let changed=false;
+  if(animateTextures)for(const map of this.animatedMaps)if(updateAnimatedTexture(map,now))changed=true;
+  this.texturesChanged=changed;
+  const time=Math.floor(now/50)*50;
+  if(time!==this.motionTime){
+   this.motionTime=time;
+   for(const mesh of this.motionMeshes()){placeDecoration(mesh,time);changed=true;}
+  }
+  return changed;
+ }
 }

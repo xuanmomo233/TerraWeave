@@ -5,12 +5,15 @@ import {inflateRawSync} from 'node:zlib';
 import {isDeepStrictEqual} from 'node:util';
 import {checkIrisSupport,nativeIrisSources} from './iris-runtime.mjs';
 
-export const animationMetadata=/^assets\/minecraft\/textures\/[a-z0-9_/-]+\.png\.mcmeta$/;
-const resource=/^assets\/minecraft\/(?:blockstates\/[a-z0-9_/-]+\.json|models\/[a-z0-9_/-]+\.json|textures\/[a-z0-9_/-]+\.png(?:\.mcmeta)?)$/;
+export const animationMetadata=/^assets\/[a-z0-9_.-]+\/textures\/[a-z0-9_./-]+\.png\.mcmeta$/;
+const resource=/^assets\/[a-z0-9_.-]+\/(?:blockstates\/[a-z0-9_./-]+\.json|models\/[a-z0-9_./-]+\.json|(?:geo|animations)\/[a-z0-9_./-]+\.json|textures\/[a-z0-9_./-]+\.png(?:\.mcmeta)?)$/;
+const softFluid=/^data\/([a-z0-9_.-]+)\/moonlight\/soft_fluids\/([a-z0-9_./-]+\.json)$/;
 const read=(file,fallback)=>{
  try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}
 };
 const entries=dir=>fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}):[];
+const maxMods=128,maxPacks=20;
+export const maxRenderSources=maxMods+maxPacks;
 const configFile='render-settings.json';
 const defaults={pack_order:['流云琼阁启动器材质包.zip'],shader:'off',roots:['liuyun-textures']};
 const safeRoot=root=>typeof root==='string'&&(root==='liuyun-textures'||/^render-pack-cache\/[a-f0-9]{64}$/.test(root)||
@@ -36,7 +39,8 @@ function shaderEntry(assets,id,minecraft,project,roots){
 
 export function readRenderSettings(assets,minecraft,project=assets){
  const config=readRenderConfig(assets,project);
- const packs=entries(path.join(assets,'resourcepacks')).filter(e=>e.isDirectory()||e.isFile()&&e.name.toLowerCase().endsWith('.zip')).map(e=>e.name);
+ const mods=entries(path.join(assets,'mods')).filter(e=>e.isFile()&&/\.jar$/i.test(e.name)).map(e=>'mods/'+e.name);
+ const packs=[...mods,...entries(path.join(assets,'resourcepacks')).filter(e=>e.isDirectory()||e.isFile()&&/\.zip$/i.test(e.name)).map(e=>e.name)];
  const shaders=entries(path.join(assets,'shaderpacks'))
   .filter(e=>e.isFile()&&e.name.toLowerCase().endsWith('.zip'))
   .map(e=>shaderEntry(assets,e.name,minecraft,project,config.roots));
@@ -44,7 +48,7 @@ export function readRenderSettings(assets,minecraft,project=assets){
  const shader=selected?.supported?config.shader:'off';
  const shader_error=!config.shader||config.shader==='off'||selected?.supported?undefined:
   selected?selected.issues.join(' · '):'找不到已选光影包：'+config.shader;
- return {pack_order:config.pack_order,shader,configured_shader:config.shader??'off',packs,shaders,shader_error};
+ return {pack_order:config.pack_order,shader,configured_shader:config.shader??'off',packs,mods,mods_directory:path.join(assets,'mods'),shaders,shader_error};
 }
 
 // Index the ZIP central directory, then extract only the supported asset paths.
@@ -64,31 +68,72 @@ export function visitZipEntries(bytes,accept,visit){
   const nameLength=bytes.readUInt16LE(offset+28);
   const name=bytes.toString('utf8',offset+46,offset+46+nameLength);
   offset+=46+nameLength+bytes.readUInt16LE(offset+30)+bytes.readUInt16LE(offset+32);
-  if(!accept(name)||name.split('/').some(part=>part==='..'||part==='.')||size>2_000_000)continue;
+  const maxEntryBytes=name.endsWith('.png')?16*1024*1024:2_000_000;
+  if(!accept(name)||name.split('/').some(part=>part==='..'||part==='.')||size>maxEntryBytes)continue;
   if(flags&1||at+30>bytes.length||bytes.readUInt32LE(at)!==0x04034b50)throw Error('资源包 ZIP 条目无效');
   const start=at+30+bytes.readUInt16LE(at+26)+bytes.readUInt16LE(at+28);
   if(start+compressed>bytes.length||![0,8].includes(method))throw Error('资源包 ZIP 压缩方式不受支持');
-  const data=method===8?inflateRawSync(bytes.subarray(start,start+compressed),{maxOutputLength:2_000_000}):bytes.subarray(start,start+compressed);
+  const data=method===8?inflateRawSync(bytes.subarray(start,start+compressed),{maxOutputLength:maxEntryBytes}):bytes.subarray(start,start+compressed);
   if(data.length!==size||(total+=data.length)>256_000_000)throw Error('资源包解压超出限制');
   visit(name,data);imported++;
  }
  return imported;
 }
 
-function extractPack(bytes,target){
- const imported=visitZipEntries(bytes,name=>resource.test(name),(name,data)=>{
-  const to=path.join(target,name.slice(7));
+function extractPack(bytes,target,mod){
+ const imported=visitZipEntries(bytes,name=>resource.test(name)||mod&&softFluid.test(name),(name,data)=>{
+  const fluid=softFluid.exec(name);
+  const to=path.join(target,fluid?fluid[1]+'/soft_fluids/'+fluid[2]:name.slice(7));
   fs.mkdirSync(path.dirname(to),{recursive:true});
   fs.writeFileSync(to,data,{flag:'wx'});
  });
  if(!imported)throw Error('未找到可导入的 Minecraft 方块资源');
+ if(mod){
+  // Older Supplementaries models still refer to the previous Farmer's Delight vine sprite names.
+  const textures=path.join(target,'farmersdelight','textures','block');
+  for(let stage=0;stage<4;stage++){
+   const source=path.join(textures,'tomatoes_on_rope_stage'+stage+'.png');
+   const oldName=path.join(textures,'tomatoes_vine_stage'+stage+'.png');
+   if(fs.existsSync(source)&&!fs.existsSync(oldName))fs.copyFileSync(source,oldName,fs.constants.COPYFILE_EXCL);
+  }
+ }
  fs.writeFileSync(path.join(target,'.animation-metadata'),'1');
 }
-function cachePack(bytes,destination){
+
+const packPath=(assets,name)=>path.join(assets,name.startsWith('mods/')?'mods':'resourcepacks',path.basename(name));
+
+function archiveRoot(assets,file){
+ if(fs.statSync(file).size>256_000_000)throw Error('资源档案超过 256 MB');
+ const bytes=fs.readFileSync(file);
+ const mod=/\.jar$/i.test(file);
+ const digest=createHash('sha256').update(bytes);
+ if(mod)digest.update('terraweave-mod-assets-4');
+ const root='render-pack-cache/'+digest.digest('hex');
+ cachePack(bytes,path.join(assets,root),mod);
+ return root;
+}
+
+export function loadModAssets(assets,minecraft,project=assets){
+ const catalog=readRenderSettings(assets,minecraft,project);
+ const packs=catalog.pack_order.filter(name=>!name.startsWith('mods/')&&catalog.packs.includes(name));
+ const loaded=[],skipped=[],prepared=new Map();
+ for(const mod of catalog.mods){
+  if(loaded.length>=maxMods){
+   skipped.push({name:path.basename(mod),reason:'当前工程最多加载 '+maxMods+' 个模组资源'});
+   continue;
+  }
+  try{
+   prepared.set(mod,archiveRoot(assets,packPath(assets,mod)));
+   loaded.push(mod);
+  }catch(error){skipped.push({name:path.basename(mod),reason:error.message});}
+ }
+ return {...saveRenderSettings(assets,{pack_order:[...loaded,...packs]},minecraft,project,prepared),loaded_mods:loaded,skipped_mods:skipped};
+}
+function cachePack(bytes,destination,mod=false){
  if(fs.existsSync(destination))return;
  const stage=destination+'.pending-'+randomUUID();
  fs.mkdirSync(stage,{recursive:true});
- try{extractPack(bytes,stage);fs.renameSync(stage,destination);}
+ try{extractPack(bytes,stage,mod);fs.renameSync(stage,destination);}
  catch(error){
   fs.rmSync(stage,{recursive:true,force:true});
   if(!fs.statSync(path.join(destination,'.animation-metadata'),{throwIfNoEntry:false})?.isFile())throw error;
@@ -101,8 +146,8 @@ export function ensurePackAnimationMetadata(assets,project=assets){
  for(const [i,relative] of roots.entries()){
   if(!/^render-pack-cache\/[a-f0-9]{64}$/.test(relative))continue;
   const destination=path.join(assets,relative),marker=path.join(destination,'.animation-metadata'),name=order[i];
-  if(fs.existsSync(marker)||typeof name!=='string'||path.basename(name)!==name)continue;
-  const archive=path.join(assets,'resourcepacks',name),stat=fs.statSync(archive,{throwIfNoEntry:false});
+  if(fs.existsSync(marker)||typeof name!=='string'||(!/^mods\/[^/\\]+\.jar$/i.test(name)&&path.basename(name)!==name))continue;
+  const archive=packPath(assets,name),stat=fs.statSync(archive,{throwIfNoEntry:false});
   if(!stat?.isFile()||stat.size>256_000_000)continue;
   const bytes=fs.readFileSync(archive);
   if(createHash('sha256').update(bytes).digest('hex')!==path.basename(relative))continue;
@@ -120,20 +165,22 @@ export function ensurePackAnimationMetadata(assets,project=assets){
  }
 }
 
-export function saveRenderSettings(assets,args,minecraft,project=assets){
+export function saveRenderSettings(assets,args,minecraft,project=assets,prepared){
  const out=path.join(project,configFile),previous=readRenderConfig(assets,project),catalog=readRenderSettings(assets,minecraft,project);
  const keepPacks=args.pack_order===undefined;
  const order=keepPacks?previous.pack_order:args.pack_order;
  const shader=args.shader===undefined?catalog.configured_shader:args.shader;
- if(!keepPacks&&(!Array.isArray(order)||order.length>20||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n))))throw Error('无效的材质包顺序');
+ if(!keepPacks){
+  if(!Array.isArray(order)||order.length>maxRenderSources||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n)))throw Error('无效的材质包顺序');
+  const count=order.filter(name=>name.startsWith('mods/')).length;
+  if(count>maxMods||order.length-count>maxPacks)throw Error('可同时启用 '+maxMods+' 个模组资源和 '+maxPacks+' 个材质包');
+ }
  if(args.shader!==undefined&&shader!=='off'&&!catalog.shaders.some(s=>s.id===shader&&s.supported))throw Error('请选择工作台支持的光影配置');
  const roots=keepPacks?previous.roots:order.map(name=>{
-  const file=path.join(assets,'resourcepacks',name);
+  if(prepared?.has(name))return prepared.get(name);
+  const file=packPath(assets,name);
   if(fs.lstatSync(file).isDirectory())return 'resourcepacks/'+name+'/assets';
-  if(fs.statSync(file).size>256_000_000)throw Error('资源包 ZIP 超出大小限制');
-  const bytes=fs.readFileSync(file),hash=createHash('sha256').update(bytes).digest('hex'),id='render-pack-cache/'+hash,dest=path.join(assets,id);
-  cachePack(bytes,dest);
-  return id;
+  return archiveRoot(assets,file);
  });
  if(fs.existsSync(out)&&previous.shader===shader&&isDeepStrictEqual(previous.pack_order,order)&&isDeepStrictEqual(previous.roots,roots))return catalog;
  const config={pack_order:order,roots,shader},pending=out+'.pending-'+randomUUID();

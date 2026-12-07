@@ -6,6 +6,8 @@ import {diffChanges,editOverlay,keyOf,draftPatch,replayDraftPatch,inside} from '
 import {constructionWindowKey,planBounds} from './planning-core.mjs';
 import {reviewPositions,reviewJunctions} from './structure-review.mjs';
 import {reviewDraft} from './draft-review.mjs';
+import {readBuildingTemplate,templateStateForTarget} from './building-template.mjs';
+import {standPreview} from './template-details.mjs';
 import {bridgeAxisSchema,resolveBridgeAxis} from './bridge-axis.mjs';
 import {componentSchema,validateComponents} from './component-review.mjs';
 import {deletedDraftIds,deletedDraftSuffix} from './project-store.mjs';
@@ -16,6 +18,7 @@ const block=schema({x:integer,y:integer,z:integer,state},['x','y','z','state']);
 const point={type:'array',items:integer,minItems:3,maxItems:3};
 const previewOptions=schema({mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'}},[]);
 export const DESIGN_TOOLS=[
+ {name:'import_building_template',description:'Place WorldEdit or Litematica templates into a draft as one undoable edit, including armor stands, chest inventories and sign text. Air is skipped by default.',inputSchema:schema({draft_id:id,path:id,origin:point,include_air:{type:'boolean'},preview:previewOptions},['draft_id','path','origin'])},
  {name:'review_draft',description:'只读验收草稿修订及相邻存档方块。可提供脚部格坐标检查步行路线，lighting 启用常见光源估算。',inputSchema:schema({draft_id:id,draft_revision:integer,walk_start:point,walk_targets:{type:'array',items:point,maxItems:32},lighting:{type:'boolean'}},['draft_id','draft_revision']),annotations:{readOnlyHint:true}},
  {name:'create_draft',description:'Create a sparse world-scale design for a planning object or continuous scene. Bridge drafts can persist a planned bridge_axis for automatic review.',inputSchema:schema({region_id:id,plan_id:id,label:{type:'string'},bridge_axis:bridgeAxisSchema,component_checks:componentSchema,focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},[])},
  {name:'list_drafts',description:'List saved design drafts and their current revisions.',inputSchema:schema({include_archived:{type:'boolean'}}),annotations:{readOnlyHint:true}},
@@ -57,7 +60,8 @@ export function designService(ctx){
   const region=readRegionMetadata(d.base_region_id);
   const focus=d.focus??region.bounds.slice(0,3).map((value,i)=>(value+region.bounds[i+3])/2);
   const {counts,total,focus:change_focus}=diffChanges(base,d.changes,{rows:false,focus});
-  return {...d,base_cells:undefined,changes:undefined,applied_states:undefined,undo_stack:undefined,redo_stack:undefined,base_entity_id:region.entity_id,visible:d.visible??true,design_visible:visibility(d,plans,region),undo_count:d.undo_stack?.length??0,redo_count:d.redo_stack?.length??0,counts,changed_positions:total,change_focus};
+  return {...d,base_cells:undefined,changes:undefined,template_blocks:undefined,template_stands:undefined,applied_states:undefined,undo_stack:undefined,redo_stack:undefined,base_entity_id:region.entity_id,visible:d.visible??true,design_visible:visibility(d,plans,region),undo_count:d.undo_stack?.length??0,redo_count:d.redo_stack?.length??0,counts,changed_positions:total,change_focus,
+   template_block_entities:Object.keys(d.template_blocks??{}).length,template_armor_stands:Object.keys(d.template_stands??{}).length};
  };
  const summary=r=>({id:r.id,label:r.label,kind:r.kind,world_uuid:r.world_uuid,created_at:r.created_at,state:r.state,changed:r.changes.length,undoable:r.undoable,undo_count:r.undoable?r.changes.length-(r.undone_keys?.length??0):0,redo_count:r.undoable?r.undone_keys?.length??0:0});
  function coversFocus(b,[x,y,z]){
@@ -148,10 +152,14 @@ export function designService(ctx){
    blocks[key]=state;
   }
   const context_blocks=draftContext(base.snapshot.context_blocks,undefined,patches,true);
-  const block_entities=base.snapshot.block_entities&&Object.fromEntries(Object.entries(base.snapshot.block_entities)
+  let block_entities=base.snapshot.block_entities&&Object.fromEntries(Object.entries(base.snapshot.block_entities)
    .filter(([position])=>blocks[position]===base.snapshot.blocks[position]));
-  const snapshot={...base.snapshot,blocks,context_blocks,block_entities,source:'design_draft',block_entity_count:null,block_entity_positions:undefined,draft_id:d.id,draft_revision:d.revision};
- const pins=prepare?snapshotPins(snapshot):blocks===physical.blocks&&context_blocks===physical.context_blocks
+  const showDetails=mode!=='base'&&designVisible;
+  const armor_stands=showDetails?Object.entries(d.template_stands??{}).map(([template_id,stand])=>({...standPreview(stand),template_id})):[];
+  const importedDetails=showDetails?Object.entries(d.template_blocks??{}).filter(([key])=>visible(key)):[];
+  if(importedDetails.length)block_entities={...block_entities,...Object.fromEntries(importedDetails.map(([key,value])=>[key,value.appearance]))};
+  const snapshot={...base.snapshot,blocks,context_blocks,block_entities,armor_stands,source:'design_draft',block_entity_count:null,block_entity_positions:undefined,draft_id:d.id,draft_revision:d.revision};
+ const pins=prepare?snapshotPins(snapshot):blocks===physical.blocks&&context_blocks===physical.context_blocks&&!armor_stands.length&&!importedDetails.length
    ?{snapshot_id:base.region.snapshot_id,snapshot_hash:base.region.snapshot_hash}
    :saveSnapshot(snapshot);
   const r={...base.region,id:'preview-'+d.id+'-'+d.revision+'-'+mode+(reveal?'-located':'')+'-'+pins.snapshot_hash.slice(0,20),entity_id:undefined,view_id:undefined,label:d.label,notes:d.notes??base.region.notes??'',source:'design_draft',draft_id:d.id,draft_revision:d.revision,design_visible:designVisible,construction_visibility:construction?.visibility_revision??'',overlapping_drafts:overlappingDrafts,overlap_candidates:overlapCandidates,sparse_draft:d.schema===2,detail_for_plan_id:d.plan_id,keep_camera,base_region_id:d.base_region_id,preview_source_region_id:base.region.id,preview_mode:mode,reveal_changes:reveal,diff:designVisible||reveal?diff.rows.filter(c=>visible(c.coordinate.join(','))):[],counts:diff.counts,...pins};
@@ -245,8 +253,8 @@ export function designService(ctx){
   if(name==='undo_draft'||name==='redo_draft'){
    const options=requestedPreview(args.preview);
    const d=draft(args.draft_id),undo=name==='undo_draft',from=undo?(d.undo_stack??[]):(d.redo_stack??[]),patch=from.at(-1);if(!patch)throw Error(undo?'No draft edit to undo':'No draft edit to redo');
-   const base=baseFor(d),changes=replayDraftPatch(base,d.changes,patch,undo?'undo':'redo');
-   const next={...d,changes,revision:d.revision+1,updated_at:new Date().toISOString(),undo_stack:undo?from.slice(0,-1):[...(d.undo_stack??[]),patch].slice(-20),redo_stack:undo?[...(d.redo_stack??[]),patch].slice(-20):from.slice(0,-1)};
+   const base=baseFor(d),changes=replayDraftPatch(base,d.changes,patch.blocks??patch,undo?'undo':'redo');
+   const next={...d,changes,...(Array.isArray(patch)?{}:undo?patch.before:patch.after),revision:d.revision+1,updated_at:new Date().toISOString(),undo_stack:undo?from.slice(0,-1):[...(d.undo_stack??[]),patch].slice(-20),redo_stack:undo?[...(d.redo_stack??[]),patch].slice(-20):from.slice(0,-1)};
    atomic(file('drafts',d.id),next);return afterEdit(next,options,base);
   }
   if(name==='inspect_draft'){
@@ -254,11 +262,22 @@ export function designService(ctx){
    if(!Number.isSafeInteger(offset)||offset<0||offset>diff.total||!Number.isSafeInteger(limit)||limit<1||limit>512)throw Error('Invalid draft page');
    return {draft:describe(d),offset,total:diff.total,next_offset:offset+limit<diff.total?offset+limit:null,changes:diff.rows.slice(offset,offset+limit)};
   }
-  if(name==='edit_draft'){
+  if(name==='edit_draft'||name==='import_building_template'){
    const options=requestedPreview(args.preview);
    let d=draft(args.draft_id),base=baseFor(d),blocks=args.blocks??[];
    if(args.reset!==undefined&&typeof args.reset!=='boolean')throw Error('reset must be true or false');
-   if(!Array.isArray(blocks)||blocks.length>16384)throw Error('At most 16384 individual edits');
+   let imported;
+   if(name==='import_building_template'){
+    imported=readBuildingTemplate(args.path,args.origin,args.include_air);
+    blocks=imported.blocks;
+    const standCells=new Set();
+    for(const stand of imported.stands){
+     const p=stand.position.map(Math.floor);
+     if(!inside(d.bounds,p))throw Error('模板盔甲架超出草稿范围');
+     standCells.add(p.join(','));
+    }
+    if(d.schema===2&&standCells.size)readSavedPositions(d.world_uuid,[...standCells]);
+   }else if(!Array.isArray(blocks)||blocks.length>16384)throw Error('At most 16384 individual edits');
    if(args.fill){validateBounds(args.fill.bounds);if(typeof args.fill.state!=='string')throw Error('Fill state required');blocks=[...blocks];const b=args.fill.bounds;for(let y=b[1];y<=b[4];y++)for(let z=b[2];z<=b[5];z++)for(let x=b[0];x<=b[3];x++)blocks.push({x,y,z,state:args.fill.state});}
    validateEdits(blocks,147456);
    for(const b of blocks){
@@ -269,22 +288,42 @@ export function designService(ctx){
     if(current)d={...d,plan_bounds:planBounds(current)};
    }
    const states=[...new Set(blocks.map(b=>b.state))];
-   if(states.length>512)throw Error('At most 512 unique block states');
+   if(!imported&&states.length>512)throw Error('At most 512 unique block states');
    if(states.length){
     const missing=d.schema===2?blocks.map(keyOf).filter(key=>d.base_cells[key]===undefined):[];
     const minecraft=readRegionMetadata(d.base_region_id).minecraft;
     if(minecraft&&minecraft!=='1.20.1')await prepareBlockAssets?.(minecraft);
-    const normalized=states.map(state=>normalizeState(state,minecraft));
+    const normalized=states.map(state=>normalizeState(imported?templateStateForTarget(state,minecraft):state,minecraft));
     const cells=missing.length?readSavedPositions(d.world_uuid,missing):{};
     if(missing.length){d={...d,base_cells:{...d.base_cells,...cells}};base=baseFor(d);}
     const mapping=new Map(states.map((s,i)=>[s,normalized[i]]));
     blocks=blocks.map(b=>({...b,state:mapping.get(b.state)}));
    }
-   const changes=editOverlay(base,d.bounds,d.changes,blocks,args.reset),patch=draftPatch(base,d.changes,changes);
-   if(!patch.length)return afterEdit(d,options,base);
-   const next={...d,changes,focus:d.schema===2&&blocks.length?[blocks.at(-1).x,blocks.at(-1).y,blocks.at(-1).z]:d.focus,revision:d.revision+1,undo_stack:[...(d.undo_stack??[]),patch].slice(-20),redo_stack:[],updated_at:new Date().toISOString()};
+   const changes=editOverlay(base,d.bounds,d.changes,blocks,args.reset),blockPatch=draftPatch(base,d.changes,changes);
+   const template_blocks=args.reset?{}:{...d.template_blocks},template_stands=args.reset?{}:{...d.template_stands};
+   for(const block of blocks){
+    const key=keyOf(block),detail=imported?.blockDetails[key];
+    if(detail)template_blocks[key]={...detail,state:block.state};
+    else if(imported||template_blocks[key]?.state!==block.state)delete template_blocks[key];
+   }
+   const positionCounts=new Map();
+   for(const stand of imported?.stands??[]){
+    const position=stand.position.join(','),index=positionCounts.get(position)??0;
+    positionCounts.set(position,index+1);
+    template_stands[createHash('sha256').update(d.id+'/'+position+'/'+index).digest('hex').slice(0,32)]=stand;
+   }
+   const before={template_blocks:d.template_blocks??{},template_stands:d.template_stands??{}},after={template_blocks,template_stands};
+   const detailChanged=JSON.stringify(before)!==JSON.stringify(after);
+   const patch=detailChanged?{blocks:blockPatch,before,after}:blockPatch;
+   const finish=async record=>{
+    const result=await afterEdit(record,options,base);
+    return imported?{...result,template:imported.summary}:result;
+   };
+   if(!blockPatch.length&&!detailChanged)return finish(d);
+   const target=imported?.stands[0]?.position??(blocks.length?[blocks.at(-1).x,blocks.at(-1).y,blocks.at(-1).z]:d.focus);
+   const next={...d,changes,...after,focus:d.schema===2?target:d.focus,revision:d.revision+1,undo_stack:[...(d.undo_stack??[]),patch].slice(-20),redo_stack:[],updated_at:new Date().toISOString()};
    atomic(file('drafts',d.id),next);
-   return afterEdit(next,options,base);
+   return finish(next);
   }
   if(name==='review_draft_junctions'){
    const d=draft(args.draft_id);
@@ -300,6 +339,9 @@ export function designService(ctx){
    const base=baseFor(d);
    const packet={schema:1,world_uuid:exportWorldUuid?.(d.world_uuid)??d.world_uuid,draft_id:d.id,draft_revision:d.revision,plan_id:d.plan_id,
     minecraft:readRegionMetadata(d.base_region_id).minecraft??base.minecraft,label:d.label,base:base.blocks,changes:d.changes,previously_applied:d.applied_states??{}};
+   const payloads=Object.entries(d.template_blocks??{}).filter(([,detail])=>detail.payload);
+   if(payloads.length)packet.block_entities=Object.fromEntries(payloads.map(([key,detail])=>[key,detail.payload]));
+   if(Object.keys(d.template_stands??{}).length)packet.armor_stands=d.template_stands;
    const digest=createHash('sha256').update(JSON.stringify(packet)).digest('hex');
    const filename=path.join(folder('exports'),'design-'+d.id+'-'+d.revision+'-'+digest.slice(0,12)+'.json');
    if(!fs.existsSync(filename))atomic(filename,packet);

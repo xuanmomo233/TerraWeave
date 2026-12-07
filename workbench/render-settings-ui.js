@@ -7,7 +7,8 @@ export function mountRenderSettings({selected,apply,releaseGpuCache}){
  let catalog,order,request=0,saving=false;
  function row(name){
   const entry=document.createElement('li'), label=document.createElement('span'),actions=document.createElement('div');
-  label.textContent=name;label.className='render-pack-name';
+  label.textContent=name.replace(/^mods\//,'');label.className='render-pack-name';
+  entry.dataset.pack=name;
   actions.className='render-pack-actions';entry.append(label,actions);
   const index=order.indexOf(name);
   function button(text,action,disabled=false){
@@ -16,7 +17,7 @@ export function mountRenderSettings({selected,apply,releaseGpuCache}){
    b.setAttribute('aria-label',text+' '+name);
    b.onclick=()=>{
     action();draw();
-    const updated=[...list.querySelectorAll('li')].find(item=>item.querySelector('.render-pack-name').textContent===name);
+    const updated=[...list.querySelectorAll('li')].find(item=>item.dataset.pack===name);
     (updated?.querySelector('button[aria-label="'+CSS.escape(b.getAttribute('aria-label'))+'"]:not(:disabled)')??
       updated?.querySelector('button:not(:disabled)'))?.focus();
    };
@@ -70,13 +71,33 @@ export function mountRenderSettings({selected,apply,releaseGpuCache}){
   dialog.showModal();
   await refresh(true);
  }
- for(const [id,kind] of [['open-resourcepacks','resourcepacks'],['open-shaderpacks','shaderpacks']]){
+ for(const [id,kind] of [['open-resourcepacks','resourcepacks'],['open-mods','mods'],['open-shaderpacks','shaderpacks']]){
   $(id).onclick=async()=>{
    try{await invoke('open_pack_folder',{kind});}
    catch(error){status.textContent=String(error);}
   };
  }
  window.addEventListener('focus',()=>{if(dialog.open&&catalog&&!saving)void refresh(false);});
+ $('load-mod-assets').onclick=async()=>{
+  if(saving||!catalog)return;
+  saving=true;
+  const controls=[...dialog.querySelectorAll('button,select')].filter(control=>!control.disabled);
+  for(const control of controls)control.disabled=true;
+  let result;
+  try{
+   status.textContent='正在读取模组方块资源…';
+   const before=selected();
+   result=await callWorkbench('load_mod_assets');
+   if(result.changed)await apply(result,before);
+  }catch(error){status.textContent=String(error);}
+  finally{saving=false;for(const control of controls)control.disabled=false;}
+  if(result){
+   await refresh(true);
+   const reasons=result.skipped_mods.map(mod=>mod.name+' · '+mod.reason);
+   status.textContent=result.loaded_mods.length?'已加载 '+result.loaded_mods.length+' 个模组的资源':'没有加载模组资源';
+   if(reasons.length)status.textContent+='。'+reasons.join('；');
+  }
+ };
  close.onclick=()=>{if(!saving)dialog.close();};
  dialog.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
  $('release-gpu-cache').onclick=async()=>{

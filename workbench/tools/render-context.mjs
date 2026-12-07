@@ -17,6 +17,7 @@ import {readWorldChunk} from './world-surface.mjs';
 import {sectionIndices} from './world-volume.mjs';
 import {completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
+import {savedMapDisplays} from './saved-map-display.mjs';
 export function savedChunkReader(source,voidWorld){
  const chunks=new Map();
  function chunk(cx,cz){
@@ -59,7 +60,7 @@ export function savedDetailSnapshot(bounds,index){
  const identity={schema:1,world:index.world,minecraft:index.minecraft,dimension:index.dimension,uuid:index.world_uuid,world_revision:index.revision,
   environment_revision:index.environment_revision,bounds,context_source:'saved_anvil_neighbors',source:'saved_anvil_detail'};
  if(index.pristine_void) return {...identity,blocks:{},context_blocks:{},block_entity_count:0,block_entity_positions:[],unknown_chunks:[]};
- const reader=savedChunkReader(index),blocks={},unknown_chunks=[],block_entity_positions=[],block_entities={};
+ const reader=savedChunkReader(index),maps=savedMapDisplays(index),blocks={},unknown_chunks=[],block_entity_positions=[],block_entities={};
  for(let cz=Math.floor(bounds[2]/16);cz<=Math.floor(bounds[5]/16);cz++){
   for(let cx=Math.floor(bounds[0]/16);cx<=Math.floor(bounds[3]/16);cx++){
    const chunk=reader.chunk(cx,cz);
@@ -69,7 +70,7 @@ export function savedDetailSnapshot(bounds,index){
     const position=[x,y,z];
     if(!position.every((n,i)=>Number.isInteger(n)&&n>=bounds[i]&&n<=bounds[i+3]))continue;
     block_entity_positions.push(position);
-    const appearance=blockEntityAppearance(entity);
+    const appearance=maps.attach(blockEntityAppearance(entity,index));
     if(appearance)block_entities[position.join(',')]=appearance;
    }
   }

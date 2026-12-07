@@ -8,6 +8,30 @@
 
 ## 插件与 MCP 使用指南
 
+打开草稿后，在「草稿修改 → 导入建筑模板」选择 WorldEdit 的 `.schem`（Sponge v1–v3）、旧版 Alpha `.schematic` 或 Litematica 的 `.litematic`（v4–v7）。输入模板原点的世界坐标，多区域模板会保留相对位置。默认跳过空气，可勾选用空气清除方块。整次导入可在草稿内撤销。
+
+MCP 调用 `import_building_template`，传入已有的 `draft_id`、文件 `path`、`origin: [x, y, z]`，可选 `include_air` 和 `preview`。草稿和导出方案保留盔甲架的姿势、装备、箱子物品和告示牌文字。结果的 `template` 字段记录导入数量和跳过的其它实体或方块实体数量。应用此类方案需要新版 Paper 桥接，目标游戏版本也需要能读取模板物品数据。
+
+在「渲染设置 → 打开模组文件夹」打开 `assets/mods`，放入自己的模组 `.jar`，然后点击「扫描并加载模组」。加载顺序保存在当前工程。工坊读取方块状态、JSON 模型和贴图，材质包可覆盖模组贴图。由模组代码生成的模型和自定义实体动画需要专门的渲染支持。MCP 可用 `render_settings` 查询模组目录，用 `load_mod_assets` 重新扫描并应用。
+
+Macaw’s Windows、Macaw’s Roofs、Twigs、Beautify!、Decorative Blocks 和 Create Deco 的 1.20.1 方块资源可由工坊读取。Create Deco 的标牌使用 Create 模型。Beautify! 吊盆和画框按保存的植物、图案与朝向属性选择模型。
+
+Rechiseled 的 Fusion 连纹根据存档中的邻块绘制，支持其使用的分片、完整、简单、横向和纵向贴图。FramedBlocks 读取单、双伪装材质以及存档中的可调厚度和折叠偏移。Every Compat 使用基础模组几何与对应木材资源，缺少成品贴图时保留原贴图的透明轮廓并使用木种调色板。
+
+Supplementaries 的书堆会读取保存的书目和朝向，罐子会读取物品和流体数量，木框会读取其中的方块。将 Moonlight、Farmer’s Delight 等依赖的 JAR 放入同一个模组文件夹并重新扫描，工坊会从已启用的 JAR 查找流体定义、模型及贴图。
+
+黑板会按存档呈现 16×16 的彩色粉笔图案和发光状态。花箱按各个槽位里的物品查找植物模型，适配墙挂、落地和吊挂。Snowy Spirit 等联动植物的贴图来自对应模组 JAR。
+
+路标按上下两块牌各自保存的文字、木材、角度和左右指向绘制。挂旗按绳段方向读取颜色和空槽，保留各段的位置。联动木材优先使用专用路标贴图，也可从对应的依赖 JAR 读取木板材质。
+
+布告栏按存档页码显示书页，地图像素从同一存档的 `data/map_<id>.dat` 读取。存档缺少对应地图文件时只显示布告栏底板。物品架和展示台使用存档里的物品及方块朝向，模型和贴图从当前工程启用的资源读取。
+
+Supplementaries 的静态预览也覆盖风箱、泡泡、加农炮、末影人头、弹簧发射器、地球仪和雕像等方块。时钟指针以存档时间为准，沙漏、旗帜和弹簧部件读取各自的存档状态。联动蜡烛和吊灯继续从 `assets/mods` 中对应的依赖 JAR 获取贴图。
+
+旧联动贴图也可由工坊读取，包括 Cave Enhancements 的观测蜡烛、Decorative Blocks Abnormals 的末影吊灯和 Harmony 的发光吊灯。将这些资源放在工坊自己的 `assets/mods` 中扫描。它们的游戏版本以各模组发布页为准。
+
+工坊读取 Supplementaries 笼子和罐子的 `MobHolder` / `BucketHolder`，保留生物种类、已支持的皮肤变体和容器内位置。常见原版生物使用独立模型与原版贴图。已启用模组若提供可识别的 GeckoLib 几何、贴图和数值动画关键帧，工坊可读取这些资源。新增资源目录需要在渲染设置中重新扫描。缺少可读取模型时保留容器，`get_scene_view` 的 `render_stats.saved_visuals.missing_captive_models` 会列出附近未显示的生物 ID。旗帜、绳上挂旗、风向标、地球仪、时钟、泡泡和罐中船的活动部件单独更新变换。
+
 | 组件 | 用途 | 运行位置 |
 | --- | --- | --- |
 | `map_workbench` | 读存档、管理规划、截图、编辑草稿及导出方案 | 织境工坊所在电脑 |
@@ -18,7 +42,7 @@
 
 ### 安装 TerraWeave 插件
 
-1. 停止目标 Paper 服务端，移出先前安装的桥接插件 JAR，再将 `TerraWeave.jar` 放入 `plugins`。下表通过验收的 Paper 版本共用这个文件。[下载 TerraWeave.jar 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.2.0/TerraWeave.jar)
+1. 停止目标 Paper 服务端，移出先前安装的桥接插件 JAR，再将 `TerraWeave.jar` 放入 `plugins`。带盔甲架、箱内物品或告示牌文字的模板方案需要桥接 1.3.0。[下载 TerraWeave.jar 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar)
 2. 启动目标服。确认服务端日志显示 `Persistent map workbench ready`，且 `plugins/TerraWeave/heartbeat.json` 持续更新。插件绑定服务端启动时的第一个已加载世界，心跳文件中的 `world`、`world_uuid` 和 `minecraft` 可用于核对目标。
 3. 用织境工坊打开目标服的存档或其副本。副本应保留世界身份文件。新版 Paper 的主世界身份在 `dimensions/minecraft/overworld/data/paper/metadata.dat`，旧版使用 `uid.dat`。已有工程曾按 `local-` 标识记录规划时，工坊会从该工程关联的存档读取 Paper UUID，导出时填入方案。导出方案的世界 UUID 和游戏版本须与目标服匹配，目标坐标须位于已生成的区块内。
 

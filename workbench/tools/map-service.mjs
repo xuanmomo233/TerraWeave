@@ -22,7 +22,7 @@ export const MAP_TOOLS=[
  {name:'world_map_info',description:'Read generated world extent and terrain source for the whole map, independent of local block windows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'world_map_tile',description:'Read a saved-world surface tile or horizontal Y slice. Pass its visibility_key from world_map_info to include construction visibility. A whole-view visibility_revision is also supported.',inputSchema:schema({x:i,z:i,level:i,slice_y:i,world_revision:id,visibility_revision:id,visibility_key:id},['x','z','level']),annotations:{readOnlyHint:true}},
  {name:'world_surface_at',description:'Read the actual saved top block and height at a world X/Z coordinate.',inputSchema:schema({x:i,z:i},['x','z']),annotations:{readOnlyHint:true}},
- {name:'world_visuals',description:'Read saved armor stand poses and block particle emitters from selected Anvil chunks.',inputSchema:schema({chunk_positions:{type:'array',items:{type:'array',items:i,minItems:2,maxItems:2},maxItems:256},world_revision:id},['chunk_positions']),annotations:{readOnlyHint:true}},
+ {name:'world_visuals',description:'Read saved armor stand poses, particle emitters and captured Supplementaries creatures from selected Anvil chunks.',inputSchema:schema({chunk_positions:{type:'array',items:{type:'array',items:i,minItems:2,maxItems:2},maxItems:256},world_revision:id},['chunk_positions']),annotations:{readOnlyHint:true}},
  {name:'world_scene_info',description:'Read the whole-world volumetric extent and source revision. render_view includes the current construction visibility.',inputSchema:schema({preview:{type:'boolean'},render_view:{type:'boolean'}}),annotations:{readOnlyHint:true}},
  {name:'get_scene_view',description:'Read the live camera, current display options and render statistics, or the current map view.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'set_scene_camera',description:'Move the camera in the current 3D document using world coordinates. Optionally require the current view ID to match.',inputSchema:schema({position:xyz,target:xyz,mode:{type:'string',enum:['free','orbit']},expected_view_id:id},['position','target'])},
@@ -111,7 +111,12 @@ export function mapService(ctx){
   if(name==='world_visuals'){
    const index=worldIndex();
    if(args.world_revision&&args.world_revision!==index.revision)throw Error('存档修订已变化，请刷新盔甲架和粒子');
-   return readWorldVisuals(index,args.chunk_positions);
+   const visuals=readWorldVisuals(index,args.chunk_positions);
+   if(visuals.captives.length){
+    const visible=construction(index);
+    if(visible)visuals.captives=visuals.captives.filter(({position,state})=>visible.block(...position,state)===state);
+   }
+   return visuals;
   }
   if(name==='world_map_info')return info();
   if(name==='get_scene_view')return desktopRequest({kind:'scene_view'});

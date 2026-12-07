@@ -18,6 +18,8 @@ import {snapshotBytes} from './project-store.mjs';
 import {constructionView,registerConstructionSource} from './construction-view.mjs';
 import {blockConverter} from './design-conversion.mjs';
 import {validateDesignPacket} from './world-writer.mjs';
+import {readBuildingTemplate,templateStateForTarget} from './building-template.mjs';
+import {readWorldVisuals} from './world-visuals.mjs';
 
 const short=n=>Buffer.from([n>>>8,n&255]);
 const int=n=>{const b=Buffer.alloc(4);b.writeInt32BE(n);return b;};
@@ -28,6 +30,51 @@ const list=(type,...values)=>Buffer.concat([Buffer.from([type]),int(values.lengt
 const root=payload=>tag(10,'',payload);
 const str=(key,value)=>tag(8,key,text(value));
 const num=(key,value)=>tag(3,key,int(value));
+
+test('WorldEdit imports respect clipboard offsets, varints, and the air option',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-schem-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true}));
+ const file=path.join(dir,'test.schem'),origin=[10,70,-3];
+ const dimensions=['Width','Height','Length'].map((key,i)=>tag(2,key,short(i===0?2:1)));
+ const palette=tag(10,'Palette',compound(num('minecraft:air',0),num('minecraft:stone',130)));
+ const bytes=(key,values)=>tag(7,key,Buffer.concat([int(values.length),Buffer.from(values)]));
+ for(const version of [1,2,3]){
+  const make=values=>version===3?tag(10,'Schematic',compound(num('Version',3),...dimensions,
+   tag(11,'Offset',Buffer.concat([int(3),int(-2),int(0),int(0)])),
+   tag(10,'Blocks',compound(palette,bytes('Data',values))))):
+   compound(num('Version',version),...dimensions,palette,bytes('BlockData',values),
+    tag(11,'Offset',Buffer.concat([int(3),int(128),int(64),int(48)])),
+    tag(10,'Metadata',compound(num('WEOffsetX',-2),num('WEOffsetY',0),num('WEOffsetZ',0))));
+  const write=values=>{const data=make(values);fs.writeFileSync(file,gzipSync(root(version===3?compound(data):data)));};
+  write([0,130,1]);
+  assert.deepEqual(readBuildingTemplate(file,origin).blocks,[{x:9,y:70,z:-3,state:'minecraft:stone'}]);
+  assert.equal(readBuildingTemplate(file,origin,true).blocks[0].state,'minecraft:air');
+  write([0,130]);
+  assert.throws(()=>readBuildingTemplate(file,origin),/截断/);
+ }
+ assert.equal(templateStateForTarget('minecraft:cauldron[level=2]'),'minecraft:water_cauldron[level=2]');
+ assert.equal(templateStateForTarget('minecraft:short_grass','1.20.1'),'minecraft:grass');
+});
+
+test('Litematica signed regions read a palette index spanning two long words',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-litematic-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true}));
+ const file=path.join(dir,'test.litematic');
+ const vector=(name,x,y,z)=>tag(10,name,compound(num('x',x),num('y',y),num('z',z)));
+ const entries=['air','glass','sand','stone','dirt'].map(s=>compound(str('Name','minecraft:'+s)));
+ const words=Buffer.alloc(16);
+ // Entry 21 spans bits 63..65. Index 3 sets bit 63 and the next word's low bit.
+ words.writeBigUInt64BE(1n<<63n);words.writeBigUInt64BE(1n,8);
+ const at=Buffer.alloc(8);
+ at.writeDoubleBE(-20.5);
+ const entity=compound(str('id','minecraft:armor_stand'),tag(9,'Pos',list(6,at,Buffer.alloc(8),Buffer.alloc(8))));
+ const region=tag(10,'signed',compound(vector('Position',5,0,-4),vector('Size',-22,1,1),
+  tag(9,'BlockStatePalette',list(10,...entries)),tag(12,'BlockStates',Buffer.concat([int(2),words])),tag(9,'Entities',list(10,entity))));
+ fs.writeFileSync(file,gzipSync(root(compound(num('Version',6),tag(10,'Regions',compound(region))))));
+ const parsed=readBuildingTemplate(file,[10,64,0]);
+ assert.deepEqual(parsed.blocks,[{x:15,y:64,z:-4,state:'minecraft:stone'}]);
+ assert.deepEqual(parsed.stands[0].position,[-5.5,64,-4]);
+});
 
 function flatRegion(directory,dataVersion,sectionY,state,minY){
  fs.mkdirSync(directory,{recursive:true});
@@ -47,6 +94,84 @@ function flatRegion(directory,dataVersion,sectionY,state,minY){
  fs.writeFileSync(file,bytes);
  return file;
 }
+
+test('Supplementaries saved chunks retain inscriptions, bunting order and decoration data',t=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-supplementaries-region-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ const input=path.join(folder,'region'),project=path.join(folder,'project');
+ fs.mkdirSync(input);
+ const palette=['minecraft:air','supplementaries:blackboard','supplementaries:flower_box','supplementaries:sign_post','supplementaries:rope_buntings',
+  'supplementaries:notice_board','supplementaries:item_shelf','supplementaries:cage']
+  .map(name=>compound(str('Name',name)));
+ const packed=Buffer.alloc(4+256*8);packed.writeInt32BE(256);packed.writeBigUInt64BE(0x76554321n,4);
+ const section=compound(tag(1,'Y',Buffer.from([4])),tag(10,'block_states',compound(
+  tag(9,'palette',list(10,...palette)),tag(12,'data',packed))));
+ const pixels=Buffer.alloc(4+16*8);pixels.writeInt32BE(16);pixels.writeBigUInt64BE(0xf000000000000021n,4);
+ const at=(x,id,...data)=>compound(str('id','supplementaries:'+id),num('x',x),num('y',64),num('z',0),...data);
+ const stack=(slot,id,...data)=>compound(tag(1,'Slot',Buffer.from([slot])),str('id',id),tag(1,'Count',Buffer.from([1])),...data);
+ const inventory=(...entries)=>tag(9,'Items',list(10,...entries));
+ const bookTag=tag(10,'tag',compound(tag(9,'pages',list(8,text('第一张'),text('{"text":"第二张\\n到码头"}')))));
+ const mapTag=tag(10,'tag',compound(num('map',6)));
+ const yaw=Buffer.alloc(4);yaw.writeFloatBE(67.5);
+ const entities=[
+  at(0,'blackboard',tag(12,'Pixels',pixels)),
+  at(1,'flower_box',tag(9,'Items',list(10,stack(2,'snowyspirit:ginger_flower'),stack(0,'minecraft:dandelion')))),
+  at(2,'sign_post',tag(10,'SignUp',compound(tag(1,'Active',Buffer.from([1])),tag(1,'Left',Buffer.from([1])),
+   tag(5,'Yaw',yaw),str('WoodType','minecraft:birch'),tag(10,'TextHolder',compound(
+    tag(9,'message',list(8,text('{"text":"向北去码头"}'))),str('color','green')))))),
+  at(3,'rope_buntings',tag(9,'Items',list(10,
+   stack(3,'supplementaries:bunting',tag(10,'tag',compound(str('Color','orange')))),
+   stack(0,'supplementaries:bunting',tag(10,'tag',compound(str('Color','blue'))))))),
+  at(4,'notice_board',num('PageNumber',3),inventory(stack(0,'minecraft:written_book',bookTag))),
+  at(5,'notice_board',inventory(stack(0,'minecraft:filled_map',mapTag))),
+  at(6,'item_shelf',inventory(stack(0,'minecraft:diamond'))),
+  at(7,'cage',tag(10,'MobHolder',compound(tag(10,'EntityData',compound(str('id','minecraft:rabbit'),num('RabbitType',3))))))
+ ];
+ const chunk=deflateSync(root(compound(num('DataVersion',3465),str('Status','minecraft:full'),
+  tag(9,'sections',list(10,section)),tag(9,'block_entities',list(10,...entities)))));
+ const bytes=Buffer.alloc(3*4096);
+ bytes.writeUInt32BE(2<<8|1);bytes.writeUInt32BE(chunk.length+1,8192);bytes[8196]=2;chunk.copy(bytes,8197);
+ fs.writeFileSync(path.join(input,'r.0.0.mca'),bytes);
+ const data=path.join(folder,'data');fs.mkdirSync(data);
+ const map=path.join(data,'map_6.dat');
+ const writeMap=byte=>{
+  const colors=tag(7,'colors',Buffer.concat([int(128*128),Buffer.alloc(128*128,byte)]));
+  fs.writeFileSync(map,gzipSync(root(compound(tag(10,'data',compound(colors))))));
+ };
+ writeMap(6);
+ saveWorldSource(input,undefined,project);
+ const index=worldIndex(worldSource(project)),snapshot=savedDetailSnapshot([0,64,0,7,64,0],index);
+ const board=snapshot.block_entities['0,64,0'],flowers=snapshot.block_entities['1,64,0'];
+ assert.equal(board.columns[0],'120000000000000f');
+ assert.deepEqual(flowers.slots,['minecraft:dandelion',null,'snowyspirit:ginger_flower']);
+ const sign=snapshot.block_entities['2,64,0'],flags=snapshot.block_entities['3,64,0'];
+ assert.equal(sign.boards[0],null);
+ assert.equal(sign.boards[1].ink.lines[0],'向北去码头');
+ assert.equal(sign.boards[1].wood,'minecraft:birch');
+ assert.equal(sign.boards[1].yaw,67.5);
+ assert.deepEqual(flags.slots,['blue',null,null,'orange']);
+ const book=snapshot.block_entities['4,64,0'],noticeMap=snapshot.block_entities['5,64,0'];
+ assert.equal(book.text,'第二张\n到码头');
+ assert.equal(noticeMap.map_id,6);
+ assert.equal(Buffer.from(noticeMap.map_colors,'base64')[0],6);
+ assert.equal(snapshot.block_entities['6,64,0'].item,'minecraft:diamond');
+ const [captive]=readWorldVisuals(index,[[0,0]]).captives;
+ assert.deepEqual(captive.position,[7,64,0]);
+ assert.equal(captive.mob.type,'minecraft:rabbit');
+ assert.equal(captive.mob.variants.RabbitType,3);
+ assert.deepEqual(snapshot.block_entities['7,64,0'].mob,captive.mob);
+ const cache=path.join(folder,'models'),tile=modelTile(0,0,cache,index);
+ assert.deepEqual(tile.groups.find(group=>group.state==='supplementaries:blackboard').block_entity,board);
+ assert.deepEqual(tile.groups.find(group=>group.state==='supplementaries:flower_box').block_entity,flowers);
+ assert.deepEqual(tile.groups.find(group=>group.state==='supplementaries:sign_post').block_entity,sign);
+ assert.deepEqual(tile.groups.find(group=>group.state==='supplementaries:rope_buntings').block_entity,flags);
+ assert.equal(tile.groups.find(group=>group.block_entity?.map_id===6).block_entity.map_colors,noticeMap.map_colors);
+ writeMap(18);
+ fs.utimesSync(map,new Date(),new Date(Date.now()+2000));
+ const updated=modelTile(0,0,cache,index);
+ assert.equal(Buffer.from(updated.groups.find(group=>group.block_entity?.map_id===6).block_entity.map_colors,'base64')[0],18);
+ assert.notEqual(updated.render_hash,tile.render_hash);
+});
 
 test('bare Anvil region directories infer a Java release and preserve the chosen dimension without writing metadata',t=>{
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-region-only-'));

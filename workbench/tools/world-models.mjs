@@ -10,6 +10,8 @@ import {assetRoots} from './render-packs.mjs';
 import {ROOT} from './workspace-paths.mjs';
 import {baselineMinecraft,completeAnvilChunk} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
+import {usesConnectingNeighbors,connectingNeighbors} from './connecting-neighbors.mjs';
+import {savedMapDisplays,savedMapDependenciesCurrent} from './saved-map-display.mjs';
 import {modelProperties} from './block-state-catalog.mjs';
 import {isGlassPane,paneModelState} from './glass-pane.mjs';
 const assets=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../assets/minecraft'),jsonCache=new Map(),solidCache=new Map();
@@ -26,6 +28,7 @@ const stateName=p=>p.Name+(p.Properties?'['+Object.entries(p.Properties).sort().
 function json(name,minecraft){const key=minecraft+':'+name;if(!jsonCache.has(key)){const candidates=overlays.map(root=>path.join(root,'minecraft',name));const vanilla=minecraft===baselineMinecraft?assets:path.join(path.dirname(assets),'vanilla',minecraft,'minecraft');const file=candidates.find(f=>fs.existsSync(f))??path.join(vanilla,name);jsonCache.set(key,JSON.parse(fs.readFileSync(file,'utf8')));}return jsonCache.get(key);}
 function model(name,minecraft,depth=0){if(depth>24)throw Error('Model parent cycle');const m=json('models/'+name.replace('minecraft:','')+'.json',minecraft);return m.elements?m:m.parent?{...model(m.parent,minecraft,depth+1),...m}:m;}
 export function fullCubeOccluder(state,minecraft=baselineMinecraft){
+ if(!state.startsWith('minecraft:'))return false;
  const key=minecraft+':'+state;if(solidCache.has(key))return solidCache.get(key);let solid=false;
  try{const name=state.split('[')[0].replace('minecraft:','');if(!/glass|leaves|ice|slime|honey|spawner|barrier|light|water|lava|powder_snow/.test(name)){const props=Object.fromEntries((/\[([^\]]+)\]/.exec(state)?.[1]??'').split(',').filter(Boolean).map(s=>s.split('='))),bs=json('blockstates/'+name+'.json',minecraft);if(!bs.multipart)solid=variantChoices(bs,modelProperties('minecraft:'+name,props,minecraft))[0].every(v=>model(v.model,minecraft).elements?.some(e=>!e.rotation&&e.from.every(n=>n===0)&&e.to.every(n=>n===16)&&Object.keys(e.faces).length===6));}}catch{}
  solidCache.set(key,solid);return solid;
@@ -39,8 +42,11 @@ function renderHash(tile){
 export function modelTile(tx,tz,root,index=worldIndex(),construction){
  refreshModelAssets();
  if(![tx,tz].every(Number.isSafeInteger)||Math.abs(tx)>1000000||Math.abs(tz)>1000000)throw Error('Invalid model tile');const minecraft=index.minecraft??baselineMinecraft,minX=tx*32,minZ=tz*32,regions=index.regions.filter(r=>r.x*512<minX+33&&(r.x+1)*512>minX-1&&r.z*512<minZ+33&&(r.z+1)*512>minZ-1),revision=createHash('sha256').update(JSON.stringify([index.world_uuid,index.region_directory,minecraft,regions.map(r=>[r.x,r.z,r.mtime,r.size])])).update(packRevision).update(construction?.tileKey(tx,tz)??'').digest('hex'),file=path.join(root,`models-${tx}-${tz}.json`);
- const cacheVersion=9;
- try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===cacheVersion&&old.revision===revision){old.render_hash??=renderHash(old);return old;}}catch{}
+ const cacheVersion=15,clockTime=Number.isFinite(index.day_time)?Math.floor(index.day_time/20)*20:null;
+ try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===cacheVersion&&old.revision===revision&&
+  (!Object.hasOwn(old,'clock_time')||old.clock_time===clockTime)&&savedMapDependenciesCurrent(index,old.map_files)){old.render_hash??=renderHash(old);return old;}}catch{}
+ const maps=savedMapDisplays(index);
+ const visualContext={day_time:clockTime};
  const names=['minecraft:air'],traits=[{air:true}],ids=new Map([[names[0],0]]),chunks=new Map(),unknown=new Set();
  function idFor(state){
   if(!ids.has(state)){
@@ -51,7 +57,7 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
   }
   return ids.get(state);
  }
- function chunk(cx,cz){const key=cx+','+cz;if(chunks.has(key))return chunks.get(key);let n;try{n=readWorldChunk(cx,cz,index);}catch{}if(!completeAnvilChunk(n)){chunks.set(key,null);unknown.add(key);return null;}const sections=new Map();for(const s of n.sections??[]){if(!s.block_states?.palette)continue;const local=sectionIndices(s);if(!local)continue;const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);for(let i=0;i<4096;i++)cells[i]=palette[local[i]];sections.set(s.Y,cells);}const entities=new Map();for(const entity of n.block_entities??[]){const appearance=blockEntityAppearance(entity);if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);}
+ function chunk(cx,cz){const key=cx+','+cz;if(chunks.has(key))return chunks.get(key);let n;try{n=readWorldChunk(cx,cz,index);}catch{}if(!completeAnvilChunk(n)){chunks.set(key,null);unknown.add(key);return null;}const sections=new Map();for(const s of n.sections??[]){if(!s.block_states?.palette)continue;const local=sectionIndices(s);if(!local)continue;const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);for(let i=0;i<4096;i++)cells[i]=palette[local[i]];sections.set(s.Y,cells);}const entities=new Map();for(const entity of n.block_entities??[]){const appearance=blockEntityAppearance(entity,visualContext);if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);}
   if(construction){
    const generated=construction.generated,handled=new Map();
    for(const [x,y,z,resolve] of construction.chunk(cx,cz)){
@@ -105,12 +111,13 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
     if((material.fluidOnly?fluidMask:mask)===63&&!material.helper)continue;
     const shape=material.pane?paneModelState(state,face=>names[around[face]],mask):state;
     const model_state=shape===state?undefined:shape;
-    const location=[x,y,z].join(),appearance=c.entities.get(location);
+    const location=[x,y,z].join(),appearance=maps.attach(c.entities.get(location));
     if(appearance?.kind==='container')block_entities[location]=appearance;
     const block_entity=appearance?.kind==='container'?undefined:appearance;
     const corners=kind&&fluidMask!==63?fluidCorners(x,y,z,kind,get,minecraft):undefined;
-    const key=[cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??'',model_state].join('|');
-    if(!groups.has(key))groups.set(key,{state,model_state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,positions:[]});
+    const neighbors=usesConnectingNeighbors(state)?connectingNeighbors(get,x,y,z):undefined;
+    const key=[cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??'',model_state,JSON.stringify(neighbors)].join('|');
+    if(!groups.has(key))groups.set(key,{state,model_state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,neighbors,positions:[]});
     groups.get(key).positions.push((y+64)*1024+(z-minZ)*32+x-minX);
     visible++;
    }
@@ -118,6 +125,8 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
  }
  const result={version:cacheVersion,block_entities,minecraft,x:tx,z:tz,bounds:[minX,-64,minZ,minX+32,320,minZ+32],groups:[...groups.values()],total_non_air:total,visible_blocks:visible,unreadable_chunks:[...unknown].map(s=>s.split(',').map(Number)),revision,source:'saved_anvil_exact_models'};
  result.render_hash=renderHash(result);
+ result.map_files=maps.stamps;
+ if(result.groups.some(group=>group.state.startsWith('supplementaries:clock_block')))result.clock_time=clockTime;
  fs.mkdirSync(root,{recursive:true});
  const temp=file+'.pending-'+process.pid;
  fs.writeFileSync(temp,JSON.stringify(result));

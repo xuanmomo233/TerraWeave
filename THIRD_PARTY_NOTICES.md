@@ -29,3 +29,5 @@
 Minecraft 的名称、标识及原版游戏资源归 Mojang 和 Microsoft 等相应权利人所有。工坊在本机读取或按需获取版本对应的原版模型和贴图。Windows 包附带用于存档兼容的 Minecraft 方块状态数据及由版本报告生成的转换目录。这些资料的适用条款以相应权利人的许可为准。[Minecraft EULA](https://www.minecraft.net/en-us/eula) · [Minecraft 使用指南](https://www.minecraft.net/en-us/usage-guidelines)
 
 用户导入的地图、Blockbench 模型、材质包和光影包由各自的权利人授权。导入工坊、保存工程或导出地图时，相关素材的原许可继续适用。
+
+旧版 WorldEdit `.schematic` 导入使用 [PrismarineJS/minecraft-data 方块 ID 映射](https://github.com/PrismarineJS/minecraft-data/blob/0a9bada15dbbdf34f0d11f2a77b0586df02760f4/data/pc/common/legacy.json)。[映射源码](workbench/tools/schematic-legacy-blocks.mjs)保留上游 MIT 许可全文。装饰模组及其依赖由用户自行提供，适用各模组的原许可。

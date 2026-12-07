@@ -1,11 +1,17 @@
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.Chest;
 import org.bukkit.block.Sign;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.util.EulerAngle;
 import org.bukkit.plugin.java.JavaPlugin;
 import com.google.gson.*;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
@@ -55,6 +61,7 @@ public final class TerraWeave extends JavaPlugin {
         r.addProperty("data_version", Bukkit.getUnsafe().getDataVersion());
         r.addProperty("sign_payload", 1);
         r.addProperty("block_entity_payload", entityCodec == null ? 0 : 1);
+        r.addProperty("template_details", 1);
         r.addProperty("at_ms", System.currentTimeMillis()); r.addProperty("server_root", getServer().getWorldContainer().getAbsolutePath());
         return r;
     }
@@ -141,6 +148,33 @@ public final class TerraWeave extends JavaPlugin {
             if (entityCodec == null) throw new IllegalArgumentException("Exact block entity codec unavailable");
             entityCodec.restore(state,payload);
         } else restoreSign(state,payload);
+    }
+    private static boolean templatePayload(JsonElement payload) {
+        return payload != null && payload.isJsonObject() &&
+            (payload.getAsJsonObject().has("template_items") || payload.getAsJsonObject().has("template_sign"));
+    }
+    private static ItemStack templateItem(JsonObject item) {
+        String encoded = item.get("nbt").getAsString();
+        if (encoded.length() > 1_000_000) throw new IllegalArgumentException("Template item is too large");
+        ItemStack stack = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
+        if (stack.getType().isAir() || stack.getAmount() <= 0) throw new IllegalArgumentException("Invalid template item");
+        return stack;
+    }
+    private void restoreTemplate(BlockState state, JsonObject payload) throws Exception {
+        if (payload.has("template_sign")) {
+            restoreSign(state, payload.get("template_sign"));
+            return;
+        }
+        if (!(state instanceof Chest chest) || entityCodec == null) throw new IllegalArgumentException("Exact chest restore is unavailable");
+        var inventory = chest.getSnapshotInventory();
+        inventory.clear();
+        Set<Integer> used = new HashSet<>();
+        for (JsonElement entry : payload.getAsJsonArray("template_items")) {
+            JsonObject item = entry.getAsJsonObject();
+            int slot = item.get("slot").getAsInt();
+            if (slot < 0 || slot >= inventory.getSize() || !used.add(slot)) throw new IllegalArgumentException("Invalid template chest slot");
+            inventory.setItem(slot, templateItem(item));
+        }
     }
     private static JsonElement entityField(JsonObject data, String phase) {
         return data.has(phase+"_entity") ? data.get(phase+"_entity") : data.get(phase+"_sign");
@@ -231,7 +265,8 @@ public final class TerraWeave extends JavaPlugin {
                 String before = block.getBlockData().getAsString(), after = edit.data.getAsString();
                 BlockState current = block.getState();
                 JsonElement initialEntity = captureEntity(current);
-                if (before.equals(after) && (edit.afterEntity == null || sameEntity(initialEntity,edit.afterEntity))) {
+                boolean template = templatePayload(edit.afterEntity);
+                if (before.equals(after) && !template && (edit.afterEntity == null || sameEntity(initialEntity,edit.afterEntity))) {
                     already++; continue;
                 }
                 if (edit.before != null && !edit.before.equals(before)) {
@@ -253,9 +288,11 @@ public final class TerraWeave extends JavaPlugin {
                 JsonElement targetEntity;
                 if (edit.afterEntity != null) {
                     BlockState candidate = edit.data.createBlockState();
-                    restoreEntity(candidate,edit.afterEntity);
+                    if(template)restoreTemplate(candidate,edit.afterEntity.getAsJsonObject());
+                    else restoreEntity(candidate,edit.afterEntity);
                     targetEntity = captureEntity(candidate);
-                    if (!sameEntity(targetEntity,edit.afterEntity)) throw new IllegalArgumentException("Invalid block entity payload");
+                    if (!template && !sameEntity(targetEntity,edit.afterEntity)) throw new IllegalArgumentException("Invalid block entity payload");
+                    if (before.equals(after)&&sameEntity(initialEntity,targetEntity)) {already++;continue;}
                 } else if (current.getType() == target.getType()) targetEntity = initialEntity;
                 else targetEntity = captureEntity(target);
                 JsonObject change = new JsonObject();
@@ -272,6 +309,19 @@ public final class TerraWeave extends JavaPlugin {
             intent.addProperty("undoable",undoable);
             intent.add("changes",planned);
             intent.add("conflicts",conflicts);
+            if(q.has("armor_stands")) {
+                if(!journal)throw new IllegalArgumentException("Armor stand placement requires durable writes");
+                JsonArray stands=q.getAsJsonArray("armor_stands");
+                if(stands.size()>4096)throw new IllegalArgumentException("Too many armor stands");
+                Set<String> keys=new HashSet<>();
+                for(JsonElement item:stands) {
+                    JsonObject edit=item.getAsJsonObject();
+                    String key=edit.get("stand_id").getAsString();
+                    if(!key.matches("[a-f0-9]{32}")||!keys.add(key))throw new IllegalArgumentException("Invalid armor stand ID");
+                    readStand(edit.get("before_stand"));readStand(edit.get("after_stand"));
+                }
+                intent.add("armor_stands",stands);
+            }
             if (journal) atomic(intentFile,intent);
         }
 
@@ -311,13 +361,112 @@ public final class TerraWeave extends JavaPlugin {
             delta.addProperty("after", block.getBlockData().getAsString());
             applied.add(delta);
         }
+        JsonArray appliedStands=new JsonArray();
+        if(intent.has("armor_stands"))for(JsonElement item:intent.getAsJsonArray("armor_stands")){
+            JsonObject edit=item.getAsJsonObject();
+            if(applyStand(edit,conflicts))appliedStands.add(edit);
+        }
         world.save();
         JsonObject result=identity();
         result.addProperty("changed",applied.size());
         result.addProperty("already",intent.get("already").getAsInt());
         result.add("conflicts",conflicts); result.add("changes",applied);
+        if(intent.has("armor_stands"))result.add("stand_changes",appliedStands);
         result.addProperty("undoable",undoable); result.addProperty("physics",physics);
         return result;
+    }
+
+    private record StandData(Location location, boolean small, boolean arms, boolean base, boolean visible,
+                             boolean marker, boolean gravity, Map<String,EulerAngle> pose, Map<EquipmentSlot,ItemStack> items) {}
+    private static final String[] STAND_PARTS={"Head","Body","LeftArm","RightArm","LeftLeg","RightLeg"};
+    private static final Map<String,EquipmentSlot> STAND_SLOTS=Map.of("mainhand",EquipmentSlot.HAND,"offhand",EquipmentSlot.OFF_HAND,
+        "head",EquipmentSlot.HEAD,"chest",EquipmentSlot.CHEST,"legs",EquipmentSlot.LEGS,"feet",EquipmentSlot.FEET);
+    private static double component(JsonArray array,int index) {
+        double n=array.get(index).getAsDouble();
+        if(!Double.isFinite(n))throw new IllegalArgumentException("Invalid armor stand coordinates or pose");
+        return n;
+    }
+    private StandData readStand(JsonElement data) {
+        if(data.isJsonNull())return null;
+        JsonObject d=data.getAsJsonObject();
+        JsonArray pos=d.getAsJsonArray("position"),rot=d.getAsJsonArray("rotation");
+        double x=component(pos,0),y=component(pos,1),z=component(pos,2);
+        if(Math.abs(x)>30000000||Math.abs(z)>30000000||y<world.getMinHeight()||y>=world.getMaxHeight())
+            throw new IllegalArgumentException("Armor stand is outside this dimension");
+        Location at=new Location(world,x,y,z,(float)(component(rot,0)%360),(float)(component(rot,1)%360));
+        Map<String,EulerAngle> pose=new HashMap<>();
+        var angles=d.getAsJsonObject("pose");
+        for(String part:STAND_PARTS)if(angles.has(part)){
+            JsonArray a=angles.getAsJsonArray(part);
+            pose.put(part,new EulerAngle(Math.toRadians(component(a,0)%360),Math.toRadians(component(a,1)%360),Math.toRadians(component(a,2)%360)));
+        }
+        Map<EquipmentSlot,ItemStack> items=new EnumMap<>(EquipmentSlot.class);
+        var equipment=d.getAsJsonObject("equipment");
+        for(var entry:equipment.entrySet()){
+            EquipmentSlot slot=STAND_SLOTS.get(entry.getKey());
+            if(slot==null)throw new IllegalArgumentException("Unknown armor stand slot");
+            items.put(slot,templateItem(entry.getValue().getAsJsonObject()));
+        }
+        return new StandData(at,d.get("small").getAsBoolean(),d.get("arms").getAsBoolean(),!d.get("no_base").getAsBoolean(),
+            !d.get("invisible").getAsBoolean(),d.get("marker").getAsBoolean(),!d.get("no_gravity").getAsBoolean(),pose,items);
+    }
+    private static boolean sameAngle(double a,double b){return Math.abs(Math.IEEEremainder(a-b,2*Math.PI))<1e-5;}
+    private boolean standMatches(ArmorStand stand,StandData data){
+        if(stand==null||data==null)return stand==null&&data==null;
+        Location at=stand.getLocation();
+        if(at.distanceSquared(data.location)>1e-6||!sameAngle(Math.toRadians(at.getYaw()),Math.toRadians(data.location.getYaw()))||
+            stand.isSmall()!=data.small||stand.hasArms()!=data.arms||stand.hasBasePlate()!=data.base||
+            stand.isVisible()!=data.visible||stand.isMarker()!=data.marker||stand.hasGravity()!=data.gravity)return false;
+        var angles=Map.of("Head",stand.getHeadPose(),"Body",stand.getBodyPose(),"LeftArm",stand.getLeftArmPose(),
+            "RightArm",stand.getRightArmPose(),"LeftLeg",stand.getLeftLegPose(),"RightLeg",stand.getRightLegPose());
+        for(var entry:data.pose.entrySet()){
+            EulerAngle a=angles.get(entry.getKey()),b=entry.getValue();
+            if(!sameAngle(a.getX(),b.getX())||!sameAngle(a.getY(),b.getY())||!sameAngle(a.getZ(),b.getZ()))return false;
+        }
+        for(EquipmentSlot slot:STAND_SLOTS.values()){
+            ItemStack actual=stand.getEquipment().getItem(slot);
+            if(!Objects.equals(actual.getType().isAir()?null:actual,data.items.get(slot)))return false;
+        }
+        return true;
+    }
+    private void configureStand(ArmorStand stand,StandData data) {
+        stand.setSmall(data.small);stand.setArms(data.arms);stand.setBasePlate(data.base);
+        stand.setVisible(data.visible);stand.setMarker(data.marker);stand.setGravity(data.gravity);
+        stand.setHeadPose(data.pose.getOrDefault("Head",EulerAngle.ZERO));
+        stand.setBodyPose(data.pose.getOrDefault("Body",EulerAngle.ZERO));
+        stand.setLeftArmPose(data.pose.getOrDefault("LeftArm",new EulerAngle(Math.toRadians(-10),0,Math.toRadians(-10))));
+        stand.setRightArmPose(data.pose.getOrDefault("RightArm",new EulerAngle(Math.toRadians(-15),0,Math.toRadians(10))));
+        stand.setLeftLegPose(data.pose.getOrDefault("LeftLeg",new EulerAngle(Math.toRadians(-1),0,Math.toRadians(-1))));
+        stand.setRightLegPose(data.pose.getOrDefault("RightLeg",new EulerAngle(Math.toRadians(1),0,Math.toRadians(1))));
+        for(EquipmentSlot slot:STAND_SLOTS.values())stand.getEquipment().setItem(slot,data.items.get(slot));
+    }
+    private boolean applyStand(JsonObject edit,JsonArray conflicts) {
+        StandData before=readStand(edit.get("before_stand")),after=readStand(edit.get("after_stand"));
+        StandData target=after==null?before:after;
+        if(target==null)return false;
+        Location at=target.location;
+        int cx=at.getBlockX()>>4,cz=at.getBlockZ()>>4;
+        if(!world.isChunkGenerated(cx,cz)){
+            conflicts.add(conflict(at.getBlockX(),at.getBlockY(),at.getBlockZ(),"unknown_chunk","armor_stand"));
+            return false;
+        }
+        world.getChunkAt(cx,cz).getEntities();
+        NamespacedKey tag=new NamespacedKey(this,"template_stand");
+        String id=edit.get("stand_id").getAsString();
+        ArmorStand existing=world.getEntitiesByClass(ArmorStand.class).stream()
+            .filter(e->id.equals(e.getPersistentDataContainer().get(tag,PersistentDataType.STRING))).findFirst().orElse(null);
+        if(standMatches(existing,after))return true;
+        if(!standMatches(existing,before)){
+            conflicts.add(conflict(at.getBlockX(),at.getBlockY(),at.getBlockZ(),"changed_armor_stand",id));
+            return false;
+        }
+        if(after==null)existing.remove();
+        else if(existing==null)world.spawn(at,ArmorStand.class,stand->{
+            configureStand(stand,after);
+            stand.getPersistentDataContainer().set(tag,PersistentDataType.STRING,id);
+        });
+        else configureStand(existing,after);
+        return true;
     }
 
     private void applyEntity(Block block, BlockState current, BlockData next, JsonElement payload, boolean physics) throws Exception {

@@ -3,6 +3,8 @@ import path from 'node:path';
 import {readAnvilChunk,readWorldChunk,stateName} from './world-surface.mjs';
 import {emitterKind} from '../world-particle-emitters.js';
 import {completeAnvilChunk} from '../minecraft-version.js';
+import {capturedMob} from './supplementaries-captive.mjs';
+import {sectionIndices} from './world-volume.mjs';
 
 function numbers(value,length){return Array.isArray(value)&&value.length===length&&value.every(Number.isFinite)?value:null;}
 export function savedArmorStands(list,stands=[],seen=new Set()){
@@ -10,11 +12,17 @@ export function savedArmorStands(list,stands=[],seen=new Set()){
  for(const nbt of list){
   if(stands.length>=2048)break;
   if(!nbt)continue;
-  if(nbt.id==='minecraft:armor_stand'&&!nbt.Invisible&&!nbt.Marker){
+  if(nbt.id==='minecraft:armor_stand'){
    const position=numbers(nbt.Pos,3),uuid=numbers(nbt.UUID,4)?.join(',');
-   if(position&&position.every(value=>Math.abs(value)<30000000)&&(!uuid||!seen.has(uuid))){
+   const equipment=Object.fromEntries(Object.entries({
+     feet:nbt.ArmorItems?.[0],legs:nbt.ArmorItems?.[1],chest:nbt.ArmorItems?.[2],head:nbt.ArmorItems?.[3],
+     mainhand:nbt.HandItems?.[0],offhand:nbt.HandItems?.[1],...nbt.equipment
+   }).flatMap(([slot,stack])=>stack?.id&&stack.id!=='minecraft:air'?[[slot,stack.id]]:[]));
+   if(position&&position.every(value=>Math.abs(value)<30000000)&&(!uuid||!seen.has(uuid))&&
+      ((!nbt.Invisible&&!nbt.Marker)||Object.keys(equipment).length)){
     if(uuid)seen.add(uuid);
     stands.push({type:nbt.id,position,rotation:numbers(nbt.Rotation,2)??[0,0],small:nbt.Small===1,arms:nbt.ShowArms===1,
+     marker:!!nbt.Marker,invisible:!!nbt.Invisible,equipment,template_id:nbt.BukkitValues?.['terraweave:template_stand'],
      no_base:nbt.NoBasePlate===1,pose:nbt.Pose?Object.fromEntries(['Head','Body','LeftArm','RightArm','LeftLeg','RightLeg']
       .flatMap(key=>numbers(nbt.Pose[key],3)?[[key,nbt.Pose[key]]]:[])):undefined});
    }
@@ -42,18 +50,43 @@ function collectEmitters(chunk,cx,cz,emitters){
  }
 }
 
+export function collectCaptives(chunk,result){
+ if(!completeAnvilChunk(chunk))return;
+ const sections=new Map();
+ for(const entity of chunk.block_entities??[]){
+  if(result.length>=768)break;
+  if(!/^supplementaries:(?:cage|jar|mob_jar|jar_tinted)$/.test(entity?.id))continue;
+  const {x,y,z}=entity,position=[x,y,z],mob=capturedMob(entity);
+  if(!mob||!position.every(Number.isSafeInteger))continue;
+  const sectionY=Math.floor(y/16);
+  if(!sections.has(sectionY)){
+   const section=chunk.sections.find(part=>part.Y===sectionY);
+   const indices=section&&sectionIndices(section);
+   sections.set(sectionY,indices?{indices,palette:section.block_states.palette}:null);
+  }
+  const section=sections.get(sectionY);
+  if(!section)continue;
+  const state=stateName(section.palette[section.indices[(y&15)*256+(z&15)*16+(x&15)]]);
+  if(!/^supplementaries:(?:cage|jar|mob_jar|jar_tinted)(?:\[|$)/.test(state))continue;
+  result.push({position,state,mob});
+ }
+}
+
 export function readWorldVisuals(index,positions){
  if(!index.region_directory)throw Error('请先关联存档');
  if(!Array.isArray(positions)||positions.length>256||positions.some(p=>!numbers(p,2)||p.some(v=>!Number.isSafeInteger(v)||Math.abs(v)>1875000)))
   throw Error('盔甲架与粒子的区块请求无效');
  const directory=path.join(path.dirname(index.region_directory),'entities');
  const has_entity_data=fs.statSync(directory,{throwIfNoEntry:false})?.isDirectory()===true;
- const entities=[],emitters=[],errors=[],seen=new Set();
+ const entities=[],emitters=[],captives=[],errors=[],seen=new Set();
  for(const [x,z] of new Map(positions.map(p=>[p.join(','),p])).values()){
   try{if(has_entity_data)savedArmorStands(readAnvilChunk(directory,x,z)?.Entities,entities,seen);}
   catch{errors.push([x,z,'entities']);}
-  try{collectEmitters(readWorldChunk(x,z,index),x,z,emitters);}
+  try{
+   const chunk=readWorldChunk(x,z,index);
+   collectEmitters(chunk,x,z,emitters);collectCaptives(chunk,captives);
+  }
   catch{errors.push([x,z,'terrain']);}
  }
- return {world_uuid:index.world_uuid,world_revision:index.revision,has_entity_data,entities,emitters,errors};
+ return {world_uuid:index.world_uuid,world_revision:index.revision,has_entity_data,entities,emitters,captives,errors};
 }

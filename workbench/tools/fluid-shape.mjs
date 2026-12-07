@@ -1,5 +1,6 @@
 export const faceDirections=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-export const fluidBlockKind=s=>/^minecraft:(water|lava)(?:\[|$)/.exec(s??'')?.[1]??null;
+export const fluidBlockKind=s=>/^minecraft:(water|lava)(?:\[|$)/.exec(s??'')?.[1]??
+ (/^decorative_blocks:thatch(?:\[|$)/.test(s??'')?'thatch':null);
 export const aquaticPlant=id=>id==='seagrass'||id==='tall_seagrass'||id==='kelp'||id==='kelp_plant';
 export function fluidKind(state){
  if(!state)return null;

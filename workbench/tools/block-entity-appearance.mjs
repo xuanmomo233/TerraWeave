@@ -1,3 +1,5 @@
+import {supplementariesAppearance} from './supplementaries-appearance.mjs';
+
 export const dyes={
  white:0xf9fffe,orange:0xf9801d,magenta:0xc74ebd,light_blue:0x3ab3da,yellow:0xfed83d,lime:0x80c71f,
  pink:0xf38baa,gray:0x474f52,light_gray:0x9d9d97,cyan:0x169c9c,purple:0x8932b8,blue:0x3c44aa,
@@ -15,27 +17,63 @@ const patternIds={
 };
 const dyeNames=Object.keys(dyes);
 
-function componentText(value,depth=0){
+function componentText(value,depth=0,limit=256){
  if(depth>8||value===null||value===undefined)return '';
- if(typeof value==='string')return value.slice(0,256);
- if(Array.isArray(value))return value.slice(0,24).map(t=>componentText(t,depth+1)).join('').slice(0,256);
+ if(typeof value==='string')return value.slice(0,limit);
+ if(Array.isArray(value))return value.slice(0,24).map(t=>componentText(t,depth+1,limit)).join('').slice(0,limit);
  if(typeof value!=='object')return '';
- return (componentText(value.text??value.fallback??value.translate,depth+1)+componentText(value.extra,depth+1)).slice(0,256);
+ return (componentText(value.text??value.fallback??value.translate,depth+1,limit)+componentText(value.extra,depth+1,limit)).slice(0,limit);
 }
 
-function signLine(value){
- if(typeof value==='string'&&value.length<=8192&&/^[\s]*[{["]/.test(value)){
+function displayText(value,limit,parseJson=true){
+ if(parseJson&&typeof value==='string'&&value.length<=8192&&/^[\s]*[{["]/.test(value)){
   try{value=JSON.parse(value);}catch{}
  }
- return componentText(value).replace(/[\r\n\u0000-\u001f]/g,' ').slice(0,128);
+ return componentText(value,0,limit);
 }
+const signLine=value=>displayText(value,128).replace(/[\r\n\u0000-\u001f]/g,' ');
+const noticePage=(value,writable)=>displayText(value,2048,!writable).replace(/\r\n?/g,'\n')
+ .replace(/[\u0000-\u0008\u000b-\u001f]/g,' ');
 
 function signSide(data){
  const messages=Array.isArray(data?.messages)?data.messages:[];
- return {lines:Array.from({length:4},(_,i)=>signLine(messages[i])),color:dyes[data?.color]??dyes.black,glowing:!!data?.has_glowing_text};
+ return {lines:Array.from({length:4},(_,i)=>signLine(messages[i])),color:Object.hasOwn(dyes,data?.color)?dyes[data.color]:dyes.black,glowing:!!data?.has_glowing_text};
 }
 
-export function blockEntityAppearance(entity){
+function bannerPatterns(entity,allowNamespace=false){
+ const layers=entity.patterns??entity.Patterns;
+ return (Array.isArray(layers)?layers:[]).slice(0,16).flatMap(layer=>{
+  const id=layer?.pattern??layer?.Pattern;
+  const vanilla=/^minecraft:([a-z0-9_]+)$/.exec(id)?.[1];
+  const mod=allowNamespace&&/^([a-z0-9_.-]+):([a-z0-9_-]+)$/.exec(id);
+  const name=vanilla??(mod?mod[1]+'/'+mod[2]:Object.hasOwn(patternIds,id)?patternIds[id]:undefined);
+  const dye=layer?.color??dyeNames[layer?.Color];
+  return name&&Object.hasOwn(dyes,dye)?[{name,color:dyes[dye]}]:[];
+ });
+}
+
+export function blockEntityAppearance(entity,context){
+ if(typeof entity?.id==='string'&&entity.id.startsWith('supplementaries:'))return supplementariesAppearance(entity,signSide,dyes,noticePage,bannerPatterns,context);
+ if(typeof entity?.id==='string'&&entity.id.startsWith('framedblocks:')){
+  const camouflage=value=>{
+   const state=value?.state??value?.blockState??value;
+   const fluid=value?.fluid?.Name;
+   if(fluid==='minecraft:water'||fluid==='minecraft:lava')return fluid+'[level=0]';
+   if(!/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(state?.Name??''))return undefined;
+   const fields=Object.entries(state.Properties??{}).filter(([key,value])=>/^[a-z0-9_.-]+$/.test(key)&&/^[a-z0-9_.-]+$/.test(value)).sort();
+   return state.Name+(fields.length?'['+fields.map(e=>e.join('=')).join(',')+']':'');
+  };
+  const primary=camouflage(entity.camo??entity.camo_state),secondary=camouflage(entity.camo_two??entity.camo_state_two);
+  const firstHeight=Number.isInteger(entity.first_height)&&entity.first_height>=1&&entity.first_height<=15?entity.first_height:undefined;
+  const offsets=Number.isInteger(entity.offsets)&&entity.offsets>=0&&entity.offsets<=0xffffff?entity.offsets:undefined;
+  const face=Number.isInteger(entity.face)&&entity.face>=0&&entity.face<6?entity.face:undefined;
+  const text=entity.front_text||entity.back_text?{front:signSide(entity.front_text),back:signSide(entity.back_text)}:{};
+  if(primary||secondary||firstHeight!==undefined||offsets!==undefined||face!==undefined||text.front){
+   return {kind:'framed_camo',primary,secondary,...(firstHeight!==undefined?{firstHeight}:{}),
+    ...(offsets!==undefined?{offsets}:{}),...(face!==undefined?{face}:{}),...text};
+  }
+  return undefined;
+ }
  if(entity?.id==='minecraft:piston'){
   const moved=entity.blockState??entity.BlockState;
   if(!/^minecraft:[a-z0-9_]+$/.test(moved?.Name))return undefined;
@@ -48,14 +86,7 @@ export function blockEntityAppearance(entity){
   return {kind:'decorated_pot',sherds:Array.isArray(sherds)?sherds.slice(0,4).map(item=>/^minecraft:([a-z0-9_]+)_pottery_sherd$/.exec(item)?.[1]??null):[]};
  }
  if(entity?.id==='minecraft:banner'){
-  const layers=entity.patterns??entity.Patterns;
-  const patterns=(Array.isArray(layers)?layers:[]).slice(0,16).flatMap(layer=>{
-   const modern=/^minecraft:([a-z0-9_]+)$/.exec(layer?.pattern)?.[1];
-   const name=modern??(Object.hasOwn(patternIds,layer?.Pattern)?patternIds[layer.Pattern]:undefined);
-   const dye=layer?.color??dyeNames[layer?.Color];
-   return name&&Object.hasOwn(dyes,dye)?[{name,color:dyes[dye]}]:[];
-  });
-  return {kind:'banner',patterns};
+  return {kind:'banner',patterns:bannerPatterns(entity)};
  }
  if(/^minecraft:(?:chest|trapped_chest|barrel|shulker_box|hopper|dispenser|dropper|furnace|blast_furnace|smoker|brewing_stand)$/.test(entity?.id)){
   const slots=(Array.isArray(entity.Items)?entity.Items:[]).slice(0,54).flatMap(stack=>{

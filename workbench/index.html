@@ -158,7 +158,7 @@
    </section>
    <section class="property-section"><h3>规划笔记</h3><textarea id="notes" rows="3" placeholder="用途、风格、道路衔接、需要保留的内容……" aria-label="规划笔记"></textarea></section>
    <section class="property-section"><h3>当前方块</h3><div id="picked-block" class="property-summary">在视口中选择方块</div><label>画笔材质<input id="block-state" value="minecraft:stone_bricks" spellcheck="false" aria-label="画笔方块状态"></label><div id="material-palette" class="material-palette"></div></section>
-   <section class="property-section" id="draft-properties" hidden><h3>草稿修改</h3><div id="draft-info" class="property-summary"></div><div class="segmented"><button id="draft-target">设计</button><button id="draft-base">原始</button><button id="draft-diff">差异</button></div><div class="legend"><span>● 新增</span><span>● 替换</span><span>● 删除</span></div><div class="coords"><input id="d0" type="number" aria-label="填充最小 X"><input id="d1" type="number" aria-label="填充最小 Y"><input id="d2" type="number" aria-label="填充最小 Z"></div><div class="coords"><input id="d3" type="number" aria-label="填充最大 X"><input id="d4" type="number" aria-label="填充最大 Y"><input id="d5" type="number" aria-label="填充最大 Z"></div><button id="draft-fill">填充到草稿</button><p class="hint">画笔放置相邻方块，Shift 替换；E 使用橡皮。应用前只修改草稿。</p></section>
+   <section class="property-section" id="draft-properties" hidden><h3>草稿修改</h3><div id="draft-info" class="property-summary"></div><div class="segmented"><button id="draft-target">设计</button><button id="draft-base">原始</button><button id="draft-diff">差异</button></div><div class="legend"><span>● 新增</span><span>● 替换</span><span>● 删除</span></div><div class="coords"><input id="d0" type="number" aria-label="填充最小 X"><input id="d1" type="number" aria-label="填充最小 Y"><input id="d2" type="number" aria-label="填充最小 Z"></div><div class="coords"><input id="d3" type="number" aria-label="填充最大 X"><input id="d4" type="number" aria-label="填充最大 Y"><input id="d5" type="number" aria-label="填充最大 Z"></div><button id="draft-fill">填充到草稿</button><button id="template-open" type="button">导入建筑模板…</button><p class="hint">画笔放置相邻方块，Shift 替换；E 使用橡皮。应用前只修改草稿。</p></section>
    <details class="property-section"><summary>数据标识与渲染状态</summary><pre id="selection"></pre><p id="limits" class="hint"></p></details>
   </div></aside>
  </main>
@@ -189,7 +189,12 @@
   <strong>材质包</strong>
   <button id="open-resourcepacks" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>打开材质包文件夹</button>
  </div>
- <ul id="render-pack-list" aria-label="材质包加载顺序"></ul>
+ <div class="render-pack-heading">
+  <strong>装饰模组</strong>
+  <button id="open-mods" type="button">打开模组文件夹</button>
+  <button id="load-mod-assets" type="button">扫描并加载模组</button>
+ </div>
+ <ul id="render-pack-list" aria-label="材质包与模组资源加载顺序"></ul>
  <p class="hint">从上到下加载，靠下的材质包优先。</p>
  <div class="render-pack-heading">
   <strong>光影包</strong>
@@ -358,6 +363,21 @@
    <button id="world-source-cancel" type="button">取消</button>
    <button class="accent" type="submit">读取存档</button>
   </div>
+ </form>
+</dialog>
+<dialog id="template-dialog" aria-labelledby="template-title">
+ <form id="template-form">
+  <h2 id="template-title">导入建筑模板</h2>
+  <label for="template-path">WorldEdit 或 Litematica 文件</label>
+  <div class="folder-picker"><input id="template-path" required placeholder=".schem / .schematic / .litematic"><button type="button" id="template-browse">浏览…</button></div>
+  <fieldset><legend>模板原点放置到</legend><div class="coords">
+   <label>X <input id="template-x" type="number" required step="1"></label>
+   <label>Y <input id="template-y" type="number" required step="1"></label>
+   <label>Z <input id="template-z" type="number" required step="1"></label>
+  </div></fieldset>
+  <label><input id="template-air" type="checkbox">用模板中的空气清除草稿方块</label>
+  <p class="hint">保留盔甲架的姿势与装备、箱子物品和告示牌文字。</p>
+  <div class="dialog-actions"><button id="template-cancel" type="button">取消</button><button type="submit" class="accent">放入草稿</button></div>
  </form>
 </dialog>
 <dialog id="design-conversion-dialog" aria-labelledby="design-conversion-title">

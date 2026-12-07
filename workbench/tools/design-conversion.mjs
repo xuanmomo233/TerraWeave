@@ -96,9 +96,14 @@ export function designConversion({folder,atomic}){
   const transform=blockConverter(packet.minecraft,index.minecraft,configured);
   const issues=new Map(),mapped=new Map(),changes=Object.create(null);
   const counts={exact:0,adapted:0,replaced:0,blocked:0};
-  for(const [position,value] of Object.entries(packet.changes)){
+  const templateBlocks=packet.block_entities??{},templateStands=Object.values(packet.armor_stands??{});
+  const desired={...packet.changes};
+  for(const key of Object.keys(templateBlocks))desired[key]??=packet.base[key];
+  for(const [position,value] of Object.entries(desired)){
    if(!mapped.has(value))mapped.set(value,transform(value));
-   const result=mapped.get(value);
+   let result=mapped.get(value);
+   if(templateBlocks[position]&&result.state&&result.state.split('[')[0]!==value.split('[')[0])
+    result={reason:'模板方块实体无法转换到另一种方块'};
    if(result.state){
     changes[position]=result.state;
     counts[result.kind]++;
@@ -117,12 +122,13 @@ export function designConversion({folder,atomic}){
    counts,incompatible:entries.slice(offset,offset+limit),incompatible_count:issues.size,
    previous_issue_offset:offset>0?Math.max(0,offset-limit):null,
    next_issue_offset:offset+limit<entries.length?offset+limit:null};
-  if(counts.blocked||!Object.keys(changes).length){
+  if(counts.blocked||(!Object.keys(changes).length&&!templateStands.length)){
    if(name==='convert_design_export')throw Error('请先完成方案检查并处理所有无法转换的方块');
-   if(!Object.keys(packet.changes).length)summary.target_error='原方案没有可转换的编辑';
+   if(!Object.keys(desired).length&&!templateStands.length)summary.target_error='原方案没有可转换的编辑';
    return summary;
   }
   const base=savedBlocks(Object.keys(changes),index);
+  if(templateStands.length)savedBlocks([...new Set(templateStands.map(stand=>stand.position.map(Math.floor).join(',')))],index);
   if(worldIndex().revision!==index.revision)throw Error('读取期间目标存档已更新，请重新检查方案');
   const token=hash(JSON.stringify([sha,targetUuid,index.revision,base,changes]));
   summary.analysis_token=token;
@@ -134,6 +140,8 @@ export function designConversion({folder,atomic}){
   const draftId=digest.slice(0,32).match(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/).slice(1).join('-');
   const output={schema:1,world_uuid:targetUuid,minecraft:index.minecraft,draft_id:draftId,draft_revision:1,
    label:typeof packet.label==='string'?packet.label.slice(0,120):'转换后的建筑方案',base,changes,previously_applied:{}};
+  if(packet.block_entities)output.block_entities=packet.block_entities;
+  if(packet.armor_stands)output.armor_stands=packet.armor_stands;
   validateDesignPacket(output,{allowLocalWorld:true});
   const file=path.join(folder('exports'),'converted-'+token.slice(0,24)+'.json');
   const bytes=JSON.stringify(output);

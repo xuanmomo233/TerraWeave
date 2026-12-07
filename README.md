@@ -10,15 +10,15 @@
 
 ## 下载
 
-当前桌面版本 [v1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.0.0)。
+当前桌面版本 [v1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.1.0)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.0.0/TerraWeave-1.0.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.0.0/TerraWeave-1.0.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
-| [TerraWeave.jar 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.2.0/TerraWeave.jar) | 所有已验收的 Paper 版本共用同一份 JAR |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.0/TerraWeave-1.1.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.0/TerraWeave-1.1.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Paper 桥接 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar) | 用于向游戏世界应用方案，支持模板实体数据 |
 
-v1.0.0 改进了大场景光影预览和导出，新增低配预览、图块增量上传和显卡缓存释放。可直接读取 .mca 区块目录，并在主世界、下界与末地之间选择。材质包和光影包配置按工程保存，截图工具支持仅返回路径与元数据。
+v1.1.0 支持将 WorldEdit 和 Litematica 模板导入草稿，保留盔甲架姿势与装备、箱内物品和告示牌文字。三维预览扩展了 FramedBlocks 的伪装几何、Every Compat 的跨模组木材，以及 Supplementaries 的装饰与动画。从「渲染设置 → 打开模组文件夹」放入自己的模组和依赖 JAR，再点「扫描并加载模组」。发行包不附带这些 JAR。
 
 ## 许可证与合作
 

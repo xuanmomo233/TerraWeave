@@ -1,6 +1,6 @@
 import {invoke} from '@tauri-apps/api/core';
 const writes=new Set(['create_layer','update_layer','delete_layer','save_plan','delete_plan','select_plan','undo_plan','redo_plan','save_map_view','save_workspace','update_draft','delete_draft','restore_draft',
- 'import_bbmodel','save_model_placement','delete_model_placement','delete_bbmodel']);
+ 'import_bbmodel','save_model_placement','delete_model_placement','delete_bbmodel','load_mod_assets']);
 let mutation=Promise.resolve(),snapshot=null;
 let viewEpoch='initial';
 export function beginWorkbenchView(){viewEpoch=crypto.randomUUID();return viewEpoch;}

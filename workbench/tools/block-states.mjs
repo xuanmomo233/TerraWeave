@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {PROJECT} from './workspace-paths.mjs';
+import {PROJECT,ROOT} from './workspace-paths.mjs';
+import {assetRoots} from './render-packs.mjs';
+import {resourcePath} from './resource-location.mjs';
 import {baselineMinecraft,supportedMinecraft} from '../minecraft-version.js';
 import {blockRules26_3} from './anvil-block-palette.mjs';
+import {everyCompatWood} from './everycompat-assets.mjs';
 
 const assets=path.join(PROJECT,'assets');
 let registry;
@@ -40,6 +43,22 @@ function modelStateRules(version,name,older){
  return rules;
 }
 export function normalizeBlockState(value,version=baselineMinecraft){
+ const mod=/^([a-z0-9_.-]+):([a-z0-9_./-]+)(?:\[([a-z0-9_.,=-]+)\])?$/.exec(value);
+ if(mod&&mod[1]!=='minecraft'){
+  const relative=resourcePath('blockstates',mod[1]+':'+mod[2],'.json');
+  const roots=assetRoots(assets,ROOT),wood=everyCompatWood(mod[1]+':'+mod[2]);
+  const exists=relative=>roots.some(root=>fs.statSync(path.join(root,relative),{throwIfNoEntry:false})?.isFile());
+  const template=wood?.candidates.some(id=>exists(resourcePath('blockstates',id,'.json')));
+  if(!exists(relative)&&!template)throw Error('当前工程未启用模组方块资源 '+mod[1]+':'+mod[2]);
+  const properties=new Map();
+  for(const entry of mod[3]?.split(',')??[]){
+   const [key,setting,...rest]=entry.split('=');
+   if(!key||!setting||rest.length||properties.has(key))throw Error('无效的模组方块属性 '+entry);
+   properties.set(key,setting);
+  }
+  const fields=[...properties].sort(([a],[b])=>a.localeCompare(b)).map(pair=>pair.join('='));
+  return mod[1]+':'+mod[2]+(fields.length?'['+fields.join(',')+']':'');
+ }
  const match=/^(?:minecraft:)?([a-z0-9_]+)(?:\[([a-z0-9_=,]+)\])?$/.exec(value);
  if(!match)throw Error('无效的 Minecraft 方块状态 '+String(value));
  if(!supportedMinecraft(version))throw Error('不支持的方块版本 '+version);

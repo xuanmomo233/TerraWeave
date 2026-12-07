@@ -1,6 +1,7 @@
 // Read-only scene index. Source JSON remains whole-file; only GPU residency streams.
 import {faceDirections,fluidKind,fluidCornerHeights} from './tools/fluid-shape.mjs';
 import {isGlassPane,paneModelState} from './tools/glass-pane.mjs';
+import {usesConnectingNeighbors,connectingNeighbors} from './tools/connecting-neighbors.mjs';
 export const CHUNK_SIZE = 16;
 export const isAir = s => /^minecraft:(air|cave_air|void_air)$/.test(s);
 export function chunkCoord(n) { return Math.floor(n / CHUNK_SIZE); }
@@ -73,7 +74,8 @@ export function cellsInChunk(c,cap=Infinity,min=-Infinity) {
       }
       if(pane)modelState=paneModelState(a.state,neighborAt,mask);
     }
-    return {p,k:p.join(','),s:a.state,model_state:modelState===a.state?undefined:modelState,block_entity:a.block_entity,
+    const neighbors=usesConnectingNeighbors(a.state)?connectingNeighbors(get,...a.p):undefined;
+    return {p,k:p.join(','),s:a.state,model_state:modelState===a.state?undefined:modelState,block_entity:a.block_entity,neighbors,
       mask:c.cull?mask:0,fluid_mask:fluidMask,fluid_corners:kind&&c.cull?fluidCornerHeights(...a.p,kind,get,opaque):undefined};
   });
 }
