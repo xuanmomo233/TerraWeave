@@ -44,6 +44,10 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 属性栏中的未保存输入会按对象暂存。正常重启会恢复该工程的三维标签和相机位置。
 
+## 导入模组存档
+
+工坊支持打开含模组方块的 Minecraft Java 版存档，包括 Forge 和 Fabric 世界。从「文件 → 世界存档来源」选择存档，再到「渲染设置 → 打开模组文件夹」，把存档对应版本的模组和依赖 JAR 放进 `assets/mods`，然后点击「扫描并加载模组」。预览使用工坊已支持的方块模型、贴图及专用渲染。模组和依赖由用户自行提供。
+
 ## Blockbench 模型与动画
 
 从「文件 → 模型库」导入 Blockbench 4.x 或 5.x 的 `.bbmodel`。支持立方体、多边形网格、分组枢轴和嵌入或同目录 PNG。动画下拉框可播放位置、旋转和缩放关键帧，支持线性、阶梯、Catmull–Rom 和贝塞尔曲线。关键帧可用 MoLang 的动画时间、数学函数和变量驱动。依赖游戏实体状态的表达式、效果轨道和特殊骨骼求值会显示提示。已有工程模型会从留存的 `.bbmodel` 恢复可播放的表达式轨道。
@@ -148,6 +152,8 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 ## 独立写入链路
 
 `map_workbench` 负责读取存档、规划、预览和导出。需要施工时，`world_writer` 把固定修订交给 Paper 上的 TerraWeave 插件。安装 `TerraWeave.jar` 后，将写入 MCP 的 `TERRAWEAVE_WRITE_BRIDGE` 指向目标服的 `plugins/TerraWeave`。写入端按批次保存请求和回执，失败后可用原操作 ID 续接。[插件安装、MCP 配置和撤销指南](workbench/SDK.md#插件与-mcp-使用指南)
+
+纯 Forge 和 Fabric 的写回由有需要的用户自行实现和验证。可使用导出的方案 JSON，或通过 `TERRAWEAVE_WRITE_BRIDGE` 接入现有文件协议。第三方桥接在该目录写入 `heartbeat.json`，读取 `requests/<UUID>.json`，校验目标世界 UUID、游戏版本和原方块状态后，在 `receipts/<UUID>.json` 返回请求 SHA-256、写入结果及冲突记录。[写入协议实现](workbench/tools/world-writer.mjs)
 
 仓库内的开发配置连接已有测试服。部署时使用目标服的插件目录和独立的操作记录目录。
 
