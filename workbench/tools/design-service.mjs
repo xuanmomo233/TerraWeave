@@ -6,7 +6,6 @@ import {diffChanges,editOverlay,keyOf,draftPatch,replayDraftPatch,inside} from '
 import {constructionWindowKey,planBounds} from './planning-core.mjs';
 import {reviewPositions,reviewJunctions} from './structure-review.mjs';
 import {reviewDraft} from './draft-review.mjs';
-import {readBuildingTemplate,templateStateForTarget} from './building-template.mjs';
 import {standPreview} from './template-details.mjs';
 import {bridgeAxisSchema,resolveBridgeAxis} from './bridge-axis.mjs';
 import {componentSchema,validateComponents} from './component-review.mjs';
@@ -18,21 +17,19 @@ const block=schema({x:integer,y:integer,z:integer,state},['x','y','z','state']);
 const point={type:'array',items:integer,minItems:3,maxItems:3};
 const previewOptions=schema({mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'}},[]);
 export const DESIGN_TOOLS=[
- {name:'import_building_template',description:'Place WorldEdit or Litematica templates into a draft as one undoable edit, including armor stands, chest inventories and sign text. Air is skipped by default.',inputSchema:schema({draft_id:id,path:id,origin:point,include_air:{type:'boolean'},preview:previewOptions},['draft_id','path','origin'])},
- {name:'review_draft',description:'只读验收草稿修订及相邻存档方块。可提供脚部格坐标检查步行路线，lighting 启用常见光源估算。',inputSchema:schema({draft_id:id,draft_revision:integer,walk_start:point,walk_targets:{type:'array',items:point,maxItems:32},lighting:{type:'boolean'}},['draft_id','draft_revision']),annotations:{readOnlyHint:true}},
- {name:'create_draft',description:'Create a sparse world-scale design for a planning object or continuous scene. Bridge drafts can persist a planned bridge_axis for automatic review.',inputSchema:schema({region_id:id,plan_id:id,label:{type:'string'},bridge_axis:bridgeAxisSchema,component_checks:componentSchema,focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},[])},
+ {name:'import_building_template',agent:true,description:'Place WorldEdit or Litematica templates into a draft as one undoable edit, including armor stands, chest inventories and sign text. Air is skipped by default.',inputSchema:schema({draft_id:id,expected_revision:integer,path:id,origin:point,include_air:{type:'boolean'},preview:previewOptions},['draft_id','path','origin'])},
+ {name:'create_draft',agent:true,description:'Create a sparse world-scale draft for a planning object or continuous scene.',inputSchema:schema({region_id:id,plan_id:id,label:{type:'string'},bridge_axis:bridgeAxisSchema,component_checks:componentSchema,focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},[])},
  {name:'list_drafts',description:'List saved design drafts and their current revisions.',inputSchema:schema({include_archived:{type:'boolean'}}),annotations:{readOnlyHint:true}},
  {name:'archive_draft',description:'Archive or restore a design without deleting its authored data.',inputSchema:schema({draft_id:id,archived:{type:'boolean'}},['draft_id'])},
  {name:'delete_draft',description:'Remove a design and its owned blocks from the workbench view. The design can be restored.',inputSchema:schema({draft_id:id},['draft_id'])},
  {name:'restore_draft',description:'Restore a deleted design and its owned blocks to the workbench view. Defaults to the most recent deletion.',inputSchema:schema({draft_id:id})},
- {name:'update_draft',description:'Save draft metadata or its bridge_axis inspection specification. Pass null to remove the bridge specification.',inputSchema:schema({draft_id:id,label:{type:'string'},notes:{type:'string'},visible:{type:'boolean'},component_checks:componentSchema,bridge_axis:{anyOf:[bridgeAxisSchema,{type:'null'}]}},['draft_id'])},
+ {name:'update_draft',description:'Save draft metadata.',inputSchema:schema({draft_id:id,label:{type:'string'},notes:{type:'string'},visible:{type:'boolean'},component_checks:componentSchema,bridge_axis:{anyOf:[bridgeAxisSchema,{type:'null'}]}},['draft_id'])},
  {name:'undo_draft',description:'Undo a draft edit and optionally display its saved revision. No world writes.',inputSchema:schema({draft_id:id,preview:previewOptions},['draft_id'])},
  {name:'redo_draft',description:'Redo a draft edit and optionally display its saved revision. No world writes.',inputSchema:schema({draft_id:id,preview:previewOptions},['draft_id'])},
- {name:'edit_draft',description:'Change or fill draft blocks using their saved world version. Optionally display the saved revision in the same request. No world writes. reset clears the draft overlay.',inputSchema:schema({draft_id:id,blocks:{type:'array',items:block,maxItems:16384},fill:schema({bounds,state},['bounds','state']),reset:{type:'boolean'},preview:previewOptions},['draft_id'])},
- {name:'inspect_draft',description:'Read draft revision, changed coordinates, before/after block states and added/replaced/removed counts.',inputSchema:schema({draft_id:id,offset:integer,limit:integer},['draft_id']),annotations:{readOnlyHint:true}},
- {name:'review_draft_junctions',description:'只读检查指定草稿修订的半砖和整砖接缝。level 检查平台齐平，half_step 检查有意的半格过渡，support 检查下方构件与上方构件接触。按同一草稿叠加存档，未知形状单独报告。',inputSchema:schema({draft_id:id,draft_revision:integer,checks:{type:'array',minItems:1,maxItems:256,items:schema({kind:{type:'string',enum:['level','half_step','support']},a:point,b:point},['kind','a','b'])}},['draft_id','draft_revision','checks']),annotations:{readOnlyHint:true}},
- {name:'preview_draft',description:'Display a design at a world-coordinate focus. With reveal_changes in diff mode, a hidden design can show its comparison markers while its target blocks stay hidden.',inputSchema:schema({draft_id:id,mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'},expected_region_id:id,reuse_preview_id:id},['draft_id'])},
- {name:'export_draft',description:'Freeze a draft revision and its before-states as a JSON file for the independent world-writer MCP.',inputSchema:schema({draft_id:id},['draft_id'])},
+ {name:'edit_draft',agent:true,description:'Edit a draft using its saved world version. Pass expected_revision from inspect_draft to detect concurrent edits. Optionally preview the result. reset clears the draft overlay.',inputSchema:schema({draft_id:id,expected_revision:integer,blocks:{type:'array',items:block,maxItems:16384},fill:schema({bounds,state},['bounds','state']),reset:{type:'boolean'},preview:previewOptions},['draft_id'])},
+ {name:'inspect_draft',agent:true,description:'Read draft revision, changed coordinates, before/after block states and added/replaced/removed counts.',inputSchema:schema({draft_id:id,offset:integer,limit:integer},['draft_id']),annotations:{readOnlyHint:true}},
+ {name:'preview_draft',agent:true,description:'Display a design at a world-coordinate focus. With reveal_changes in diff mode, a hidden design can show its comparison markers while its target blocks stay hidden.',inputSchema:schema({draft_id:id,mode:{type:'string',enum:['target','base','diff']},focus:{type:'array',items:{type:'number'},minItems:3,maxItems:3},keep_camera:{type:'boolean'},reveal_changes:{type:'boolean'},expected_region_id:id,reuse_preview_id:id},['draft_id'])},
+ {name:'export_draft',agent:true,description:'Freeze a draft revision and its before-states as a JSON file for the independent world-writer MCP.',inputSchema:schema({draft_id:id},['draft_id'])},
  {name:'list_history',description:'List persisted world edit history with undo/redo availability.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
 ];
 
@@ -56,13 +53,36 @@ export function designService(ctx){
   const parent=state.objects.find(p=>d.plan_id?p.id===d.plan_id:entityId&&p.detail_entity_id===entityId);
   return parent?parent.visible!==false&&state.layers.find(l=>l.id===parent.layer_id)?.visible!==false:!d.plan_id;
  }
- const describe=(d,base=baseFor(d),plans)=>{
-  const region=readRegionMetadata(d.base_region_id);
+ const describe=(d,base=baseFor(d),plans,region=readRegionMetadata(d.base_region_id))=>{
   const focus=d.focus??region.bounds.slice(0,3).map((value,i)=>(value+region.bounds[i+3])/2);
   const {counts,total,focus:change_focus}=diffChanges(base,d.changes,{rows:false,focus});
-  return {...d,base_cells:undefined,changes:undefined,template_blocks:undefined,template_stands:undefined,applied_states:undefined,undo_stack:undefined,redo_stack:undefined,base_entity_id:region.entity_id,visible:d.visible??true,design_visible:visibility(d,plans,region),undo_count:d.undo_stack?.length??0,redo_count:d.redo_stack?.length??0,counts,changed_positions:total,change_focus,
+  return {...d,base_cells:undefined,changes:undefined,generator:d.generator?{plugin_id:d.generator.plugin_id,settings:d.generator.settings}:undefined,template_blocks:undefined,template_stands:undefined,applied_states:undefined,undo_stack:undefined,redo_stack:undefined,base_entity_id:region.entity_id,visible:d.visible??true,design_visible:visibility(d,plans,region),undo_count:d.undo_stack?.length??0,redo_count:d.redo_stack?.length??0,counts,changed_positions:total,change_focus,
    template_block_entities:Object.keys(d.template_blocks??{}).length,template_armor_stands:Object.keys(d.template_stands??{}).length};
  };
+ const draftSummaries=new Map();
+ function listDrafts(includeArchived){
+  const plans=planning.read(),dir=folder('drafts'),names=fs.readdirSync(dir).filter(n=>n.endsWith('.json'));
+  const present=new Set(names),result=[];
+  for(const name of draftSummaries.keys())if(!present.has(name))draftSummaries.delete(name);
+  for(const name of names){
+   const filename=path.join(dir,name),stat=fs.statSync(filename,{bigint:true,throwIfNoEntry:false});
+   if(!stat)continue;
+   const stamp=[stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('/');
+   let cached=draftSummaries.get(name),draft;
+   if(cached?.stamp!==stamp){draft=read(filename);cached=undefined;}
+   const record=draft??cached.summary;
+   if(!includeArchived&&record.archived)continue;
+   const region=readRegionMetadata(record.base_region_id);
+   const baseStamp=JSON.stringify([region.snapshot_hash,region.snapshot_id,region.bounds,region.entity_id]);
+   if(!cached||cached.baseStamp!==baseStamp){
+    const summary=describe(draft??read(filename),undefined,plans,region);
+    cached={stamp,baseStamp,summary};draftSummaries.set(name,cached);
+   }
+   const summary=structuredClone(cached.summary);
+   summary.design_visible=visibility(summary,plans,region);result.push(summary);
+  }
+  return result.sort((a,b)=>(b.updated_at??b.created_at).localeCompare(a.updated_at??a.created_at));
+ }
  const summary=r=>({id:r.id,label:r.label,kind:r.kind,world_uuid:r.world_uuid,created_at:r.created_at,state:r.state,changed:r.changes.length,undoable:r.undoable,undo_count:r.undoable?r.changes.length-(r.undone_keys?.length??0):0,redo_count:r.undoable?r.undone_keys?.length??0:0});
  function coversFocus(b,[x,y,z]){
   return x>=b[0]+8&&x<=b[3]-8&&z>=b[2]+8&&z<=b[5]-8&&(y===undefined||y>=b[1]&&y<=b[4]);
@@ -111,9 +131,13 @@ export function designService(ctx){
       cached.preview_source_region_id===baseId&&cached.preview_mode===mode&&!!cached.reveal_changes===!!reveal&&
       cached.design_visible&&(cached.construction_visibility??'')===(construction?.visibility_revision??'')&&
       (!cached.world_revision||cached.world_revision===currentWorldRevision?.(d.world_uuid))){
-    if(prepare)return {kind:'display',...readRegion(cached.id),saved:true};
+    if(prepare){
+     try{return {kind:'display',...readRegion(cached.id),saved:true};}
+     catch(error){if(!['ENOENT','SNAPSHOT_UNAVAILABLE'].includes(error.code))throw error;}
+    }else{
     const shown=await displayRegion(cached,'display',undefined,undefined,expected_region_id,true);
     return {...shown,diff:undefined,preview_context_reused:true,preview_reused:true};
+    }
    }
   }
   let base=readRegion(baseId);
@@ -169,7 +193,20 @@ export function designService(ctx){
   const shown=await displayRegion(r,'display',undefined,snapshot,expected_region_id);
   return {...shown,diff:undefined,changed_positions:diff.total,preview_context_reused:contextReused};
  }
- async function execute(name,args){
+ function writeGenerated(d,{changes,base_cells,generator,focus},initial=false){
+  const blocks=draftPatch({blocks:base_cells},d.changes,changes);
+  if(!blocks.length&&JSON.stringify(d.generator)===JSON.stringify(generator))return describe(d);
+  const before={generator:d.generator??null,focus:d.focus},after={generator,focus};
+  const next={...d,...after,base_cells,changes,revision:initial?d.revision:d.revision+1,
+   undo_stack:[...(d.undo_stack??[]),{blocks,before,after}].slice(-20),redo_stack:[],updated_at:new Date().toISOString()};
+  atomic(file('drafts',d.id),next);
+  return describe(next);
+ }
+ async function saveGenerated(proposal){
+  if(proposal.previous)return writeGenerated(proposal.previous,proposal);
+  return execute('create_draft',{plan_id:proposal.plan.id,label:proposal.label.slice(0,120),focus:proposal.focus},proposal);
+ }
+ async function execute(name,args,generated){
   if(name==='review_draft'){
    const d=draft(args.draft_id);
    if(d.revision!==args.draft_revision)throw Error('草稿修订已变化，请重新打开验收');
@@ -208,12 +245,11 @@ export function designService(ctx){
    }
    if(base.region.source==='design_draft')throw Error('Create the draft from a real-world region');
    const label=args.label??(plan?plan.name:base.region.label)+' · 设计';if(typeof label!=='string'||!label.trim()||label.length>120)throw Error('Draft label must contain 1..120 characters');
-   const p=plan?planBounds(plan):null,sparse=!!plan||base.region.transient,d={id:randomUUID(),label,base_region_id:base.region.id,world_uuid:base.region.world_uuid,bounds:sparse?[-30000000,-64,-30000000,30000000,319,30000000]:base.region.bounds,revision:1,changes:{},applied_states:{},created_at:new Date().toISOString(),updated_at:new Date().toISOString(),...(args.component_checks?.length?{component_checks:args.component_checks}:{}),...(args.bridge_axis?{bridge_axis:args.bridge_axis}:{}),...(sparse?{schema:2,plan_id:plan?.id,plan_bounds:p,base_cells:{},focus:args.focus??[(base.region.bounds[0]+base.region.bounds[3])/2,(base.region.bounds[1]+base.region.bounds[4])/2,(base.region.bounds[2]+base.region.bounds[5])/2]}:{})};atomic(file('drafts',d.id),d);return {...describe(d),base_reused:baseReused};
+   const p=plan?planBounds(plan):null,sparse=!!plan||base.region.transient,d={id:randomUUID(),label,base_region_id:base.region.id,world_uuid:base.region.world_uuid,bounds:sparse?[-30000000,-64,-30000000,30000000,319,30000000]:base.region.bounds,revision:1,changes:{},applied_states:{},created_at:new Date().toISOString(),updated_at:new Date().toISOString(),...(args.component_checks?.length?{component_checks:args.component_checks}:{}),...(args.bridge_axis?{bridge_axis:args.bridge_axis}:{}),...(sparse?{schema:2,plan_id:plan?.id,plan_bounds:p,base_cells:{},focus:args.focus??[(base.region.bounds[0]+base.region.bounds[3])/2,(base.region.bounds[1]+base.region.bounds[4])/2,(base.region.bounds[2]+base.region.bounds[5])/2]}:{})};
+   if(generated)return writeGenerated(d,generated,true);
+   atomic(file('drafts',d.id),d);return {...describe(d),base_reused:baseReused};
   }
-  if(name==='list_drafts'){
-   const plans=planning.read();
-   return all('drafts').filter(d=>args.include_archived||!d.archived).map(d=>describe(d,undefined,plans));
-  }
+  if(name==='list_drafts')return listDrafts(args.include_archived);
   if(name==='update_draft'){
    const d=draft(args.draft_id),label=args.label??d.label,notes=args.notes??d.notes??'',visible=args.visible??d.visible??true;
    if(typeof label!=='string'||!label.trim()||label.length>120||typeof notes!=='string'||notes.length>10000)throw Error('Invalid draft name or notes');
@@ -265,10 +301,13 @@ export function designService(ctx){
   if(name==='edit_draft'||name==='import_building_template'){
    const options=requestedPreview(args.preview);
    let d=draft(args.draft_id),base=baseFor(d),blocks=args.blocks??[];
+   if(args.expected_revision!==undefined&&args.expected_revision!==d.revision)throw Error('草稿已变更，请重新读取当前修订');
    if(args.reset!==undefined&&typeof args.reset!=='boolean')throw Error('reset must be true or false');
    let imported;
    if(name==='import_building_template'){
-    imported=readBuildingTemplate(args.path,args.origin,args.include_air);
+    imported=await ctx.importTemplate({...args,minecraft:readRegionMetadata(d.base_region_id).minecraft});
+    if(!imported||!Array.isArray(imported.blocks)||!Array.isArray(imported.stands)||
+       !imported.blockDetails||!imported.summary)throw Error('模板插件返回了无效的草稿内容');
     blocks=imported.blocks;
     const standCells=new Set();
     for(const stand of imported.stands){
@@ -293,7 +332,7 @@ export function designService(ctx){
     const missing=d.schema===2?blocks.map(keyOf).filter(key=>d.base_cells[key]===undefined):[];
     const minecraft=readRegionMetadata(d.base_region_id).minecraft;
     if(minecraft&&minecraft!=='1.20.1')await prepareBlockAssets?.(minecraft);
-    const normalized=states.map(state=>normalizeState(imported?templateStateForTarget(state,minecraft):state,minecraft));
+    const normalized=states.map(state=>normalizeState(state,minecraft));
     const cells=missing.length?readSavedPositions(d.world_uuid,missing):{};
     if(missing.length){d={...d,base_cells:{...d.base_cells,...cells}};base=baseFor(d);}
     const mapping=new Map(states.map((s,i)=>[s,normalized[i]]));
@@ -317,7 +356,7 @@ export function designService(ctx){
    const patch=detailChanged?{blocks:blockPatch,before,after}:blockPatch;
    const finish=async record=>{
     const result=await afterEdit(record,options,base);
-    return imported?{...result,template:imported.summary}:result;
+    return imported?{...result,template:imported.summary}:{...result,edited_positions:blockPatch.length};
    };
    if(!blockPatch.length&&!detailChanged)return finish(d);
    const target=imported?.stands[0]?.position??(blocks.length?[blocks.at(-1).x,blocks.at(-1).y,blocks.at(-1).z]:d.focus);
@@ -350,5 +389,5 @@ export function designService(ctx){
   if(name==='list_history')return all('history').map(summary).slice(0,100);
   throw Error('Unknown design operation');
  }
- return {execute};
+ return {execute,readDraft:draft,saveGenerated};
 }

@@ -6,6 +6,7 @@ import {identifyWorld,saveWorldSource,worldSource} from './world-source.mjs';
 import {writeVoidWorld} from './void-world.mjs';
 import {worldIndex} from './world-surface.mjs';
 
+
 export const primaryRoot = PRIMARY_ROOT;
 export const primaryWorld = process.env.TERRAWEAVE_PRIMARY_WORLD??(ROOT===primaryRoot?process.env.TERRAWEAVE_WORLD:undefined);
 const projects = path.join(primaryRoot,'projects');
@@ -133,6 +134,7 @@ export function createProject({name,type,directory,dimension}){
  try {
   if(source)saveWorldSource(source.directory,undefined,root,source.dimension);
   if(type==='void')saveWorldSource(writeVoidWorld(root,label,[0,64,0]),undefined,root);
+
   fs.writeFileSync(descriptor(id),JSON.stringify({schema:1,id,name:label,created_at:new Date().toISOString()}),{flag:'wx'});
   return {id,name:label};
  }catch(error){

@@ -73,9 +73,16 @@ export function projectStore(root){
  }
  function decorate(r){const e=entityFor(r);return e?{...r,entity_id:e.id,archived:e.archived??false,revision_count:e.revision_count,is_current_revision:e.head===r.id,last_verified_at:e.head===r.id?e.last_verified_at:r.captured_at}:r;}
  function resolve(id){const data=state();return data.regions[id]?.head??id;}
- function saveSnapshot(snapshot){
+ function saveSnapshot(snapshot,{repair=false}={}){
   const bytes=snapshotBytes(snapshot),hash=digest(bytes),file=path.join(folder('snapshots'),hash+'.json');
   if(!fs.existsSync(file))fs.writeFileSync(file,bytes,{flag:'wx'});
+  else if(repair&&digest(fs.readFileSync(file))!==hash){
+   const suffix=randomUUID(),backup=path.join(folder('recovery'),hash+'-damaged-'+suffix+'.json');
+   const pending=file+'.pending-'+suffix;
+   fs.copyFileSync(file,backup,fs.constants.COPYFILE_EXCL);
+   try{fs.writeFileSync(pending,bytes,{flag:'wx'});fs.renameSync(pending,file);}
+   finally{fs.rmSync(pending,{force:true});}
+  }
   return {snapshot_id:hash,snapshot_hash:hash};
  }
  function commit(input,entityId,verified=false){
@@ -138,8 +145,20 @@ export function projectStore(root){
  function retention(versions,previews){const data=initialize();if(versions!==undefined){if(!Number.isInteger(versions)||versions<1||versions>20)throw Error('Keep 1..20 region versions');data.retention.region_versions=versions;}if(previews!==undefined){if(!Number.isInteger(previews)||previews<0||previews>20)throw Error('Keep 0..20 temporary views');data.retention.preview_versions=previews;}atomic(manifest,data);}
  function summary(){
   const data=state(),counts={};
-  for(const name of ['regions','snapshots','drafts','history']){const names=files(name);counts[name]={count:names.length,bytes:names.reduce((n,f)=>n+fs.statSync(path.join(root,name,f)).size,0)};}
-  for(const name of ['map-cache','volume-cache','model-cache','models']){const dir=path.join(root,name),names=fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(f=>f.isFile()):[];counts[name]={count:names.length,bytes:names.reduce((n,f)=>n+fs.statSync(path.join(dir,f.name)).size,0)};}
+  function countFiles(dir,entries){
+   const total={count:0,bytes:0};
+   for(const entry of entries){
+    const stat=fs.statSync(path.join(dir,entry),{throwIfNoEntry:false});
+    if(stat){total.count++;total.bytes+=stat.size;}
+   }
+   return total;
+  }
+  for(const name of ['regions','snapshots','drafts','history'])counts[name]=countFiles(path.join(root,name),files(name));
+  for(const name of ['map-cache','volume-cache','model-cache','models']){
+   const dir=path.join(root,name);
+   const entries=fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}):[];
+   counts[name]=countFiles(dir,entries.filter(f=>f.isFile()&&!/\.pending-\d+$/.test(f.name)).map(f=>f.name));
+  }
   const planningFile=path.join(root,'planning.json');counts.planning={count:fs.existsSync(planningFile)?1:0,bytes:fs.existsSync(planningFile)?fs.statSync(planningFile).size:0};
   const captureRoot=path.join(root,'captures');if(fs.existsSync(captureRoot)){const dirs=fs.readdirSync(captureRoot,{withFileTypes:true}).filter(e=>e.isDirectory()&&valid(e.name));counts.captures={count:dirs.length,bytes:dirs.reduce((n,e)=>n+fs.readdirSync(path.join(captureRoot,e.name),{withFileTypes:true}).filter(f=>f.isFile()).reduce((s,f)=>s+fs.statSync(path.join(captureRoot,e.name,f.name)).size,0),0)};}
   return {schema:data.schema,label:data.label,region_items:Object.values(data.regions).filter(e=>!e.archived).length,archived_regions:Object.values(data.regions).filter(e=>e.archived).length,checkpoints:data.checkpoints.length,retention:data.retention,files:counts};

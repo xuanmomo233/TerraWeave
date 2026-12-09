@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {supportedMinecraft} from '../minecraft-version.js';
+import {baselineMinecraft,legacyAnvilMinecraft,supportedMinecraft} from '../minecraft-version.js';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const idFor=value=>{
@@ -92,7 +92,8 @@ export function bridgeTransport(directory,{timeout=90_000}={}){
   const heartbeat=optional(path.join(root,'heartbeat.json'));
   if(!heartbeat||Date.now()-heartbeat.at_ms>10_000)throw Error('请先通过独立流程启动目标服和配套插件');
   if(heartbeat.world_uuid!==request.world_uuid)throw Error('写入目标与方案世界 UUID 不一致');
-  if(request.minecraft&&heartbeat.minecraft!==request.minecraft)
+  const legacyStateProfile=heartbeat.minecraft===legacyAnvilMinecraft&&heartbeat.state_profile===baselineMinecraft&&request.minecraft===baselineMinecraft;
+  if(request.minecraft&&heartbeat.minecraft!==request.minecraft&&!legacyStateProfile)
    throw Error('方案版本 '+request.minecraft+' 与目标服 '+heartbeat.minecraft+' 不一致');
   if(request.template_details&&heartbeat.template_details!==1)throw Error('目标服需要新版工坊桥接才能写入模板的盔甲架、箱子和告示牌数据');
   if(heartbeat.sign_payload!==1&&request.blocks?.some(block=>
@@ -245,6 +246,7 @@ export function worldWriter({directory,send}){
     }
     ready(operations,next,original.world_uuid);
     const edits=changesIn(source).map(c=>({x:c.x,y:c.y,z:c.z,before:c.after,state:c.before,
+     ...(Object.hasOwn(c,'after_legacy')?{before_legacy:c.after_legacy,after_legacy:c.before_legacy}:{}),
      ...(Object.hasOwn(c,'after_entity')?{before_entity:c.after_entity,after_entity:c.before_entity}:
       Object.hasOwn(c,'after_sign')?{before_sign:c.after_sign,after_sign:c.before_sign}:{})}));
     for(const c of standChanges(source))edits.push({stand_id:c.stand_id,before_stand:c.after_stand,after_stand:c.before_stand});

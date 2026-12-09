@@ -22,6 +22,29 @@ function drawSegment(ctx,a,b,width,height){
  ctx.lineTo((b.x/b.w+1)*width/2,(1-b.y/b.w)*height/2);
 }
 
+function drawVoxelBoxes(ctx,view,width,height,boxes){
+ const groups=new Map();
+ for(const {bounds,color,dashed} of boxes){
+  const key=color+':'+!!dashed;
+  if(!groups.has(key))groups.set(key,{color,dashed,boxes:[]});
+  groups.get(key).boxes.push(bounds);
+ }
+ for(const {color,dashed,boxes} of groups.values()){
+  ctx.save();
+  if(dashed)ctx.setLineDash([6,3]);
+  ctx.beginPath();
+  for(const bounds of boxes){
+   const points=Array.from({length:8},(_,corner)=>view.clip(bounds.slice(0,3).map((value,axis)=>
+    corner&(1<<axis)?bounds[axis+3]+1:value)));
+   for(let corner=0;corner<8;corner++)for(const bit of [1,2,4]){
+    if(!(corner&bit))drawSegment(ctx,points[corner],points[corner|bit],width,height);
+   }
+  }
+  ctx.strokeStyle='#101722';ctx.lineWidth=4;ctx.stroke();
+  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.stroke();ctx.restore();
+ }
+}
+
 export class PlanningOverlay{
  constructor(host){
   this.canvas=document.createElement('canvas');
@@ -55,7 +78,7 @@ export class PlanningOverlay{
    return visiblePoint(clip)?view.screen(clip):null;
   });
  }
- paint(ctx,width,height,camera,origin,sketch,cursor,pin){
+ paint(ctx,width,height,camera,origin,sketch,cursor,pin,boxes=[]){
   const view=projection(camera,origin,width,height);
   const paths=sketch?.points.length?[...this.paths,{points:sketch.points.map(coordinates),
    handles:sketch.handles.map(coordinates),closed:sketch.closed,color:'#a8eaff',draft:true}]:this.paths;
@@ -93,13 +116,14 @@ export class PlanningOverlay{
    const [a,b]=sketch.guide.map(p=>view.clip(coordinates(p)));
    drawSegment(ctx,a,b,width,height);ctx.stroke();ctx.restore();
   }
+  drawVoxelBoxes(ctx,view,width,height,boxes);
   for(const [point,pinned] of [[pin,true],[cursor,false]])if(point){
    const p=view.clip(coordinates(point));
    if(visiblePoint(p))drawPlanningTarget(ctx,view.screen(p),point,width,height,pinned);
   }
  }
- draw(camera,origin,sketch,cursor,pin){
-  this.canvas.hidden=!camera||!origin||!this.paths.length&&!sketch?.points.length&&!cursor&&!pin;
+ draw(camera,origin,sketch,cursor,pin,boxes=[]){
+  this.canvas.hidden=!camera||!origin||!this.paths.length&&!sketch?.points.length&&!cursor&&!pin&&!boxes.length;
   if(this.canvas.hidden)return;
   const {clientWidth:width,clientHeight:height}=this.canvas.parentElement;
   const ratio=Math.min(devicePixelRatio,2);
@@ -110,7 +134,7 @@ export class PlanningOverlay{
   }
   this.ctx.setTransform(ratio,0,0,ratio,0,0);
   this.ctx.clearRect(0,0,width,height);
-  this.paint(this.ctx,width,height,camera,origin,sketch,cursor,pin);
+  this.paint(this.ctx,width,height,camera,origin,sketch,cursor,pin,boxes);
  }
  capture(frame,camera,origin){
   if(!this.paths.length)return frame;

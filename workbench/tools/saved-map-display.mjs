@@ -24,7 +24,7 @@ export function savedMapDependenciesCurrent(index,stamps){
 export function savedMapDisplays(index){
  const maps=new Map(),stamps={};
  return {stamps,attach(appearance){
-  if(appearance?.kind!=='supplementaries_notice_board'||appearance.map_id===undefined)return appearance;
+  if(appearance?.map_id===undefined)return appearance;
   const id=appearance.map_id;
   if(!maps.has(id)){
    const file=mapFile(index,id),stat=mapStat(file);

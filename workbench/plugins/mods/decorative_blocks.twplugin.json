@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "mod_decorative_blocks",
+  "title": "Decorative Blocks · 模组适配",
+  "description": "从用户提供的 JAR 读取 Decorative Blocks 的方块资源。",
+  "version": "1.0.0",
+  "kind": "mod_render",
+  "namespaces": [
+    "decorative_blocks"
+  ],
+  "renderer": "var c={fluidKind:e=>/^decorative_blocks:thatch(?:\\[|$)/.test(e)?\"thatch\":null};var _={...c,build({id:e,props:t,options:l,fluidGeometry:r,makeMaterial:k}){if(e===\"decorative_blocks:thatch\"){let s=l.fluidMask??l.occlusionMask??0;if(s===63)return[];let a=Number(t.level??0),o=(a>=8?8:8-a)/9;return[{geometry:r(l.fluidCorners??[o,o,o,o],s),material:k(\"decorative_blocks:block/thatch_\"+(a?\"flowing\":\"still\"),e,!1)}]}},modelFallback(e,t){if(t.model===\"decorative_blocks:block/oak_seat_post_full\")return\"decorative_blocks:block/oak_seat_post\"}};export{_ as hooks};\n",
+  "server": "var o={fluidKind:t=>/^decorative_blocks:thatch(?:\\[|$)/.test(t)?\"thatch\":null};export{o as hooks};\n"
+}

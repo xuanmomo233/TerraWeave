@@ -7,6 +7,7 @@ import {readLevelNbt,readWorldChunk,worldIndex} from './world-surface.mjs';
 import {baselineMinecraft,supportedMinecraft} from '../minecraft-version.js';
 import {assetRoots} from './render-packs.mjs';
 import {vanillaBiomeEffects} from './vanilla-assets.mjs';
+import {atlasFootprint} from './atlas-footprint.mjs';
 
 const aliases={gcolor:0,gdepth:1,gnormal:2,composite:3,gaux1:4,gaux2:5,gaux3:6,gaux4:7};
 function attachment(name){
@@ -56,6 +57,41 @@ function applyOverrides(source,options){
    if(next!==undefined&&allowed(description,next)&&Number.isFinite(Number(next)))return prefix+next+suffix;
    return original;
   });
+}
+
+// Only wrap implicit atlas reads. Pack-owned samplers and explicit LOD/gradient
+// reads keep their authored behavior.
+export function filterTerrainAtlas(source,overridden=[]){
+ const version=Number(/^#version\s+(\d+)/.exec(source)?.[1]);
+ if(!version)return source;
+ const sampler=version<130?'texture2D':'texture';
+ let replaced=false;
+ const reads=/\b(texture2D|texture)\s*\(\s*(texture|gtexture|tex)\s*,/g;
+ const body=source.replace(reads,(call,method,name)=>{
+  if(overridden.includes(name))return call;
+  replaced=true;return 'twSampleTerrainAtlas('+name+',';
+ });
+ if(!replaced)return source;
+ // Put prototypes before pack functions but after its extension directives.
+ // A prototype introduces no shader state and can follow the version header.
+ const declaration='vec4 twSampleTerrainAtlas(sampler2D, vec2, float);\nvec4 twSampleTerrainAtlas(sampler2D, vec2);\n';
+ const at=body.indexOf('\n')+1;
+ return body.slice(0,at)+declaration+body.slice(at)+`
+uniform float twAtlasSize;
+uniform float twAtlasTileSize;
+vec4 twSampleTerrainAtlas(sampler2D image, vec2 uv, float bias) {
+ float atlasSize = twAtlasSize, tileSize = twAtlasTileSize;
+ if(tileSize <= 1.0 || atlasSize < tileSize) return ${sampler}(image, uv, bias);
+ ${atlasFootprint}
+ if(major <= max(1.5, tapWidth * 1.5)) return ${sampler}(image, uv, bias);
+ vec2 delta = longAxis / (4.0 * atlasSize);
+ float correction = log2(tapWidth / major);
+ vec4 color = vec4(0.0);
+ for(int n=0;n<4;n++) color += ${sampler}(image, clamp(uv + (float(n) - 1.5)*delta, lo, hi), bias + correction);
+ return color * 0.25;
+}
+vec4 twSampleTerrainAtlas(sampler2D image, vec2 uv) { return twSampleTerrainAtlas(image, uv, 0.0); }
+`;
 }
 
 function normalizeShaderHeader(source){
@@ -167,7 +203,12 @@ export function nativeIrisSources(assets,id,minecraft=baselineMinecraft,project=
   }
   if(!stages.vsh&&!stages.fsh&&Object.keys(stages).length===1&&stages.csh)continue;
   if(!stages.vsh||!stages.fsh||Object.keys(stages).some(stage=>!['vsh','fsh','csh'].includes(stage)))throw Error('暂不支持光影阶段 '+name+' 的着色器组合');
-  const vertex=load(stages.vsh),fragment=load(stages.fsh);
+  const vertex=load(stages.vsh);
+  let fragment=load(stages.fsh);
+  if(/^gbuffers_(?:terrain|water|block)$/.test(name)){
+   fragment=filterTerrainAtlas(fragment,inputs.textures
+    .filter(t=>t.stage==null||t.stage==='gbuffers').map(t=>t.sampler));
+  }
   const targets=colorAttachments(name,fragment);
   const references=[...targets,...(vertex+'\n'+fragment).matchAll(/\bcolortex(?:1[0-5]|[0-9])(?=\b|Format|Clear|MipmapEnabled)/g)].map(value=>attachment(typeof value==='string'?value:value?.[0]));
   for(const slot of references)if(slot!==undefined)attachmentCount=Math.max(attachmentCount,slot+1);

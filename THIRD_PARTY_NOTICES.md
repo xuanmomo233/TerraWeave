@@ -4,6 +4,8 @@
 
 ## Windows 发行包
 
+AI 聊天插件内含 Marked 18.4.1，用于解析 Markdown。插件包保留了上游版权和许可全文。[Marked 项目](https://github.com/markedjs/marked)
+
 | 组件 | 版本与许可 |
 | --- | --- |
 | Three.js | 0.187.0，MIT。版权及许可全文见[依赖许可文本](licenses/DEPENDENCIES.txt)。 |
@@ -30,4 +32,4 @@ Minecraft 的名称、标识及原版游戏资源归 Mojang 和 Microsoft 等相
 
 用户导入的地图、Blockbench 模型、材质包和光影包由各自的权利人授权。导入工坊、保存工程或导出地图时，相关素材的原许可继续适用。
 
-旧版 WorldEdit `.schematic` 导入使用 [PrismarineJS/minecraft-data 方块 ID 映射](https://github.com/PrismarineJS/minecraft-data/blob/0a9bada15dbbdf34f0d11f2a77b0586df02760f4/data/pc/common/legacy.json)。[映射源码](workbench/tools/schematic-legacy-blocks.mjs)保留上游 MIT 许可全文。装饰模组及其依赖由用户自行提供，适用各模组的原许可。
+旧版 WorldEdit `.schematic` 导入和 1.12.2 存档预览使用 [PrismarineJS/minecraft-data 方块 ID 映射](https://github.com/PrismarineJS/minecraft-data/blob/0a9bada15dbbdf34f0d11f2a77b0586df02760f4/data/pc/common/legacy.json)。[映射源码](workbench/tools/schematic-legacy-blocks.mjs)保留上游 MIT 许可全文。装饰模组及其依赖由用户自行提供，适用各模组的原许可。

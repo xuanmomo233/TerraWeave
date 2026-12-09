@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {pluginPackageFolder} from './plugin-package-store.mjs';
 
 test('desktop and unbound tools resume a registered project, explicit targets take priority',async t=>{
  const {startupPaths}=await import('./workspace-paths.mjs?isolated-startup-test');
@@ -33,6 +34,8 @@ test('new projects preserve the original files and bind only their own save',asy
  const keys=['TERRAWEAVE_STATE','TERRAWEAVE_PRIMARY_STATE','TERRAWEAVE_WORLD','TERRAWEAVE_PRIMARY_WORLD'];
  const old=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
  process.env.TERRAWEAVE_STATE=path.join(root,'original');
+ fs.mkdirSync(process.env.TERRAWEAVE_STATE);
+ fs.writeFileSync(path.join(process.env.TERRAWEAVE_STATE,'world-source.json'),'null');
  for(const key of keys.slice(1))delete process.env[key];
  t.after(()=>{
   for(const key of keys){if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];}
@@ -61,6 +64,8 @@ test('new projects preserve the original files and bind only their own save',asy
  assert.equal(worldSource(),null);
  const linkedRoot=projectFor(one.id).root;
  assert.deepEqual(fs.readdirSync(linkedRoot).sort(),['project.json','world-source.json']);
+ for(const project of [one,two,three])assert.ok(!fs.existsSync(path.join(projectFor(project.id).root,'workbench-plugins.json')));
+ assert.deepEqual((await call('list_workbench_plugins')).extensions,{model_library:true,building_templates:true,build_design:false});
  const linkedConfig=fs.readFileSync(path.join(linkedRoot,'world-source.json'),'utf8');
  await call('rename_project',{id:one.id,name:'港口施工图'});
  await call('rename_project',{id:'primary',name:'原城市工程'});
@@ -81,13 +86,19 @@ test('new projects preserve the original files and bind only their own save',asy
  fs.writeFileSync(path.join(ROOT,'authoring','generated-construction.json'),'{}');
  const renderConfig=JSON.stringify({pack_order:[],roots:[],shader:'off'});
  fs.writeFileSync(path.join(ROOT,'render-settings.json'),renderConfig);
+ await call('set_workbench_plugin_enabled',{plugin_id:'building_templates',enabled:false});
+ const installed=(await call('list_workbench_plugins')).plugins;
+ assert.equal(installed.find(p=>p.id==='building_templates').enabled,false);
  const parent=path.join(root,'backups');fs.mkdirSync(parent);
  const backup=await call('backup_project',{directory:parent});
+ assert.ok(!fs.existsSync(path.join(backup.directory,pluginPackageFolder)));
  const restored=await call('restore_project_backup',{directory:backup.directory});
  assert.equal(fs.readFileSync(path.join(restored.project_directory,'planning.json'),'utf8'),planning);
  assert.equal(fs.readFileSync(path.join(restored.project_directory,generated),'utf8'),'generated ownership fixture');
  assert.equal(fs.readFileSync(path.join(restored.project_directory,'authoring','generated-construction.json'),'utf8'),'{}');
  assert.equal(fs.readFileSync(path.join(restored.project_directory,'render-settings.json'),'utf8'),renderConfig);
+ assert.ok(!fs.existsSync(path.join(restored.project_directory,'workbench-plugins.json')));
+ assert.deepEqual((await call('list_workbench_plugins')).plugins,installed);
  fs.appendFileSync(path.join(backup.directory,'planning.json'),' ');
  await assert.rejects(call('restore_project_backup',{directory:backup.directory}),/校验失败/);
  assert.equal((await call('list_projects')).length,5);

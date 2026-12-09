@@ -1,12 +1,14 @@
 import {callWorkbench} from './workbench-api.js';
 import {MapViewport} from './map-viewport.js';
 import {constructionAnalysis} from './construction-analysis.js';
+import {bindContextMenu} from './context-menu.js';
 import {constructionWindowKey,planBounds,planningFocusY,planningHeight} from './tools/planning-core.mjs';
 
 const $=id=>document.getElementById(id),call=callWorkbench;
 const label={area:'区域',route:'路线',marker:'标记'},icon=name=>'<svg class="icon"><use href="#i-'+name+'"/></svg>';
 function node(tag,value,className){const e=document.createElement(tag);e.textContent=value;if(className)e.className=className;return e;}
 export function mountMapWorkspace(context){
+ let buildDesignEnabled=false;
  let active=true,info=null,state=null,displayedState=null,drafts=[],selectedLayer='buildings',busy=false,operations=0,selectionEpoch=0,pendingSelection;
  const visibility=new Map();
  let visibilityPreview,constructionRequest;
@@ -51,6 +53,15 @@ export function mountMapWorkspace(context){
   sketchChanged:context.sketchChanged,
   select:plan_id=>selectPlan(plan_id),
   detail:point=>enterDetail(point),
+  contextMenu:(point,p,x,y)=>{
+   if(!state)return;
+   context.editor.showMenu([
+    ...(p?[{label:'选中 '+p.name,action:()=>selectPlan(p.id)},
+     {label:'聚焦规划',action:async()=>{await selectPlan(p.id);viewport.focus(p);}},null]:[]),
+    {label:'在此进入三维',disabled:!info?.world_uuid,action:()=>enterDetail(point)},
+    {label:'复制 X / Z 坐标',action:()=>context.editor.copyText(point.join(', '))},
+   ],x,y,{trigger:$('map-canvas')});
+  },
   hover:p=>{$('coordinate-status').textContent='X '+p[0]+(viewport.view.slice_y==null?'':' / Y '+viewport.view.slice_y)+' / Z '+p[1];},
   view:updateHeightLabel,
   saveView:view=>call('save_map_view',{view}),
@@ -193,31 +204,99 @@ export function mountMapWorkspace(context){
   paint();
   syncDraftPreview();
  }
- async function refresh(data){if(!info)info=await call('world_map_info');const snapshot=data??await call('ui_snapshot');adopt(snapshot.planning);adoptDrafts(snapshot.drafts);if(!state.layers.some(l=>l.id===selectedLayer))selectedLayer=state.layers[0]?.id;paint();syncDraftPreview();}
+ async function refresh(data){if(!info)info=await call('world_map_info');const snapshot=data??await call('ui_snapshot');loadTreeFolds(snapshot.project?.id);adopt(snapshot.planning);adoptDrafts(snapshot.drafts);if(!state.layers.some(l=>l.id===selectedLayer))selectedLayer=state.layers[0]?.id;paint();syncDraftPreview();}
  async function open(viewOverride,fromTab=false){
   const previous=viewport.info;
   returnToMap();
   const [nextInfo,data]=await Promise.all([call('world_map_info'),call('ui_snapshot')]);
-  info=nextInfo;adopt(data.planning);adoptDrafts(data.drafts);displayedState=shownPlanning();
+  info=nextInfo;loadTreeFolds(data.project?.id);adopt(data.planning);adoptDrafts(data.drafts);displayedState=shownPlanning();
   const view=fromTab&&previous&&previous.world_uuid===info.world_uuid?viewport.view:info.view;
   await viewport.open(info,displayedState,viewOverride??view);updateHeightLabel(viewport.view);paint();
   say('地图总览已就绪 · 在整张地图上划区、连接道路和添加标记');
   return {world_uuid:info.world_uuid,planning_revision:state.revision,map_bounds:info.bounds};
  }
- async function run(fn,refreshDrafts=true){operations++;busy=true;formBusy(true);try{const r=await fn();if(r?.layers&&r?.objects){if(r.revision>state.revision)context.editor.usePlanningHistory();adopt(r);paint();if(refreshDrafts&&drafts.length)await refresh();else syncDraftPreview();}else await refresh();say('规划已保存 · Ctrl+Z 可撤销');return r;}catch(e){await refresh();say(String(e));}finally{operations--;busy=operations>0;formBusy(busy);}}
+ async function run(fn,{refreshDrafts=true,message='规划已保存 · Ctrl+Z 可撤销'}={}){
+  operations++;busy=true;formBusy(true);
+  try{
+   const result=await fn();
+   if(result?.layers&&result?.objects){
+    if(result.revision>state.revision)context.editor.usePlanningHistory();
+    adopt(result);paint();
+    if(refreshDrafts&&drafts.length)await refresh();else syncDraftPreview();
+   }else await refresh();
+   say(message);return result;
+  }catch(error){
+   try{await refresh();}finally{say(String(error));}
+  }finally{operations--;busy=operations>0;formBusy(busy);}
+ }
+ function deletePlan(plan){
+  if(!plan||busy)return;
+  say('正在删除规划「'+plan.name+'」…');
+  return run(()=>call('delete_plan',{plan_id:plan.id}),{refreshDrafts:false,message:'已删除规划「'+plan.name+'」 · Ctrl+Z 可撤销'});
+ }
+ function removeDraft(id){
+  drafts=drafts.filter(draft=>draft.id!==id);
+  visibility.delete('draft:'+id);
+  paint();
+  syncDraftPreview();
+ }
+ let foldStorageKey,folded=new Set();
+ function loadTreeFolds(projectId){
+  if(!projectId)return;
+  const key='tw-tree-folds-'+projectId;
+  if(key===foldStorageKey)return;
+  foldStorageKey=key;folded=new Set();
+  try{
+   const saved=JSON.parse(localStorage.getItem(key));
+   if(Array.isArray(saved))folded=new Set(saved.filter(id=>typeof id==='string'));
+  }catch{/* An unreadable layout preference starts with expanded branches. */}
+ }
+ function branch(row,kind,item,query){
+  const key=kind+':'+item.id,expanded=!!query||!folded.has(key);
+  const group=kind==='layer'?'图层':'规划';
+  const fold=node('button',expanded?'▾':'▸','tree-fold');
+  fold.type='button';fold.disabled=!!query;
+  fold.title=(expanded?'折叠':'展开')+group+'「'+item.name+'」';
+  fold.setAttribute('aria-label',fold.title);
+  row.setAttribute('aria-expanded',String(expanded));
+  fold.onclick=()=>{
+   if(expanded)folded.add(key);else folded.delete(key);
+   if(foldStorageKey){
+    try{localStorage.setItem(foldStorageKey,JSON.stringify([...folded]));}catch{/* Keep the in-memory preference. */}
+   }
+   tree();
+  };
+  row.append(fold);return expanded;
+ }
  function tree(){
   if(!state)return;const root=$('planning-tree'),query=$('tree-search').value.toLowerCase().trim();
   const previousFocus=root.contains(document.activeElement)?document.activeElement:null;
   const previousRow=previousFocus?.closest('[data-layer-id],[data-plan-id],[data-draft-id]');
   const scrollTop=root.scrollTop,display=displayedState??shownPlanning();
   root.replaceChildren();const bytes=Number($('storage-summary').dataset.bytes);$('storage-summary').textContent=state.objects.length+' 项规划 · '+drafts.length+' 个方案'+(Number.isFinite(bytes)?' · '+(bytes/1048576).toFixed(1)+' MB':'');
+  const byPlan=new Map(),independent=[];
+  const plansById=new Map(display.objects.map(plan=>[plan.id,plan]));
+  const plansByEntity=new Map();
+  for(const plan of display.objects)if(plan.detail_entity_id&&!plansByEntity.has(plan.detail_entity_id))plansByEntity.set(plan.detail_entity_id,plan);
+  for(const draft of drafts){
+   const parent=draft.plan_id?plansById.get(draft.plan_id):plansByEntity.get(draft.base_entity_id);
+   if(!parent){independent.push(draft);continue;}
+   if(!byPlan.has(parent.id))byPlan.set(parent.id,[]);
+   byPlan.get(parent.id).push(draft);
+  }
+  const matches=name=>(name??'').toLowerCase().includes(query);
   for(const layer of display.layers){
+   const showAll=matches(layer.name);
+   const plans=display.objects.filter(p=>p.layer_id===layer.id&&(showAll||matches(p.name)||byPlan.get(p.id)?.some(d=>matches(d.label))));
+   if(query&&!showAll&&!plans.length)continue;
    const title=document.createElement('div');
    title.className='planning-layer'+(selectedLayer===layer.id?' selected':'');
    title.dataset.layerId=layer.id;
    title.setAttribute('role','treeitem');
    title.tabIndex=0;
-   title.innerHTML=icon('folder');
+   title.setAttribute('aria-level','1');
+   const expanded=plans.length>0&&branch(title,'layer',layer,query);
+   title.insertAdjacentHTML('beforeend',icon('folder'));
    const name=node('span',layer.name,'name');
    name.onclick = async () => {
     if (!active) await open();
@@ -229,68 +308,85 @@ export function mountMapWorkspace(context){
    eye.innerHTML=icon('eye');eye.style.opacity=layer.visible?1:.35;
    eye.title=visibility;eye.setAttribute('aria-label',visibility);
    eye.className='eye';eye.onclick=()=>toggleVisibility('layer',layer);
-   const menu=(x,y)=>context.editor.showMenu([
+   bindContextMenu(title,context.editor.showMenu,()=>[
     {label:'重命名图层',action:()=>layerAction('rename',layer)},
     {label:visibility,action:eye.onclick},
     null,
     {label:'删除图层',action:()=>layerAction('delete',layer)}
-   ],x,y);
-   title.oncontextmenu=e=>{e.preventDefault();menu(e.clientX,e.clientY);};
+   ]);
    title.onkeydown=e=>{
     if(e.target!==title)return;
-    if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){
-     e.preventDefault();
-     const rect=title.getBoundingClientRect();menu(rect.left,rect.bottom);
-    }else if(e.key==='Enter'){e.preventDefault();name.click();}
+    if(e.key==='Enter'){e.preventDefault();name.click();}
    };
    title.append(name,eye);root.append(title);
-   for(const p of display.objects.filter(p=>p.layer_id===layer.id&&p.name.toLowerCase().includes(query))){const row=document.createElement('div');row.dataset.planId=p.id;row.className='planning-object'+(p.id===state.selected_id?' selected':'')+(!p.visible||!layer.visible?' hidden-object':'');const swatch=node('span','','swatch');swatch.style.background=p.color;const text=node('span',p.name,'name');text.title=label[p.type]+' · '+p.name;const focus=()=>{const choose=()=>{selectPlan(p.id);viewport.focus(p);};if(!active)open().then(choose);else choose();};text.onclick=focus;const pe=document.createElement('button');pe.className='eye';pe.innerHTML=icon('eye');pe.style.opacity=p.visible?1:.3;pe.title=p.visible?'隐藏规划':'显示规划';pe.setAttribute('aria-label',pe.title);pe.onclick=()=>toggleVisibility('plan',p);row.append(swatch,text,pe);root.append(row);row.oncontextmenu=e=>{e.preventDefault();selectPlan(p.id);context.editor.showMenu([{label:'聚焦规划',action:focus},{label:'进入三维细化',action:()=>enterDetail()},null,{label:p.visible?'隐藏规划':'显示规划',action:()=>toggleVisibility('plan',p)},{label:'重命名',action:()=>$('plan-name').select()},{label:'删除规划',key:'Delete',action:()=>run(()=>call('delete_plan',{plan_id:p.id}))}],e.clientX,e.clientY);};
-    for(const d of drafts.filter(d=>d.plan_id===p.id||!d.plan_id&&p.detail_entity_id&&d.base_entity_id===p.detail_entity_id))draftRow(d,root);
+   if(!expanded)continue;
+   for(const p of plans){
+    const children=byPlan.get(p.id)??[];
+    const row=document.createElement('div');row.dataset.planId=p.id;row.tabIndex=0;row.setAttribute('role','treeitem');row.setAttribute('aria-level','2');row.className='planning-object'+(p.id===state.selected_id?' selected':'')+(!p.visible||!layer.visible?' hidden-object':'');
+    const planExpanded=children.length>0&&branch(row,'plan',p,query);
+    const swatch=node('span','','swatch');swatch.style.background=p.color;
+    const text=node('span',p.name,'name');text.title=label[p.type]+' · '+p.name;
+    const focus=()=>{
+     const choose=()=>{selectPlan(p.id);viewport.focus(p);};
+     if(!active)open().then(choose);else choose();
+    };
+    text.onclick=focus;
+    const pe=document.createElement('button');pe.className='eye';pe.innerHTML=icon('eye');pe.style.opacity=p.visible?1:.3;
+    pe.title=p.visible?'隐藏规划':'显示规划';pe.setAttribute('aria-label',pe.title);pe.onclick=()=>toggleVisibility('plan',p);
+    row.append(swatch,text,pe);root.append(row);
+    bindContextMenu(row,context.editor.showMenu,()=>[
+     {label:'聚焦规划',action:focus},
+     {label:'进入三维细化',disabled:!info?.world_uuid,action:async()=>{await selectPlan(p.id);await enterDetail();}},null,
+     {label:pe.title,action:pe.onclick},
+     {label:'重命名',action:async()=>{await selectPlan(p.id);$('plan-name').focus();$('plan-name').select();}},
+     {label:'删除规划',key:'Delete',action:()=>deletePlan(p)}
+    ]);
+    if(planExpanded)for(const d of children)if(showAll||matches(p.name)||matches(d.label))draftRow(d,root,3);
    }
   }
-  const independent=drafts.filter(d=>!state.objects.some(p=>d.plan_id===p.id||!d.plan_id&&p.detail_entity_id&&d.base_entity_id===p.detail_entity_id));if(independent.length){root.append(node('div','独立设计方案','planning-layer'));for(const d of independent)draftRow(d,root);}
+  const loose=independent.filter(d=>matches(d.label));
+  if(loose.length){root.append(node('div','独立设计方案','planning-layer'));for(const d of loose)draftRow(d,root,2);}
+  if(query&&!root.children.length)root.append(node('p','没有匹配的图层、规划或草稿','tree-empty'));
   followDocument();
   root.scrollTop=scrollTop;
   if(previousRow){
    const attr=['data-layer-id','data-plan-id','data-draft-id'].find(key=>previousRow.hasAttribute(key));
    const row=root.querySelector('['+attr+'="'+CSS.escape(previousRow.getAttribute(attr))+'"]');
-   const button=previousFocus.classList.contains('draft-locate')?'.draft-locate':'.eye';
+   const button=previousFocus.classList.contains('tree-fold')?'.tree-fold':previousFocus.classList.contains('draft-locate')?'.draft-locate':'.eye';
    (previousFocus===previousRow?row:row?.querySelector(button))?.focus({preventScroll:true});
   }
  }
- function draftRow(d,root){
+ function draftRow(d,root,level){
   const child=document.createElement('div');
   child.className='planning-object draft'+(!draftVisible(d)?' hidden-object':'');
   child.dataset.draftId=d.id;
   child.setAttribute('role','treeitem');
-  child.tabIndex=0;
+  child.tabIndex=0;child.setAttribute('aria-level',String(level));
   const open=()=>context.editor.run(()=>call('preview_draft',{draft_id:d.id}));
   const toggle=()=>toggleVisibility('draft',d);
   const ownVisible=isVisible('draft',d),visibility=ownVisible?'隐藏方案':'显示方案';
   const locate=()=>context.editor.run(()=>call('preview_draft',{draft_id:d.id,mode:'diff',focus:d.change_focus,reveal_changes:true}),'正在定位改动…');
-  const name=node('span',d.label+' · r'+d.revision,'name');
+  const name=node('span','','name');
+  name.append(node('b',d.label,'draft-label'),node('i',' · ','part-separator'),node('small','r'+d.revision,'draft-version'));
+  name.title=name.textContent;
   name.onclick=open;
   const eye=document.createElement('button');
   eye.className='eye';eye.innerHTML=icon('eye');eye.title=visibility+(!draftVisible(d)&&ownVisible?' · 上级规划或图层已隐藏':' · 控制方案预览');eye.setAttribute('aria-label',visibility);
   eye.style.opacity=ownVisible?1:.3;eye.onclick=toggle;
   const locator=document.createElement('button');
   locator.className='draft-locate';locator.innerHTML=icon('pin');locator.title='定位改动'+(d.change_focus?' · '+d.change_focus.join(' / '):'');locator.setAttribute('aria-label','定位改动');locator.onclick=locate;
-  const menu=(x,y)=>context.editor.showMenu([
+  bindContextMenu(child,context.editor.showMenu,()=>[
    {label:'打开方案',action:open},
-   {label:'草稿验收',action:()=>analysis('review',d)},
+   ...(buildDesignEnabled?[{label:'草稿验收',action:()=>analysis('review',d)}]:[]),
    ...(d.changed_positions?[{label:'定位改动',action:locate}]:[]),
    {label:'重命名',action:()=>context.editor.openDraftAction('rename',d)},
    {label:visibility,action:toggle},
    null,
    {label:'删除方案',action:()=>context.editor.openDraftAction('delete',d)}
-  ],x,y);
-  child.oncontextmenu=event=>{event.preventDefault();menu(event.clientX,event.clientY);};
+  ]);
   child.onkeydown=event=>{
    if(event.target!==child)return;
-   if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){
-    event.preventDefault();
-    const rect=child.getBoundingClientRect();menu(rect.left,rect.bottom);
-   }else if(event.key==='Enter'){event.preventDefault();open();}
+   if(event.key==='Enter'){event.preventDefault();open();}
   };
   child.append(name);
   if(d.changed_positions)child.append(locator);
@@ -301,18 +397,25 @@ export function mountMapWorkspace(context){
   const count=state.objects.filter(p=>p.layer_id===layer.id).length;
   context.editor.openNamedAction({action,name:layer.name,kind:'图层',deleteLabel:'删除图层',
    description:'删除「'+layer.name+'」'+(count?'及图层内的 '+count+' 项规划':'')+'。此操作可撤销。',
-   confirm:name=>run(()=>call(action==='delete'?'delete_layer':'update_layer',{layer_id:layer.id,...(action==='rename'?{name}:{})}))});
+   confirm:name=>run(()=>call(action==='delete'?'delete_layer':'update_layer',{layer_id:layer.id,...(action==='rename'?{name}:{})}),{message:action==='delete'?'图层已删除 · Ctrl+Z 可撤销':'图层已重命名 · Ctrl+Z 可撤销'})});
  }
  function properties(){
-  $('plan-sites').hidden=state?.objects.find(p=>p.id===state.selected_id)?.type!=='area';
+  $('plan-sites').hidden=!buildDesignEnabled||state?.objects.find(p=>p.id===state.selected_id)?.type!=='area';
   if(!state)return;const selected=state.objects.find(p=>p.id===state.selected_id);$('plan-fields').hidden=!selected;$('map-property-title').textContent=selected?label[selected.type]+'规划':'世界地图';
   $('map-world-info').textContent=info?.bounds?'已保存范围 X '+info.bounds[0]+'–'+info.bounds[2]+'\nZ '+info.bounds[1]+'–'+info.bounds[3]+'\n未知地形以斜线显示，已生成空域保持空白。':'';
   $('layer-settings').hidden = Boolean(selected);
   $('map-world-info').hidden = Boolean(selected);
-  if (!selected) $('layer-name').value = state.layers.find(layer => layer.id === selectedLayer)?.name ?? '';
+  if(!selected){
+   const input=$('layer-name'),layer=state.layers.find(l=>l.id===selectedLayer);
+   if(input.dataset.layer!==selectedLayer||document.activeElement!==input)input.value=layer?.name??'';
+   input.dataset.layer=selectedLayer??'';
+  }
   if(!selected)return;
   selectedLayer=selected.layer_id;
-  $('plan-layer').replaceChildren(...state.layers.map(layer=>new Option(layer.name,layer.id)));
+  const layerSelect=$('plan-layer');
+  if(layerSelect.length!==state.layers.length||state.layers.some((l,i)=>layerSelect[i].value!==l.id||layerSelect[i].text!==l.name)){
+   layerSelect.replaceChildren(...state.layers.map(layer=>new Option(layer.name,layer.id)));
+  }
   $('plan-pending-edits').hidden=!context.editor.formValues(pendingKey(selected.id),{
    'plan-name':selected.name,'plan-notes':selected.notes,'plan-color':selected.color,'plan-width':selected.width,
    'plan-min-y':selected.min_y??'','plan-max-y':selected.max_y??'','plan-layer':selected.layer_id
@@ -333,7 +436,17 @@ export function mountMapWorkspace(context){
   await call('preview_draft',{draft_id:draft.id,mode:'diff',focus:position,reveal_changes:true});
   if(context.getRegion()?.draft_id===draft.id)context.locateFinding(position);
  })});
- $('plan-sites').onclick=()=>analysis('sites',state.objects.find(p=>p.id===state.selected_id));
+ $('plan-sites').onclick=()=>{if(buildDesignEnabled)analysis('sites',state.objects.find(p=>p.id===state.selected_id));};
+ function setBuildDesignEnabled(enabled){
+  if(buildDesignEnabled===!!enabled)return;
+  buildDesignEnabled=!!enabled;
+  if(!buildDesignEnabled){
+   if($('construction-analysis').open)$('construction-analysis').close();
+   viewport.siteReport=null;
+   viewport.draw();
+  }
+  properties();
+ }
  function chooseLayer(name){
   if(['buildings','roads','markers'].includes(selectedLayer))selectedLayer=name==='route'?'roads':name==='marker'?'markers':'buildings';
   if(!state.layers.some(l=>l.id===selectedLayer))selectedLayer=state.layers[0]?.id;
@@ -341,7 +454,7 @@ export function mountMapWorkspace(context){
  function createPlan(geometry){
   selectionEpoch++;
   pendingSelection=undefined;
-  return run(()=>call('save_plan',{...geometry,layer_id:selectedLayer}),false);
+  return run(()=>call('save_plan',{...geometry,layer_id:selectedLayer}),{refreshDrafts:false,message:'规划已创建 · Ctrl+Z 可撤销'});
  }
  async function createPlanning(geometry){
   if(!state)await refresh();
@@ -416,14 +529,37 @@ export function mountMapWorkspace(context){
   viewport.setSlice($('map-slice-y').valueAsNumber);
   heightDialog.close();
  };
- $('plan-visible').onchange=()=>{const selected=state?.objects.find(p=>p.id===state.selected_id);if(selected)toggleVisibility('plan',selected,$('plan-visible').checked);};$('delete-plan').onclick=()=>{if(state.selected_id)run(()=>call('delete_plan',{plan_id:state.selected_id}));};$('plan-detail').onclick=()=>enterDetail();
- $('add-layer').onclick=()=>run(()=>call('create_layer',{name:'规划图层 '+(state?.layers.length+1)}));$('rename-layer').onclick=()=>run(()=>call('update_layer',{layer_id:selectedLayer,name:$('layer-name').value}));$('delete-layer').onclick=()=>layerAction('delete',state.layers.find(l=>l.id===selectedLayer));
+ $('plan-visible').onchange=()=>{const selected=state?.objects.find(p=>p.id===state.selected_id);if(selected)toggleVisibility('plan',selected,$('plan-visible').checked);};$('delete-plan').onclick=()=>deletePlan(state?.objects.find(plan=>plan.id===state.selected_id));$('plan-detail').onclick=()=>enterDetail();
+ $('add-layer').onclick=()=>run(()=>call('create_layer',{name:'规划图层 '+(state?.layers.length+1)}),{message:'图层已创建 · Ctrl+Z 可撤销'});$('rename-layer').onclick=()=>run(()=>call('update_layer',{layer_id:selectedLayer,name:$('layer-name').value}),{message:'图层已重命名 · Ctrl+Z 可撤销'});$('delete-layer').onclick=()=>layerAction('delete',state.layers.find(l=>l.id===selectedLayer));
  $('tree-search').addEventListener('input',tree);
+ $('tree-search').onkeydown=e=>{
+  if(e.isComposing)return;
+  if(e.key==='Escape'&&e.target.value){e.preventDefault();e.target.value='';tree();}
+  if(e.key==='ArrowDown'){e.preventDefault();$('planning-tree').querySelector('[role=treeitem]')?.focus();}
+ };
+ $('planning-tree').addEventListener('keydown',e=>{
+  if(e.key==='Delete'&&e.target.closest('[data-plan-id]')?.dataset.planId!==state?.selected_id){
+   e.preventDefault();e.stopPropagation();say('先选中要删除的规划');return;
+  }
+  const row=e.target.closest('[role=treeitem]');if(!row||e.target!==row||e.defaultPrevented)return;
+  const rows=[...$('planning-tree').querySelectorAll('[role=treeitem]')],index=rows.indexOf(row);
+  if(['Home','End','ArrowUp','ArrowDown'].includes(e.key)){
+   e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?rows.length-1:index+(e.key==='ArrowUp'?-1:1);
+   rows[Math.max(0,Math.min(next,rows.length-1))].focus();
+  }else if(e.key==='Enter'&&row.dataset.planId){e.preventDefault();row.querySelector('.name').click();}
+  else if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+   e.preventDefault();const forward=e.key==='ArrowRight',fold=row.querySelector('.tree-fold');
+   if(fold&&!fold.disabled&&(row.getAttribute('aria-expanded')==='false')===forward){fold.click();return;}
+   const level=Number(row.getAttribute('aria-level'));
+   if(forward&&Number(rows[index+1]?.getAttribute('aria-level'))>level)rows[index+1].focus();
+   if(!forward)rows.slice(0,index).reverse().find(r=>Number(r.getAttribute('aria-level'))<level)?.focus();
+  }
+ });
  async function capture(request){
   const [map,plans]=await Promise.all([call('world_map_info'),call('planning_state')]);
   if(plans.revision!==request.planning_revision)throw Error('规划版本已变化，请重新请求截图');
   if(request.world_revision!==undefined&&map.revision!==request.world_revision)throw Error('存档地表已变化，请重新请求截图');
   return viewport.capture(request,map,plans);
  }
- return {get active(){return active;},matchesConstruction,followDocument,open,resumeMap,returnToMap,refresh,flushView:()=>viewport.saveView(),panorama,showDetail(){visible(false);},beginTabView(){const cancel=cancelDetail;completeDetail(detailNavigation);if(active)visible(false);cancel?.();},acceptsDetail:id=>!id||detailNavigation===id,completeDetail,chooseTool,createPlanning,draftHeight,sketch:viewport.sketch,redrawSketch:()=>viewport.drawSketch(),locate:(point,focus)=>viewport.locate(point,focus),enterDetail,fit(){const p=state?.objects.find(p=>p.id===state.selected_id);viewport.fit(p?planBounds(p):info?.bounds);},north(){viewport.view.rotation=0;viewport.request();viewport.draw();viewport.notify();},undo:redo=>run(()=>call(redo?'redo_plan':'undo_plan')),deleteSelected:()=>$('delete-plan').onclick(),save:()=>state?.selected_id?$('save-plan').onclick():context.editor.run(()=>call('save_workspace')),capture,getView:()=>({...viewport.view}),getState:()=>displayedState,getSelected:()=>state?.objects.find(p=>p.id===state.selected_id),getVisibilityRevision:()=>info?.visibility_revision??'',isDraftVisible(id){const d=drafts.find(item=>item.id===id);return d&&draftVisible(d);},selectLocal:chooseTool};
+ return {get active(){return active;},matchesConstruction,followDocument,open,resumeMap,returnToMap,refresh,removeDraft,setBuildDesignEnabled,flushView:()=>viewport.saveView(),panorama,showDetail(){visible(false);},beginTabView(){const cancel=cancelDetail;completeDetail(detailNavigation);if(active)visible(false);cancel?.();},acceptsDetail:id=>!id||detailNavigation===id,completeDetail,chooseTool,createPlanning,draftHeight,sketch:viewport.sketch,redrawSketch:()=>viewport.drawSketch(),locate:(point,focus)=>viewport.locate(point,focus),enterDetail,fit(){const p=state?.objects.find(p=>p.id===state.selected_id);viewport.fit(p?planBounds(p):info?.bounds);},north(){viewport.view.rotation=0;viewport.request();viewport.draw();viewport.notify();},undo:redo=>run(()=>call(redo?'redo_plan':'undo_plan'),{message:redo?'已重做规划操作':'已撤销规划操作'}),deleteSelected:()=>$('delete-plan').onclick(),save:()=>state?.selected_id?$('save-plan').onclick():context.editor.run(()=>call('save_workspace')),capture,getView:()=>({...viewport.view}),getState:()=>displayedState,getSelected:()=>state?.objects.find(p=>p.id===state.selected_id),getVisibilityRevision:()=>info?.visibility_revision??'',isDraftVisible(id){const d=drafts.find(item=>item.id===id);return d&&draftVisible(d);},selectLocal:chooseTool};
 }

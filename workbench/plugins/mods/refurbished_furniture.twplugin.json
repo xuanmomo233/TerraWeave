@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "mod_refurbished_furniture",
+  "title": "Refurbished Furniture · 模组适配",
+  "description": "从用户提供的 JAR 读取 Refurbished Furniture 的方块资源。",
+  "version": "1.0.0",
+  "kind": "mod_render",
+  "namespaces": [
+    "refurbished_furniture"
+  ],
+  "renderer": "function s(e){if(e.loader===\"framework:open_model\"&&Array.isArray(e.components))return{...e,elements:e.components}}async function u({readModel:e,props:r},t,n=o=>o){let o=/^refurbished_furniture:block\\/(.+_ceiling_fan)_base_(?:on|off)$/.exec(t.model??\"\")?.[1];if(!o)return;let a=await e(\"refurbished_furniture:extra/\"+o+\"_blade\"),i=r.powered===\"true\"?{axis:[0,1,0],pivot:[.5,.5,.5],spin:1e3*Math.PI/180}:void 0;return{model:n(a),motion:i,unculled:!0}}var d={unwrap:s,async variant(e,{input:r,variant:t}){let n=await u(e,t);if(n)return{models:[{model:r},n]}}};export{u as fanBlade,d as hooks,s as unwrapFramework};\n"
+}

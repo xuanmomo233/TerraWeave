@@ -12,21 +12,34 @@ import {mountMapWorkspace} from './map-workspace.js';
 import {TexturedWorld} from './textured-world.js';
 import {chooseRenderCapacity} from './render-capacity.js';
 import {PlanningOverlay} from './planning-overlay.js';
+import {inVoxelBounds,voxelBounds,voxelEditPosition} from './voxel-edit.js';
+import {createVoxelStroke} from './voxel-stroke.js';
 import {captureCamera,captureFrustum,paintCaptureBatch,readCapture,renderCapture} from './capture-renderer.js';
+import {createViewportAntialias} from './viewport-antialias.js';
 import {sortTransparentScene} from './transparent-sort.js';
 import {PlanningSketch,planningPoint,pointLabel} from './planning-sketch.js';
 import './scene.css';
 import './editor-layout.css';
 import './appearance.css';
+import {loadModRenderers} from './mod-render-loader.js';
 import './panel-layout.css';
+import './studio-shell.css';
+import './editor-finishes.css';
+import './editor-controls.css';
 import {readWheelSensitivity,saveWheelSensitivity,wheelZoomFactor,wheelTravel} from './viewport-wheel.js';
-import {callWorkbench,finishWorkbenchWrites,invokeProject,readWorkbenchSnapshot,workbenchViewEpoch} from './workbench-api.js';
+import {beginWorkbenchView,callWorkbench,finishWorkbenchWrites,invokeProject,readWorkbenchSnapshot,workbenchViewEpoch} from './workbench-api.js';
 import {mountRenderSettings} from './render-settings-ui.js';
 import {OfflineIrisView,irisCaptureTileLimit,nativeTerrainLimit} from './offline-iris-view.js';
-import {applySceneLighting,clockLabel,effectiveDayTime,readPreviewLighting,savePreviewLighting,validDayTime} from './scene-lighting.js';
+import {applySceneLighting,changePreviewLighting,clockLabel,effectiveDayTime,previewLightingMode,readPreviewLighting,savePreviewLighting,validDayTime} from './scene-lighting.js';
 import {modelLayer,visibleModels} from './bbmodel-view.js';
 import {applyVisualSnapshot,buildSavedVisuals,visualColumns} from './vanilla-world-details.js';
+import {modelPartsCache} from './model-parts-cache.js';
+import {createIrisPreviewLifecycle} from './iris-preview-lifecycle.js';
 
+// Dropping a file outside a tool must not navigate away from the project.
+for(const type of ['dragover','drop'])window.addEventListener(type,event=>{
+ if(event.dataTransfer?.types.includes('Files'))event.preventDefault();
+});
 const $=id=>document.getElementById(id),view=$('view'),scene=new THREE.Scene();
 let renderRestore;
 try{renderRestore=JSON.parse(sessionStorage.getItem('terraweave-render-restore'));}catch{sessionStorage.removeItem('terraweave-render-restore');}
@@ -36,10 +49,11 @@ const skyLight=new THREE.HemisphereLight(0xffffff,0x7a8390,2);
 const sun=new THREE.DirectionalLight(0xffffff,1.6);
 sun.position.set(-.55,.8,-.4);
 scene.add(skyLight,sun,sun.target);
-const camera=new THREE.PerspectiveCamera(50,1,.1,5000),renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio,2));view.prepend(renderer.domElement);
+const camera=new THREE.PerspectiveCamera(50,1,.1,5000),renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+renderer.setPixelRatio(devicePixelRatio);view.prepend(renderer.domElement);
+const viewportAntialias=createViewportAntialias(renderer);
 if(viewportSuspended)renderer.setSize(1,1,false);
-installViewportLook(renderer.domElement, () => !capturing && !macro.active && sceneDrag === null, (dx,dy,event) => {
+installViewportLook(renderer.domElement, () => !capturing && !macro.active && sceneDrag === null && !voxelStroke.active, (dx,dy,event) => {
  if (fly) {
   const angles = new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ');
   angles.y -= dx * .004;
@@ -52,11 +66,20 @@ installViewportLook(renderer.domElement, () => !capturing && !macro.active && sc
   controls.rotateLeft(dx * factor); controls.rotateUp(dy * factor);
  }
  requestDraw();
-});
-const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;
+},{allowLeft:event=>fly&&!modelEditor?.active&&(tool==='orbit'||event.altKey)});
+const controls=new OrbitControls(camera,renderer.domElement);
 controls.mouseButtons={LEFT:null,MIDDLE:THREE.MOUSE.PAN,RIGHT:THREE.MOUSE.ROTATE};
-const cache=new Map(),unsupported=new Map(),box=new THREE.BoxGeometry(1,1,1),pink=new THREE.MeshBasicMaterial({color:0xff00ff,wireframe:true});
-async function parts(state,options={},showInvisible=!!settings.show_invisible){const key=state+'|'+showInvisible+'|'+JSON.stringify(options);if(!cache.has(key))cache.set(key,buildState(state,{...options,showInvisible}).catch(e=>{unsupported.set(state,String(e));return [{geometry:box,material:pink,placeholder:true}];}));return cache.get(key);}
+const unsupported=new Map(),box=new THREE.BoxGeometry(1,1,1),pink=new THREE.MeshBasicMaterial({color:0xff00ff,wireframe:true});
+const compiledParts=modelPartsCache(async(state,options)=>{
+ try{return await buildState(state,options);}
+ catch(error){
+  unsupported.set(state,String(error));
+  return [{geometry:box,material:pink,placeholder:true}];
+ }
+});
+function parts(state,options={},showInvisible=!!settings.show_invisible){
+ return compiledParts.get(state,{...options,showInvisible});
+}
 const localGeometry=new THREE.Group(),worldGeometry=new THREE.Group();
 function showGeometry(group,visible){
  if(visible&&!group.parent)scene.add(group);
@@ -68,19 +91,19 @@ let tool='select',grid=null,blockOutline=null;
 const sceneSketch=new PlanningSketch();
 const getPlanSnap=()=>$('planning-snap').checked;
 let scenePointer=null,sceneDrag=null,coordinatePin=null,planOverlayDirty=true,planTargetDirty=false,lastPlanHover=0;
+let voxelHover=null,rangeSelection=null,voxelEdits=null;
 function requestPlanOverlay(target=false){planOverlayDirty=true;planTargetDirty||=target;}
 let residentGeometry=null,geometryBuilds=0;
 const cachedLocalGeometry=new Map();
 let needsDraw=true,viewportFrames=0,textureAnimationFrames=0,needsCameraSync=true;
 const drawnPosition=new THREE.Vector3(),drawnRotation=new THREE.Quaternion();
-const irisSettleDelay=250;
 const irisStreamIdleDelay=650;
-let lastCameraMove=-Infinity,reducedIrisPreview=false;
+let lastCameraMove=-Infinity,sceneAntialias=false,sceneSpatialSamples=1;
 function requestDraw(){needsDraw=true;}
 function resizeViewport(){
  if(viewportSuspended)return;
  const width=Math.max(1,view.clientWidth),height=Math.max(1,view.clientHeight);
- renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+ renderer.setPixelRatio(devicePixelRatio);
  renderer.setSize(width,height,false);
  camera.aspect=width/height;
  camera.updateProjectionMatrix();
@@ -90,7 +113,7 @@ scene.add(diffGroup);
 let settings={min_y:-64,max_y:319,show_selection:false,show_grid:false,show_plans:false,show_invisible:false,display_mode:'scene'};
 const planningToggle=document.createElement('label');planningToggle.title='规划叠加';planningToggle.innerHTML='<input id="planning-overlay" type="checkbox" aria-label="规划叠加"><svg class="icon"><use href="#i-folder"/></svg>';$('detail-switches').prepend(planningToggle);
 const invisibleToggle=document.createElement('label');invisibleToggle.title='显示屏障标识';invisibleToggle.innerHTML='<input id="invisible-blocks" type="checkbox" aria-label="显示屏障"><svg class="icon"><use href="#i-eye"/></svg>';$('detail-switches').prepend(invisibleToggle);
-let reloadingRenderSettings=false;
+let reloadingRenderSettings=false,switchingProject=false;
 async function reloadRenderSettings(pose,fromDesktopRequest=false){
   if(switchingProject||reloadingRenderSettings)return;
   reloadingRenderSettings=true;
@@ -112,13 +135,15 @@ async function releaseGpuCache(fromDesktopRequest=false){
   if(!fromDesktopRequest)while(polling)await new Promise(resolve=>setTimeout(resolve,25));
   macro.returnToMap();
   await ui.recovery.flush();
-  const stopping=iris.stop();
+  const stopping=irisPreview.releasing??iris.deactivate();
   clearDocument();
+  compiledParts.clear();
+  unsupported.clear();
   await stopping;
-  await invoke('iris_release_gpu');
   sessionStorage.setItem('terraweave-render-restore',JSON.stringify({mode:'map',view:macro.getView(),gpu_cache_released:true}));
   renderer.setAnimationLoop(null);
-  renderer.dispose();
+ viewportAntialias.dispose();
+ renderer.dispose();
   renderer.forceContextLoss();
   if(!fromDesktopRequest)location.reload();
   return {released:true,view:'map'};
@@ -132,7 +157,7 @@ const canReadVisuals=(owner,snap)=>canReadSavedVisuals(owner,snap)||!!snap?.armo
 const loadVisuals=(owner,snap,positions,world_revision=owner.world_revision)=>canReadSavedVisuals(owner,snap)?
  api('world_visuals',{chunk_positions:positions,world_revision}):{world_uuid:owner.world_uuid,entities:[],emitters:[],captives:[],errors:[]};
 function showSavedVisuals(){
- if(!canReadVisuals(region,snapshot)||settings.display_mode!=='scene'||reducedIrisPreview)return;
+ if(!canReadVisuals(region,snapshot)||settings.display_mode!=='scene')return;
  const owner=region,snap=snapshot,origin=snap.bounds.slice(0,3),eye=camera.position.toArray().map((n,i)=>n+origin[i]);
  const positions=visualColumns([eye]);
  const {min_y,max_y}=settings;
@@ -151,30 +176,42 @@ function showSavedVisuals(){
   if(visualsRequest===request){visualsKey=key;ui.say('盔甲架和粒子读取失败 · '+String(error));}
  }).finally(()=>{if(visualsRequest===request)visualsRequest=null;});
 }
-let modelLibrary;
+let modelLibrary,modelEditor,modelEditorModule;
 const updateModels=(library,planning)=>{
  modelLibrary=library;
  placedModels.update(library,planning);
 };
-const ui=mountWorkspaceUI({getRegion:()=>region,getSnapshot:()=>snapshot,getView:()=>({...settings}),getCamera:()=>sceneView(),isCapturing:()=>capturing,setView,frame:name=>{if(region&&!capturing)frame(name);},setTool,undoSketch,cancelActiveSketch,clear:clearDocument,openRenderSettings,switchProject,presentTabView,modelsChanged:updateModels,tabPrefetchReady:()=>!capturing&&!sceneChanging&&!lod.loading&&!preparingVolumeFor&&!document.hidden});
-const iris=new OfflineIrisView(view,ui.say,()=>requestPlanOverlay(true),requestDraw);
-let appliedRenderSettings,renderSettingsError,lightingProjectKey;
+const ui=mountWorkspaceUI({getRegion:()=>region,getSnapshot:()=>snapshot,getView:()=>({...settings}),getCamera:()=>sceneView(),isCapturing:()=>capturing,setView,focus:focusViewport,frame:name=>{if(region&&!capturing)frame(name);},setTool,undoSketch,cancelActiveSketch,clear:clearDocument,openRenderSettings,switchProject,presentTabView,modelsChanged:updateModels,showVoxelEdits,locateModel,endModelEdit:()=>modelEditor?.close(),cancelVoxelStroke:()=>voxelStroke.cancel(),renderPluginsChanged:async()=>{await ui.recovery.flush();await reloadRenderSettings(sceneView());},tabPrefetchReady:()=>!capturing&&!sceneChanging&&!lod.loading&&!preparingVolumeFor&&!document.hidden});
+const iris=new OfflineIrisView(view,ui.say,()=>{
+ requestPlanOverlay(true);
+ if(modelEditor?.active&&!view.classList.contains('model-gizmo-over-shader'))requestDraw();
+},requestDraw);
+const irisPreview=createIrisPreviewLifecycle(iris,{draw:requestDraw,report:ui.say,changed(enabled){
+ for(const control of document.querySelectorAll('[data-shader-extension]'))control.hidden=!enabled;
+ syncLightingControls();
+}});
+let appliedRenderSettings,renderSettingsError,lightingProjectKey,renderSettingsRequest=0;
 function applyRenderSettings(config){
  if(config.project_key&&config.project_key!==lightingProjectKey){
   lightingProjectKey=config.project_key;
   previewLighting=readPreviewLighting(localStorage,lightingProjectKey);
  }
- iris.configure(config.shader);
+ irisPreview.setEnabled(true);
  appliedRenderSettings={pack_order:config.pack_order,shader:config.shader,configured_shader:config.configured_shader??config.shader};
  renderSettingsError=undefined;
- requestDraw();
+ irisPreview.select(config.shader);
+}
+async function refreshRenderSettings(){
+ const request=++renderSettingsRequest,config=await callWorkbench('render_settings');
+ if(request===renderSettingsRequest)applyRenderSettings(config);
+ await irisPreview.releasing;
 }
 let previewLighting=readPreviewLighting(localStorage),drawnLighting,lightingControlsKey;
 const lightingPanel=$('scene-lighting'),lightSlider=$('scene-lighting-time');
 const usesSkyClock=dimension=>!dimension||dimension==='minecraft:overworld';
 function lightingFor(source){
  const saved=source?.day_time;
- return {day_time:effectiveDayTime(saved,previewLighting.manual),manual:previewLighting.manual,pack:previewLighting.pack,night_vision:previewLighting.night_vision,dimension:source?.dimension,minecraft:source?.minecraft,
+ return {day_time:effectiveDayTime(saved,previewLighting.manual),manual:previewLighting.manual,pack:irisPreview.ready&&(previewLighting.pack||previewLighting.low_power),low_power:previewLighting.low_power,night_vision:previewLighting.night_vision,dimension:source?.dimension,minecraft:source?.minecraft,
   source:previewLighting.manual!==null?'manual':validDayTime(saved)?'save':'default'};
 }
 function syncLightingControls(lighting=lightingFor(region)){
@@ -187,17 +224,18 @@ function syncLightingControls(lighting=lightingFor(region)){
  lightSlider.setAttribute('aria-valuetext',text);
  $('scene-lighting-clock').value=text;
  for(const button of lightingPanel.querySelectorAll('[data-day-time]'))button.setAttribute('aria-pressed',String(Number(button.dataset.dayTime)===lighting.manual));
- $('scene-lighting-effect').value=lighting.pack?'pack':'workbench';
- $('scene-lighting-low-power').checked=previewLighting.low_power;
+ $('scene-lighting-effect').value=previewLightingMode(lighting);
  $('scene-night-vision').checked=lighting.night_vision;
  $('scene-lighting-source').textContent=usesSkyClock(lighting.dimension)?
   [lighting.source==='default'?'存档没有时间记录，预览使用正午。':'',
-   lighting.pack&&!iris.active?'未选光影包，当前使用工坊光照。':'',
-   previewLighting.low_power?'移动时复用已加载的光影场景，停稳后补载图块并恢复清晰画面。':'设置仅影响预览和截图。'].filter(Boolean).join(' '):
+   lighting.pack&&!iris.active?'未选光影包，当前使用工坊光照。':
+    lighting.low_power?'预烘焙并复用已选光影包的阴影。':'设置仅影响预览和截图。'].filter(Boolean).join(' '):
   '此维度使用固定的工坊环境光，夜视仍可调整。';
 }
 function setLighting(preview){
- previewLighting={...previewLighting,...preview};
+ const wasLowPower=previewLighting.low_power;
+ previewLighting=changePreviewLighting(previewLighting,preview);
+ if(wasLowPower!==previewLighting.low_power)volumeQueued=true;
  syncLightingControls();requestDraw();
 }
 const persistLighting=()=>savePreviewLighting(localStorage,previewLighting,lightingProjectKey);
@@ -216,8 +254,10 @@ $('scene-lighting-follow').onchange=event=>{
 for(const button of lightingPanel.querySelectorAll('[data-day-time]'))button.onclick=()=>{
  setLighting({manual:Number(button.dataset.dayTime)});persistLighting();
 };
-$('scene-lighting-effect').onchange=event=>{setLighting({pack:event.currentTarget.value==='pack'});persistLighting();};
-$('scene-lighting-low-power').onchange=event=>{setLighting({low_power:event.currentTarget.checked});persistLighting();};
+$('scene-lighting-effect').onchange=event=>{
+ const mode=event.currentTarget.value;
+ setLighting({pack:mode!=='workbench',low_power:mode==='baked'});persistLighting();
+};
 $('scene-night-vision').onchange=event=>{
  setLighting({night_vision:event.currentTarget.checked});persistLighting();
 };
@@ -252,7 +292,7 @@ completePreviewButton.onclick=()=>{
  void ui.capture({preview:true});
 };
 panoramaButton.after(completePreviewButton);
-const lod=new TexturedWorld(worldGeometry,api,parts,(done,total,incremental)=>{
+const lod=new TexturedWorld(worldGeometry,api,compiledParts,(done,total,incremental)=>{
  const pending=done<total,tiles=total/2;
  sceneLoading.hidden=macro.active||!pending||incremental;
  if(!pending)return;
@@ -261,32 +301,96 @@ const lod=new TexturedWorld(worldGeometry,api,parts,(done,total,incremental)=>{
  if(region?.panorama)$('render-stats').textContent=action+' '+tiles+' 个图块 · '+percent+'%';
 },chooseVariantGroups),planOverlay=new PlanningOverlay(view);let fly=true,lastFrame=performance.now(),flyLook=null,lastAngles=0;const heldKeys=new Set();
 const cameraDraft=new Map();let cameraDirty=false;const cameraFields=['camera-x','camera-y','camera-z','camera-yaw','camera-pitch'];
-const speedField=document.createElement('label');speedField.innerHTML='移动速度 <input id="camera-speed" type="number" min="0.1" max="2048" value="20" aria-label="相机移动速度">';$('set-camera-angle').after(speedField);$('set-camera-angle').textContent='应用相机位置与朝向';
-const wheelField=document.createElement('label');wheelField.innerHTML='滚轮灵敏度（%）<input id="wheel-sensitivity" type="number" min="1" max="100" step="1" aria-label="滚轮灵敏度">';speedField.after(wheelField);$('wheel-sensitivity').value=String(readWheelSensitivity());$('wheel-sensitivity').onchange=()=>{$('wheel-sensitivity').value=String(saveWheelSensitivity($('wheel-sensitivity').value));};
-for(const id of cameraFields)$(id).addEventListener('input',()=>{cameraDirty=true;cameraDraft.set(id,$(id).value);});
-function syncCameraFields(force=false){if(!snapshot||cameraDirty&&!force)return;const p=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]),direction=camera.getWorldDirection(new THREE.Vector3()),yaw=(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch=THREE.MathUtils.radToDeg(Math.asin(direction.y));[...p,yaw,pitch].forEach((n,i)=>$(cameraFields[i]).value=String(Math.round(n*100)/100));if(force){cameraDirty=false;cameraDraft.clear();}}
+const navigationInputs={move_speed:$('camera-speed'),wheel_sensitivity:$('wheel-sensitivity')};
+let navigationRevision=0,legacyWheelSaved=false;
+function applyNavigationValue(field,value){
+ navigationInputs[field].value=String(value);
+ if(field==='wheel_sensitivity')saveWheelSensitivity(value);
+}
+async function loadNavigationPreferences(){
+ const revision=navigationRevision,preferences=await api('read_navigation_preferences');
+ if(revision!==navigationRevision)return;
+ for(const [field,value] of Object.entries(preferences)){
+  if(navigationInputs[field]!==document.activeElement)applyNavigationValue(field,value);
+ }
+ if(preferences.wheel_sensitivity===undefined&&!legacyWheelSaved){
+  legacyWheelSaved=true;
+  const legacy=localStorage.getItem('terraweave-wheel-sensitivity');
+  if(legacy!==null)await api('save_navigation_preference',{field:'wheel_sensitivity',value:readWheelSensitivity()});
+ }
+}
+navigationInputs.wheel_sensitivity.value=String(readWheelSensitivity());
+for(const [field,input] of Object.entries(navigationInputs)){
+ input.addEventListener('change',async()=>{
+  const revision=++navigationRevision;
+  const value=input.valueAsNumber,min=Number(input.min),max=Number(input.max);
+  const next=Number.isFinite(value)?Math.max(min,Math.min(max,value)):20;
+  applyNavigationValue(field,next);
+  try{
+   const saved=await api('save_navigation_preference',{field,value:next});
+   if(revision===navigationRevision&&input.valueAsNumber===next)applyNavigationValue(field,saved);
+  }catch(error){ui.say('导航参数保存失败 · '+String(error));}
+ });
+}
+const refreshNavigationPreferences=()=>loadNavigationPreferences().catch(error=>ui.say('导航参数读取失败 · '+String(error)));
+window.addEventListener('focus',refreshNavigationPreferences);
+refreshNavigationPreferences();
+function updateAngleWidth(field){
+ if(field.parentElement.classList.contains('angle-value'))field.parentElement.dataset.value=field.value;
+}
+for(const id of cameraFields)$(id).addEventListener('input',()=>{
+ const field=$(id);cameraDirty=true;cameraDraft.set(id,field.value);updateAngleWidth(field);
+});
+function syncCameraFields(force=false){if(!snapshot||cameraDirty&&!force)return;const p=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]),direction=camera.getWorldDirection(new THREE.Vector3()),yaw=(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch=THREE.MathUtils.radToDeg(Math.asin(direction.y));[...p,yaw,pitch].forEach((n,i)=>{const field=$(cameraFields[i]);field.value=String(Math.round(n*100)/100);updateAngleWidth(field);});if(force){cameraDirty=false;cameraDraft.clear();}}
 function moveSpeed(){return THREE.MathUtils.clamp(Number($('camera-speed').value)||20,.1,2048);}
 function resetNavigation(){heldKeys.clear();flyLook=null;}
-function cameraMode(){controls.enabled=!fly&&!capturing;$('fly-toggle').classList.toggle('active',fly);$('fly-toggle').textContent=fly?'自由相机':'环绕相机';$('control-hint').textContent=fly?'右键转头 · WASD 移动 · 空格 上升 · Q/C 下降 · Shift 加速 · 中键平移':'右键环绕 · 中键平移 · 滚轮缩放';}
+let cameraHintTimer;
+function hideCameraMoveHint(){
+ clearTimeout(cameraHintTimer);
+ $('camera-move-hint').hidden=true;
+}
+function showCameraMoveHint(){
+ $('camera-move-hint').hidden=false;
+ clearTimeout(cameraHintTimer);
+ cameraHintTimer=setTimeout(expireCameraMoveHint,5000);
+}
+function expireCameraMoveHint(){
+ if($('camera-move-hint').matches(':hover,:focus-within')){
+  cameraHintTimer=setTimeout(expireCameraMoveHint,1000);
+ }else hideCameraMoveHint();
+}
+function cameraMode(){
+ const button=$('fly-toggle');
+ controls.enabled=!fly&&!capturing;
+ button.classList.toggle('active',fly);
+ button.textContent=fly?'自由相机':'环绕相机';
+ button.title=fly?'切换到环绕相机':'切换到自由相机，使用 WASD 移动';
+ $('control-hint').textContent=fly?'右键转头 · WASD 移动 · 空格 上升 · Q/C 下降 · Shift 加速 · 中键平移':'右键环绕 · 中键平移 · 滚轮缩放';
+ hideCameraMoveHint();
+}
 function atmosphere(){if(grid)grid.visible=settings.show_grid;if(outline)outline.visible=settings.show_selection;diffGroup.visible=settings.display_mode==='editor';requestDraw();}
-const usesIris=()=>previewLighting.pack&&iris.active&&settings.display_mode==='scene'&&!!snapshot&&!!region&&usesSkyClock(region.dimension);
-const sceneKey=()=>[region.snapshot_hash??region.id,region.environment_revision??(lod.enabled?lod.info?.environment_revision:undefined),geometryBuilds,lod.enabled?lod.signature:'',lod.enabled?lod.coverageKey:'',placedModels.revision,visualsRevision].join(':');
-const displayedCamera=()=>!usesIris()||iris.canvas.hidden?camera:iris.presented?.key===sceneKey()?iris.presented.camera:null;
+const usesIris=()=>irisPreview.ready&&!switchingProject&&(previewLighting.pack||previewLighting.low_power)&&iris.active&&settings.display_mode==='scene'&&!!snapshot&&!!region&&usesSkyClock(region.dimension);
+const sceneKey=()=>[region.snapshot_hash??region.id,region.environment_revision??(lod.enabled?lod.info?.environment_revision:undefined),geometryBuilds,lod.enabled?lod.signature:'',lod.enabled?lod.coverageKey:'',placedModels.revision,visualsRevision,iris.priorityRevision].join(':');
+const displayedCamera=()=>!usesIris()||iris.canvas.hidden?camera:iris.presented?.key===irisPreviewKey()?iris.presented.camera:null;
 function sceneLightingStatus(){
  const inScene=!macro.active&&!!snapshot,usesPack=inScene&&usesIris(),showingPack=usesPack&&!iris.canvas.hidden;
  const message=usesPack&&!iris.error.hidden?iris.error.textContent:null;
  const lighting=lightingFor(inScene?region:null),frame=showingPack?iris.presented:null;
- const replacing=showingPack&&(frame?.key!==sceneKey()||frame.nightVision!==lighting.night_vision||frame.dayTime!==lighting.day_time||frame.reduced!==reducedIrisPreview);
- return {...lighting,low_power:previewLighting.low_power,display_mode:inScene?settings.display_mode:null,shader:iris.shader??null,
+ const replacing=showingPack&&(frame?.key!==irisPreviewKey()||frame.nightVision!==lighting.night_vision||frame.dayTime!==lighting.day_time);
+ return {...lighting,low_power:irisPreview.enabled&&previewLighting.low_power,display_mode:inScene?settings.display_mode:null,shader:irisPreview.enabled?iris.shader??null:null,
+  mode:previewLightingMode(lighting),
   renderer:inScene?(showingPack?'iris':'workbench'):null,
   shader_status:!usesPack?'inactive':showingPack?(replacing?'refreshing':'visible'):message&&!iris.pending?'error':'loading',
-  preview_quality:usesPack?(reducedIrisPreview?'reduced':'full'):null,
+  preview_quality:usesPack?'full':null,
   scene_preparations:usesPack?iris.scenePreparations:null,
+  vertex_budget:null,
   rendered_preview:frame?{width:frame.width,height:frame.height,quality:frame.reduced?'reduced':'full',transport:frame.transport}:null,
   rendered_night_vision:frame?.nightVision??null,rendered_day_time:frame?.dayTime??null,message};
 }
+function irisPreviewKey(){return sceneKey()+':'+Number(previewLighting.low_power);}
 function drawViewport(){
  if(viewportSuspended){viewportSuspended=false;resizeViewport();}
+ if(modelEditor?.active&&snapshot)modelEditor.syncView(documentKey(region),snapshot.bounds.slice(0,3));
  placedModels.view(region?.world_uuid,snapshot?.bounds.slice(0,3),settings.min_y,settings.max_y);
  if(worldVisuals)worldVisuals.group.visible=settings.display_mode==='scene';
  showSavedVisuals();
@@ -296,16 +400,27 @@ function drawViewport(){
  const shaded=usesIris();
  view.classList.toggle('iris-active',shaded);
  if(shaded){
-  iris.show({lod,chunks,snapshot,region,camera,modelGroup:placedModels.group,width:renderer.domElement.width,height:renderer.domElement.height,lowPower:previewLighting.low_power,reduced:reducedIrisPreview,key:sceneKey(),manualDayTime:lighting.manual,nightVision:lighting.night_vision});
+  iris.show({lod,chunks,snapshot,region,camera,modelGroup:placedModels.group,width:renderer.domElement.width,height:renderer.domElement.height,lowPower:lighting.low_power,
+   reduced:lighting.low_power&&performance.now()-lastCameraMove<400,spatialAA:sceneAntialias&&!lighting.low_power,key:irisPreviewKey(),manualDayTime:lighting.manual,nightVision:lighting.night_vision});
  }else iris.setView(null);
- if(!shaded||iris.canvas.hidden){sortTransparentScene(scene,camera);renderer.render(scene,camera);}
+ if(!shaded||iris.canvas.hidden){
+  sortTransparentScene(scene,camera);
+  sceneSpatialSamples=viewportAntialias.render(scene,camera,sceneAntialias);
+ }else sceneSpatialSamples=1;
+ const overShader=!!modelEditor?.active&&shaded&&!iris.canvas.hidden;
+ view.classList.toggle('model-gizmo-over-shader',overShader);
+ modelEditor?.render(renderer,overShader);
 }
 function planningTool(){return sceneSketch.active;}
 function setTool(name){
  if(sceneSketch.saving)return false;
+ if(modelEditor?.saving)return false;
+ if(name!==tool){modelEditor?.close();voxelStroke.cancel();}
  tool=name;
  marking=name==='box';
  corner=null;
+ voxelHover=null;
+ requestPlanOverlay();
  if(sceneSketch.mode!==(name.startsWith('plan-')?name.slice(5):null)){
   cancelSceneDrag();
   sceneSketch.setMode(name.startsWith('plan-')?name.slice(5):null);
@@ -317,7 +432,11 @@ function setTool(name){
  requestPlanOverlay(true);
 }
 function clearDocument({keepWorld=false,keepLocal=false}={}){
+ hideCameraMoveHint();
+ modelEditor?.close();
+ voxelStroke.cancel();
  resetNavigation();
+ corner=voxelHover=rangeSelection=voxelEdits=null;
  worldVisuals?.dispose();worldVisuals=null;visualsKey=null;visualsRequest=null;visualsRevision++;
  completePreviewButton.hidden=true;
  region=null;snapshot=null;showGeometry(localGeometry,false);showGeometry(worldGeometry,false);
@@ -356,7 +475,9 @@ function refreshPlanningControls(){
  if(!sketch.active)return;
  $('sketch-height-note').textContent=problem||'两项留空时沿用地图的显示高度。只填一项时，按该高度规划。';
  $('planning-gesture-title').textContent=planTitles[mode];
- const adjusting=geometry?'拖动控制点调整 · Enter 保存':sketch.points.length===1&&mode==='area'?'选择另一角点':startHints[mode];
+ const invalidArea=!sketch.editing&&(mode==='area'&&sketch.points.length===2||mode==='polygon'&&sketch.points.length>=3);
+ const adjusting=problem||(geometry?'拖动控制点调整 · Enter 保存':invalidArea?'区域面积为零，请调整角点':
+  sketch.points.length===1&&mode==='area'?'选择另一角点':startHints[mode]);
  $('planning-gesture-hint').textContent=sketch.saving?'正在保存…':adjusting;
  const points=geometry?.points??sketch.points.map(p=>[p.x,p.z]);
  const xs=points.map(p=>p[0]),zs=points.map(p=>p[1]);
@@ -566,7 +687,6 @@ async function invisibleMap(value){
  await awaitTextures([material]);
  return material.map;
 }
-async function configureInvisible(value){lod.setShowInvisible(!!value,await invisibleMap(value));requestDraw();}
 let pendingView;
 async function setView(next){
  if(sceneChanging||capturing)return false;
@@ -608,14 +728,107 @@ function described(){return {region_id:region.id,snapshot_hash:region.snapshot_h
 function applySceneCamera(pose){
  if(!pose||pose.world_uuid!==region?.world_uuid||!['position','target'].every(key=>Array.isArray(pose[key])&&pose[key].length===3&&pose[key].every(Number.isFinite)))return false;
  resetNavigation();
- const damping=controls.enableDamping;
- controls.enableDamping=false;controls.update();controls.enableDamping=damping;
+ controls.update();
  frame('restore',view.clientWidth,view.clientHeight,pose);
  if(Array.isArray(pose.up)&&pose.up.length===3&&pose.up.every(Number.isFinite))camera.up.fromArray(pose.up);
  camera.lookAt(controls.target);
  fly=pose.mode!=='orbit';
  syncCameraFields(true);
  return true;
+}
+function fittedDistance(radius){
+ const vertical=THREE.MathUtils.degToRad(camera.fov/2);
+ const fit=Math.min(vertical,Math.atan(Math.tan(vertical)*view.clientWidth/Math.max(1,view.clientHeight)));
+ return Math.max(1.5,radius*1.15/Math.sin(fit));
+}
+function focusViewport(point){
+ if(!region||!snapshot||capturing||sceneChanging||voxelStroke.active)return;
+ const bounds=point?[...point,...point]:!region.panorama&&settings.show_selection?region.bounds:null;
+ const sphere=modelEditor?.focusSphere??(bounds&&new THREE.Box3(
+  new THREE.Vector3(...bounds.slice(0,3)),new THREE.Vector3(...bounds.slice(3).map(n=>n+1))
+ ).getBoundingSphere(new THREE.Sphere()));
+ if(!sphere){frame('isometric');return;}
+ const target=sphere.center,position=camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-fittedDistance(sphere.radius)).add(target);
+ applySceneCamera({world_uuid:region.world_uuid,position:position.toArray(),target:target.toArray(),up:camera.up.toArray(),mode:fly?'free':'orbit'});
+ ui.rememberView();ui.recovery.schedule();
+}
+async function locateModel(placement){
+ if(capturing)throw Error('请等截图完成后再定位摆件');
+ if(modelEditor?.saving)throw Error('请等当前摆件保存完成后再定位');
+ modelEditor?.close();
+ const epoch=beginWorkbenchView(),current=()=>epoch===workbenchViewEpoch();
+ const planning=await api('planning_state');
+ if(!current())return false;
+ if(planning.world_uuid!==placement.world_uuid)throw Error('该摆件属于另一个存档');
+ if(!visibleModels({placements:[placement]},planning,placement.world_uuid).length)throw Error('请先显示摆件所属的规划与图层');
+ let bounds=await placedModels.placementBounds(placement);
+ if(!current())return false;
+ if(bounds.isEmpty())throw Error('此摆件没有可定位的模型几何');
+ const anchor=placement.position,center=bounds.getCenter(new THREE.Vector3());
+ const withinLocal=snapshot&&center.x>=snapshot.bounds[0]&&center.x<snapshot.bounds[3]+1&&
+  center.z>=snapshot.bounds[2]&&center.z<snapshot.bounds[5]+1&&anchor[1]>=settings.min_y&&anchor[1]<=settings.max_y+1;
+ if(macro.active||region?.world_uuid!==placement.world_uuid||!region.panorama&&!withinLocal){
+  const {min_y,max_y}=await api('world_map_info');
+  if(!current())return false;
+  if(anchor[1]<min_y||anchor[1]>max_y+1)throw Error('摆件原点超出存档的显示高度范围');
+  const view_id='model-'+placement.id;
+  const name=modelLibrary?.assets.find(asset=>asset.id===placement.model_id)?.name;
+  const label=name?('摆件 · '+name).slice(0,120):'摆件定位';
+  try{
+   await api('browse_world',{x:Math.floor(center.x),z:Math.floor(center.z),y:Math.min(anchor[1],max_y),view_id,label,allow_saved:true});
+  }catch(error){
+   if(!current())return false;
+   if(!/尚无已保存地形|该位置的方块数据不可读取/.test(String(error)))throw error;
+   await api('open_world_scene',{view_id,label});
+  }
+  if(!current()||macro.active||region?.world_uuid!==placement.world_uuid)return false;
+  bounds=await placedModels.placementBounds(placement);
+  if(!current())return false;
+ }
+ const sphere=bounds.getBoundingSphere(new THREE.Sphere()),target=sphere.center;
+ const distance=fittedDistance(sphere.radius);
+ const position=new THREE.Vector3(1,.65,1).normalize().multiplyScalar(distance).add(target);
+ if(!applySceneCamera({world_uuid:placement.world_uuid,position:position.toArray(),target:target.toArray(),mode:'orbit'}))return false;
+ cameraMode();ui.rememberView();ui.recovery.schedule();
+ return editModelInView(placement,sphere,current);
+}
+async function editModelInView(placement,sphere,current){
+ const {mountModelTransform}=await (modelEditorModule??=import('./model-transform-editor.js').catch(error=>{modelEditorModule=undefined;throw error;}));
+ if(!current()||macro.active||!snapshot||!ui.modelEditingEnabled)return false;
+ modelEditor??=mountModelTransform({camera,canvas:renderer.domElement,draw:requestDraw,
+  preview:next=>placedModels.previewPlacement(next),dragChanged:dragging=>{controls.enabled=!dragging&&!fly&&!capturing;},
+  save:saveViewportPlacement,remove:deleteViewportPlacement,confirmRemove:(label,confirm)=>ui.openNamedAction({
+   action:'delete',name:label,kind:'摆件',deleteLabel:'删除摆件',description:'将删除场景中这一个「'+label+'」摆件。模型库里的模型仍可继续使用。',confirm
+  }),finished:ui.say});
+ const label=modelLibrary?.assets.find(asset=>asset.id===placement.model_id)?.name??'摆件';
+ if(blockOutline)blockOutline.visible=false;
+ $('hover').textContent='';
+ modelEditor.begin(placement,label,sphere,snapshot.bounds.slice(0,3),documentKey(region));
+ return true;
+}
+async function editPickedModel(placement){
+ const epoch=beginWorkbenchView();
+ const current=()=>epoch===workbenchViewEpoch()&&tool==='select'&&!capturing&&!sceneChanging;
+ try{
+  const bounds=await placedModels.placementBounds(placement);
+  if(current()&&!bounds.isEmpty())await editModelInView(placement,bounds.getBoundingSphere(new THREE.Sphere()),current);
+ }catch(error){if(current())ui.say(String(error));}
+}
+async function saveViewportPlacement(draft,before){
+ const library=await api('model_library');
+ const latest=library.placements.find(item=>item.id===draft.id);
+ if(!latest||['world_uuid','model_id','yaw','scale','plan_id','clip_id'].some(key=>latest[key]!==before[key])||
+  latest.position.some((value,axis)=>value!==before.position[axis]))throw Error('摆件已在别处改动，请取消调整后重新定位');
+ const saved=await api('save_model_placement',{placement_id:draft.id,model_id:draft.model_id,
+  position:draft.position,yaw:draft.yaw,scale:draft.scale});
+ updateModels({...library,placements:library.placements.map(item=>item.id===saved.id?saved:item)},macro.getState());
+ await ui.refresh();
+}
+async function deleteViewportPlacement(placement){
+ const result=await api('delete_model_placement',{placement_id:placement.id});
+ if(!result.removed)throw Error('工坊未确认摆件已删除');
+ if(modelLibrary)updateModels({...modelLibrary,placements:modelLibrary.placements.filter(item=>item.id!==placement.id)},macro.getState());
+ await ui.refresh();
 }
 function backgroundVertexBudget(){
  return Math.max(0,lod.capacity.maxVertices-(region?.panorama?0:residentGeometry?.vertices??0));
@@ -627,7 +840,7 @@ function sceneView(){
  if(macro.active)return {mode:'map',view:macro.getView(),render_stats:{render_capacity}};
  if(!snapshot)return {mode:'empty',render_stats:{render_capacity}};
  const position=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]),target=controls.target.toArray().map((n,i)=>n+snapshot.bounds[i]),direction=camera.getWorldDirection(new THREE.Vector3());
- return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:lod.enabled?lod.meshes.size:0,model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_update:lod.lastUpdate,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:!!lod.loading}};
+ return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,scene_spatial_samples:sceneSpatialSamples,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:lod.enabled?lod.meshes.size:0,model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_read_ms:lod.tileReadMs,model_tiles_prepared:lod.tilePrepares,model_tile_prepare_ms:lod.tilePrepareMs,model_tile_update:lod.lastUpdate,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:!!lod.loading}};
 }
 function localVertices(collection){
  return collection.meshes().reduce((n,mesh)=>n+(mesh.count??1)*(mesh.geometry.index?.count??mesh.geometry.getAttribute('position').count),0);
@@ -637,7 +850,7 @@ async function updateWorldVolume(tileLimit){
  const owner=region,origin=snapshot.bounds.slice(0,3);
  const eye=camera.position.toArray().map((n,i)=>n+origin[i]),target=controls.target.toArray().map((n,i)=>n+origin[i]);
  const cut=owner.panorama?null:snapshot.bounds;
- const budget=backgroundVertexBudget();
+ const budget=Infinity;
  const residentLimit=Math.min(lod.tiles.length,lod.capacity.residentTiles);
  // A camera refresh may add a batch. Reaching capacity must not shrink the
  // selection back to the size of the startup or streaming batch.
@@ -726,13 +939,13 @@ function refineVolumeIndex(info){
   if(refiningVolumeIndex===pending)refiningVolumeIndex=undefined;
  });
 }
-function scheduleVolumeRefresh(now,moved,lowPower){
+function scheduleVolumeRefresh(now,moved,deferWhileMoving){
  const travel=volumeLoadEye&&snapshot?Math.hypot(camera.position.x+snapshot.bounds[0]-volumeLoadEye[0],camera.position.z+snapshot.bounds[2]-volumeLoadEye[2]):0;
- volumeQueued||=moved&&(!lowPower||!iris.presented||!volumeLoadEye||travel>=32);
+ volumeQueued||=moved&&(!deferWhileMoving||!volumeLoadEye||travel>=32);
  if(!volumeQueued||!lod.enabled||sceneChanging||preparingVolumeFor===region||now-lastVolumeRefresh<240)return;
  if(lod.allTilesResident&&!capacityChanged){volumeQueued=false;return;}
  // Keep the prepared range stable during navigation. The queued refresh runs after the camera settles.
- if(lowPower&&iris.presented&&now-lastCameraMove<irisStreamIdleDelay)return;
+ if(deferWhileMoving&&now-lastCameraMove<irisStreamIdleDelay)return;
  if(lod.loading&&travel<96)return;
  volumeQueued=false;capacityChanged=false;
  lastVolumeRefresh=now;
@@ -845,12 +1058,13 @@ async function exportViews(q,data,frozenPlans,views){
  const origin=data.snapshot.bounds;
  const overlay=new PlanningOverlay(document.createElement('div'));
  overlay.update(frozenPlans,q.show_plans,(x,z)=>snapshotHeight(data,x,z),data.key);
- const shaded=data.lighting.pack&&iris.active&&q.display_mode!=='editor'&&usesSkyClock(data.lighting.dimension),images=[];
+ const outdoor=q.display_mode!=='editor'&&usesSkyClock(data.lighting.dimension);
+ const shaded=outdoor&&data.lighting.pack&&iris.active,images=[];
  data.chunks.animate(captureAnimationTime);
  data.lod.animate(captureAnimationTime);
  for(const {camera:renderCamera,pose,name} of views){
   data.models?.visuals?.animate(renderCamera,captureAnimationTime);
-  const output=shaded?await iris.capture({...data,modelGroup:data.models?.group,manualDayTime:data.lighting.manual,nightVision:data.lighting.night_vision,animationTime:captureAnimationTime,camera:renderCamera,width:q.width,height:q.height}):
+  const output=shaded?await iris.capture({...data,modelGroup:data.models?.group,lowPower:data.lighting.low_power,manualDayTime:data.lighting.manual,nightVision:data.lighting.night_vision,animationTime:captureAnimationTime,camera:renderCamera,width:q.width,height:q.height}):
    renderCapture(renderer,data.scene,renderCamera,q.width,q.height);
   const canvas=overlay.capture(output,renderCamera,origin);
   images.push({name,camera:pose,data_url:canvas.toDataURL('image/png')});
@@ -913,33 +1127,21 @@ async function capturePanorama(q,lighting=lightingFor(q.scene)){
   const plans=await api('planning_state');
   if(plans.revision!==q.planning_revision)throw Error('规划已变化，请重新截图');
   const bounds=q.scene.bounds,scene=captureScene(q.display_mode??'scene',lighting);
-  const staged=new TexturedWorld(scene,api,parts,undefined,chooseVariantGroups);
+  const staged=new TexturedWorld(scene,api,compiledParts,undefined,chooseVariantGroups);
   staged.setCapacity(lod.capacity);
   const placed={...q.scene,id:'capture-world',panorama:true,loaded_bounds:bounds};
   const snap={bounds,blocks:{}};
   const requested=current?[{...current,name:'当前实景'}]:q.views?.length?q.views:q.angles.map(name=>({name}));
   const views=requested.map(spec=>({...captureCamera(q.width,q.height,bounds,q.focus??bounds,spec),name:spec.name}));
   try{
-   if(lod.info?.revision===q.scene.revision){
-    staged.info=lod.info;
-    staged.cache=new Map(lod.cache);
-    staged.prepared=new Map(lod.prepared);
-    for(const group of lod.meshes.values()){
-     if(!lod.hasCurrentTile(group.userData.tile.x+','+group.userData.tile.z))continue;
-     const tile=group.userData.tile,key=q.scene.revision+':'+tile.x+','+tile.z;
-     const visibility=group.userData.visibility_key;
-     const cacheKey=visibility?key+':'+visibility:key;
-     staged.cache.set(cacheKey,tile);
-     staged.preparedTiles.set(tile,{tile,profile:group.userData.profile});
-    }
-   }
+   staged.reuseCaptureTiles(lod,q.scene.revision);
    await staged.initialize(q.scene);
    if(q.show_invisible){
     const marker=invisibleMarkerMaterial();await awaitTextures([marker]);staged.setShowInvisible(true,marker.map);
    }
    staged.enabled=true;
    const shaded=lighting.pack&&iris.active&&q.display_mode!=='editor'&&usesSkyClock(lighting.dimension);
-   const origin=bounds.slice(0,3),entries=await staged.prepareCapture(origin,views.map(v=>captureFrustum(v.camera)),shaded?2048:Infinity);
+   const origin=bounds.slice(0,3),entries=await staged.prepareCapture(origin,views.map(v=>captureFrustum(v.camera)));
    const data={scene,lod:staged,chunks,snapshot:snap,region:placed,key:'export:'+q.scene.revision,lighting};
    data.models=await captureModels(q,data,plans,views,cleanup);
    let placementVertices=0;
@@ -1022,6 +1224,7 @@ async function display(q,acceptsView=()=>true){
  return {...described(),geometry_reused:meshUpdate?.mode==='reused',local_geometry_builds:geometryBuilds,local_mesh_update:meshUpdate};
 }
 async function presentTabView(prepared,current){
+ await initialModRenderers;
  while(capturing&&current())await new Promise(resolve=>setTimeout(resolve,20));
  if(!current())return {cancelled:true};
  if(prepared.kind==='world_scene')return openPanorama(prepared,current,true);
@@ -1031,7 +1234,7 @@ async function captures(q){
  const lighting=lightingFor(q.region);
  return captureScope(async cleanup=>{
   const r=q.region,snap=q.snapshot,origin=snap.bounds.slice(0,3);
-  const scene=captureScene(q.display_mode,lighting),staged=new TexturedWorld(scene,api,parts,undefined,chooseVariantGroups);
+  const scene=captureScene(q.display_mode,lighting),staged=new TexturedWorld(scene,api,compiledParts,undefined,chooseVariantGroups);
   staged.setCapacity(lod.capacity);
   const localChunks=new ChunkRenderer(scene,(s,o)=>parts(s,{...o,minecraft:snap.minecraft},!!q.show_invisible),origin);
   const helpers=[];
@@ -1109,7 +1312,7 @@ async function captureViewport(q){
    created_at:new Date().toISOString(),source:'workbench_composite_render',minecraft_client_screenshot:false};
  });
 }
-const nonBlockingRequests=new Set(['scene_view','scene_lighting','scene_options','render_state','check_shader_pack','show','ui_diagnostics','planning_update','models_update']);
+const nonBlockingRequests=new Set(['scene_view','scene_lighting','scene_options','render_state','check_shader_pack','show','ui_diagnostics','planning_update','models_update','extensions_changed']);
 function planningLayoutDiagnostics(){
  const actionIds=['save-plan','delete-plan','plan-detail'];
  const actions=Object.fromEntries(actionIds.map(id=>{
@@ -1120,9 +1323,9 @@ function planningLayoutDiagnostics(){
   heightHelp:$('plan-height-help').textContent,upperPlaceholder:$('plan-max-y').getAttribute('placeholder')};
 }
 let initialMapPending = !renderRestore;
-let switchingProject=false;
 async function switchProject(id){
- if(switchingProject||reloadingRenderSettings||working||capturing||sceneChanging||ui.busy)throw Error('请等待当前工程的操作完成后再切换');
+ if(switchingProject||reloadingRenderSettings||working||capturing||sceneChanging||ui.busy||modelEditor?.saving)throw Error('请等待当前工程的操作完成后再切换');
+ modelEditor?.close();
  switchingProject=true;
  try{
   while(polling)await new Promise(resolve=>setTimeout(resolve,25));
@@ -1130,6 +1333,7 @@ async function switchProject(id){
   await macro.flushView();
   await finishWorkbenchWrites();
   await ui.recovery.flush();
+  await (irisPreview.releasing??iris.deactivate());
   const epoch=await invokeProject('switch_project',{id});
   sessionStorage.removeItem('terraweave-render-restore');
   const next=new URL(location.href);
@@ -1137,6 +1341,7 @@ async function switchProject(id){
   location.replace(next.href);
  }catch(error){
   switchingProject=false;
+  irisPreview.restore();
   throw error;
  }
 }
@@ -1146,6 +1351,7 @@ function restoreEditorSession(activateLast){
 async function poll(){
  if(polling||switchingProject||reloadingRenderSettings)return;polling=true;
  try{
+  await initialModRenderers;
   const q=await invokeProject('workbench_poll');
   if (working) return;
   if (!q) {
@@ -1200,8 +1406,12 @@ async function poll(){
    else if(q.kind==='planning_update'){await macro.refresh(await readWorkbenchSnapshot({fresh:true}));result={planning_updated:true};}
    else if(q.kind==='models_update'){const data=await readWorkbenchSnapshot({fresh:true});updateModels(data.models,data.planning);result={models_updated:true};}
    else if(q.kind==='render_settings_changed'){
-    if(q.reload_assets===false){applyRenderSettings(await api('render_settings'));result={applied:true};}
+    if(q.reload_assets===false){await refreshRenderSettings();result={applied:true};}
     else{await ui.recovery.flush();result={reload:true};}
+   }
+   else if(q.kind==='extensions_changed'){
+    if(q.render_changed){await ui.recovery.flush();result={reload:true};}
+    else{await ui.refresh();window.dispatchEvent(new Event('workbench-plugins-changed'));result={applied:true};}
    }
    else if(q.kind==='draft_deleted')result=await ui.draftDeleted(q.draft_id);
    else if(q.kind==='capture_map')result=await macro.capture(q);
@@ -1230,9 +1440,9 @@ async function poll(){
   finally{sceneChanging=false;}
   await invokeProject('workbench_complete',{id:q.id,result:response});
   if(q.kind==='release_gpu_cache'&&response.result?.released){location.reload();return;}
-  if(q.kind==='render_settings_changed'&&response.result?.reload){await reloadRenderSettings(sceneView(),true);return;}
+  if(response.result?.reload){await reloadRenderSettings(sceneView(),true);return;}
   if(initialiseSession)restoreEditorSession(openOnShow);
-  if(!q.expected_region_id&&!['scene_view','scene_lighting','scene_options','render_state','check_shader_pack','show','planning_update','models_update'].includes(q.kind)&&!response.result?.cache_miss&&!response.result?.cancelled)ui.refresh();
+  if(!q.expected_region_id&&!ui.painting&&!['scene_view','scene_lighting','scene_options','render_state','check_shader_pack','show','planning_update','models_update','extensions_changed','draft_deleted'].includes(q.kind)&&!response.result?.cache_miss&&!response.result?.cancelled)ui.refresh();
  }catch(e){ui.say('工作台连接错误：'+String(e));}
  finally{polling=false;working=false;}
 }
@@ -1258,10 +1468,10 @@ function hit(e,pose=displayedCamera()){
    if(localHit&&intersection.distance>=localHit.distance)break;
    const block=lod.hitBlock(intersection);
    const covered=!region.panorama&&block.coordinate.every((n,i)=>n>=snapshot.bounds[i]&&n<=snapshot.bounds[i+3]);
-   if(!covered)return {...block,point:worldPoint(intersection),source:'saved_anvil'};
+   if(!covered)return {...block,point:worldPoint(intersection),distance:intersection.distance,source:'saved_anvil'};
   }
  }finally{ray.far=previousFar;}
- if(localHit)return {coordinate:localHit.object.userData.ps[localHit.instanceId??0].k.split(',').map(Number),state:localHit.object.userData.s,normal:localHit.face.normal.toArray(),point:worldPoint(localHit),source:'local_snapshot'};
+ if(localHit)return {coordinate:localHit.object.userData.ps[localHit.instanceId??0].k.split(',').map(Number),state:localHit.object.userData.s,normal:localHit.face.normal.toArray(),point:worldPoint(localHit),distance:localHit.distance,source:'local_snapshot'};
  if(!Number.isInteger(region.construction_y)||!grid?.visible)return null;
  constructionPlane.constant=snapshot.bounds[1]-region.construction_y;
  if(!ray.ray.intersectPlane(constructionPlane,constructionPoint))return null;
@@ -1272,6 +1482,12 @@ function hit(e,pose=displayedCamera()){
 }
 let lastHover=0,primaryPointer;
 const hover=$('hover');
+const paintingTool=()=>tool==='paint'||tool==='erase';
+function showVoxelEdits(items,epoch){voxelEdits={items,epoch};requestPlanOverlay();}
+const voxelStroke=createVoxelStroke({
+ canvas:renderer.domElement,hit,canContinue:brush=>brush.epoch===workbenchViewEpoch()&&paintingTool()&&!!region&&!macro.active&&!capturing,
+ options:ui.brushOptions,commit:ui.paintStroke,draw:requestPlanOverlay,report:ui.say
+});
 function sceneTarget(hit){
  if(!hit)return null;
  return planningPoint(hit.point[0],hit.point[2],{
@@ -1292,27 +1508,40 @@ function clearSceneSketch(){
  requestPlanOverlay();
 }
 renderer.domElement.addEventListener('pointermove',e=>{
- if(!region||sceneChanging||capturing||flyLook)return;
+ if(voxelStroke.move(e))return;
+ if(!region||sceneChanging||capturing||flyLook||modelEditor?.active)return;
  if(planningTool()){
   scenePointer={clientX:e.clientX,clientY:e.clientY};
   requestPlanOverlay(true);
   return;
  }
- if(performance.now()-lastHover<90||document.body.classList.contains('fullscreen-preview'))return;
+ const editing=marking||paintingTool();
+ if(performance.now()-lastHover<(editing?34:90)||document.body.classList.contains('fullscreen-preview'))return;
  lastHover=performance.now();
  const block=hit(e);
+ if(editing){
+  voxelHover=block&&(tool!=='erase'||block.source!=='construction_grid')?
+   (marking?block.coordinate:voxelEditPosition(block,tool==='erase',e.shiftKey)):null;
+  requestPlanOverlay();
+ }
  hover.textContent=block?block.coordinate.join(', ')+'\n'+block.state:'';
 });
 renderer.domElement.addEventListener('pointerleave',()=>{
  hover.textContent='';
+ voxelHover=null;
  scenePointer=null;
  sceneSketch.hover(null);
  requestPlanOverlay();
 });
 renderer.domElement.addEventListener('pointerdown',e=>{
+ if(modelEditor?.active&&e.button===0)return;
  if(e.button===0)primaryPointer={clientX:e.clientX,clientY:e.clientY,timeStamp:e.timeStamp,planning:planningTool()};
- if(e.button!==0||e.altKey||tool==='orbit'||sceneChanging||capturing||!region)return;
+ if(e.button!==0||e.altKey||tool==='orbit'||sceneChanging&&!(ui.painting&&paintingTool())||capturing||!region)return;
  const pose=displayedCamera(),h=hit(e,pose);
+ if(tool==='select'&&pose&&ui.modelEditingEnabled){
+  const placement=placedModels.pickPlacement(ray,h?.distance);
+  if(placement){void editPickedModel(placement);return;}
+ }
  if(planningTool()){
   if(!pose){ui.say('等待当前视角完成渲染');return;}
   const screen=screenPosition(e),target=sceneTarget(h);
@@ -1326,14 +1555,26 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   redrawSketch();
   return;
  }
- if(!h||(h.source==='construction_grid'&&tool==='erase'))return;
+ if(!h){if(marking||paintingTool())ui.say(pose?'请点击可见的方块表面':'视角画面正在更新，请稍后点击');return;}
+ if(marking){
+  if(ui.busy){ui.say('请等当前操作完成');return;}
+  if(!inVoxelBounds(h.coordinate,snapshot.bounds)){ui.say('角点超出当前局部窗口，请在该处打开三维细化');return;}
+  if(!corner){
+   corner=h.coordinate;voxelHover=corner;
+   ui.say('第一个角点 '+corner.join(', ')+' · 移动鼠标预览范围，再点击第二个角点');
+   requestPlanOverlay();return;
+  }
+  const b=voxelBounds(corner,h.coordinate),pending={bounds:b,epoch:workbenchViewEpoch()};
+  corner=null;rangeSelection=pending;requestPlanOverlay();
+  ui.saveBounds(b).finally(()=>{if(rangeSelection===pending){rangeSelection=null;requestPlanOverlay();}});
+  return;
+ }
+ if(paintingTool()){voxelStroke.begin(e,h,tool==='erase');return;}
  ui.picked(h.coordinate,h.state,h.appearance??snapshot.block_entities?.[h.coordinate.join()]);
  if(blockOutline){scene.remove(blockOutline);blockOutline.geometry.dispose();blockOutline.material.dispose();}const shape=new THREE.BoxGeometry(1.005,1.005,1.005);blockOutline=new THREE.LineSegments(new THREE.EdgesGeometry(shape),new THREE.LineBasicMaterial({color:0x65acff,depthTest:false}));shape.dispose();blockOutline.position.copy(local(h.coordinate.map(v=>v+.5)));scene.add(blockOutline);requestDraw();
- if(tool==='paint'||tool==='erase'){ui.paintAt(h,tool==='erase',e.shiftKey);return;}if(!marking)return;
- if(!corner){corner=h.coordinate;ui.say('第一个角 '+corner.join(', ')+'；请选择第二个角。');return;}
- const b=corner.map((n,i)=>Math.min(n,h.coordinate[i])).concat(corner.map((n,i)=>Math.max(n,h.coordinate[i])));corner=null;ui.saveBounds(b);
 });
 renderer.domElement.addEventListener('pointerup',e=>{
+ if(voxelStroke.release(e))return;
  if(sceneDrag!==e.pointerId)return;
  sceneDrag=null;
  const target=region&&!sceneChanging&&!capturing?sceneTarget(hit(e)):null;
@@ -1342,15 +1583,16 @@ renderer.domElement.addEventListener('pointerup',e=>{
  redrawSketch();
 });
 for(const event of ['pointercancel','lostpointercapture'])renderer.domElement.addEventListener(event,e=>{
+ voxelStroke.interrupt(e);
  if(sceneDrag===e.pointerId){
   cancelSceneDrag();
   redrawSketch();
  }
 });
-renderer.domElement.addEventListener('pointerdown',e=>{controls.mouseButtons.LEFT=e.altKey||tool==='orbit'?THREE.MOUSE.ROTATE:null;controls.mouseButtons.RIGHT=e.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;},true);
+renderer.domElement.addEventListener('pointerdown',e=>{if(voxelStroke.active&&e.button!==0){e.stopImmediatePropagation();e.preventDefault();return;}controls.mouseButtons.LEFT=!modelEditor?.active&&(e.altKey||tool==='orbit')?THREE.MOUSE.ROTATE:null;controls.mouseButtons.RIGHT=e.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;},true);
 renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
 renderer.domElement.addEventListener('dblclick',e=>{
- if(planningTool()||primaryPointer?.planning)return;
+ if(modelEditor?.active||planningTool()||primaryPointer?.planning)return;
  if(e.button!==0||!region?.panorama||sceneChanging||capturing)return;
  // Pointer events retain subpixel coordinates on high-DPI displays.
  const recentPointer=primaryPointer&&e.timeStamp-primaryPointer.timeStamp<=500
@@ -1362,6 +1604,7 @@ renderer.domElement.addEventListener('dblclick',e=>{
 });
 document.addEventListener('keydown',e=>{
  if(e.defaultPrevented||document.querySelector('dialog[open]'))return;
+ if(e.key==='Escape'&&voxelStroke.cancel(true)){e.preventDefault();return;}
  if(!e.target.closest('input,textarea,select,[contenteditable]')&&
   !e.ctrlKey&&!e.metaKey&&!e.altKey&&!capturing&&currentSketch().active&&['Enter','Escape'].includes(e.key)){
   if(e.key==='Enter'&&e.target.closest('button'))return;
@@ -1376,16 +1619,36 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape')ui.toolChanged('select');
 });
 document.addEventListener('keyup',e=>heldKeys.delete(e.code));
-window.addEventListener('blur',resetNavigation);
+window.addEventListener('blur',()=>{resetNavigation();if(!voxelStroke.preview?.released)voxelStroke.cancel();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)resetNavigation();});
 new ResizeObserver(()=>{if(!capturing)resizeViewport();}).observe(view);
 for(const button of document.querySelectorAll('[data-display-mode]'))button.onclick=()=>{const edit=button.dataset.displayMode==='editor';$('grid').checked=edit;$('outline').checked=edit;setView({display_mode:button.dataset.displayMode,show_grid:edit,show_selection:edit});};
 $('fly-toggle').onclick=()=>{if(capturing)return;resetNavigation();fly=!fly;cameraMode();ui.say(fly?'自由相机已开启 · 右键转头，WASD 移动，空格上升，Q/C 下降，Shift 加速':'环绕相机已开启');};
+$('camera-move-switch').onclick=()=>{
+ if(!region||macro.active||capturing)return;
+ if(!fly)$('fly-toggle').click();
+ view.focus({preventScroll:true});
+};
 renderer.domElement.addEventListener('pointerdown',e=>{if(!capturing&&fly&&(e.button===2||e.button===1)){flyLook={x:e.clientX,y:e.clientY,mode:e.button===1?'pan':'look'};renderer.domElement.setPointerCapture(e.pointerId);}},true);
 renderer.domElement.addEventListener('pointermove',e=>{if(capturing||!fly||!flyLook)return;const dx=e.clientX-flyLook.x,dy=e.clientY-flyLook.y;if(flyLook.mode==='pan'){const right=new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion),up=new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion),move=right.multiplyScalar(-dx).addScaledVector(up,dy).multiplyScalar(moveSpeed()*.005);camera.position.add(move);controls.target.add(move);}else{const angles=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ');angles.y-=dx*.004;angles.x=THREE.MathUtils.clamp(angles.x-dy*.004,-Math.PI/2+.01,Math.PI/2-.01);camera.quaternion.setFromEuler(angles);controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(24));}flyLook={...flyLook,x:e.clientX,y:e.clientY};});for(const event of ['pointerup','pointercancel','lostpointercapture'])renderer.domElement.addEventListener(event,()=>flyLook=null);
-renderer.domElement.addEventListener('wheel',e=>{if(macro.active||capturing)return;e.preventDefault();e.stopImmediatePropagation();const sensitivity=$('wheel-sensitivity').value;if(fly){const move=camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(wheelTravel(e,sensitivity));camera.position.add(move);controls.target.add(move);}else{const offset=camera.position.clone().sub(controls.target),distance=offset.length(),next=THREE.MathUtils.clamp(distance*wheelZoomFactor(e,sensitivity),Math.max(.1,controls.minDistance),controls.maxDistance);if(distance)camera.position.copy(controls.target).addScaledVector(offset,next/distance);}},{capture:true,passive:false});
-document.addEventListener('keydown',e=>{if(capturing&&!e.target.closest('input,textarea,select')){e.preventDefault();e.stopImmediatePropagation();return;}if(e.target.closest('#camera-x,#camera-y,#camera-z,#camera-yaw,#camera-pitch')&&e.key==='Enter'){e.preventDefault();e.stopImmediatePropagation();$('set-camera-angle').click();return;}if(capturing||!fly||macro.active||e.target.closest('input,textarea,select')||e.ctrlKey||e.metaKey)return;if(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyC','Space'].includes(e.code)){heldKeys.add(e.code);e.preventDefault();e.stopImmediatePropagation();}},true);
-$('set-camera-angle').onclick=()=>{if(!region||capturing)return;resetNavigation();const values=cameraFields.map(id=>{const value=cameraDraft.has(id)?cameraDraft.get(id):$(id).value;return value.trim()===''?NaN:Number(value);});if(!values.every(Number.isFinite)){ui.say('相机坐标和角度必须为有效数字');return;}const yaw=THREE.MathUtils.degToRad(values[3]),pitch=THREE.MathUtils.degToRad(THREE.MathUtils.clamp(values[4],-89.9,89.9)),direction=new THREE.Vector3(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));const damping=controls.enableDamping;controls.enableDamping=false;controls.update();controls.enableDamping=damping;camera.position.copy(local(values.slice(0,3)));controls.target.copy(camera.position).addScaledVector(direction,24);camera.up.set(0,1,0);camera.lookAt(controls.target);syncCameraFields(true);ui.say('已应用相机位置与朝向');};
+renderer.domElement.addEventListener('wheel',e=>{if(macro.active||capturing)return;e.preventDefault();e.stopImmediatePropagation();if(voxelStroke.active)return;const sensitivity=$('wheel-sensitivity').value;if(fly){const move=camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(wheelTravel(e,sensitivity));camera.position.add(move);controls.target.add(move);}else{const offset=camera.position.clone().sub(controls.target),distance=offset.length(),next=THREE.MathUtils.clamp(distance*wheelZoomFactor(e,sensitivity),Math.max(.1,controls.minDistance),controls.maxDistance);if(distance)camera.position.copy(controls.target).addScaledVector(offset,next/distance);}},{capture:true,passive:false});
+const walkingKeys=new Set(['KeyW','KeyA','KeyS','KeyD']);
+const movementKeys=new Set([...walkingKeys,'KeyQ','KeyC','Space']);
+document.addEventListener('keydown',e=>{
+ const editing=e.target.closest('input,textarea,select,[contenteditable=true]');
+ if(capturing&&!editing){e.preventDefault();e.stopImmediatePropagation();return;}
+ if(e.target.closest('#camera-x,#camera-y,#camera-z,#camera-yaw,#camera-pitch')&&e.key==='Enter'){
+  e.preventDefault();e.stopImmediatePropagation();$('set-camera-angle').click();return;
+ }
+ if(capturing||!region||macro.active||editing||e.ctrlKey||e.metaKey||e.altKey||!movementKeys.has(e.code)||
+  voxelStroke.active||modelEditor?.dragging||document.querySelector('dialog[open]'))return;
+ if(!fly){
+  if(walkingKeys.has(e.code))showCameraMoveHint();
+  return;
+ }
+ heldKeys.add(e.code);e.preventDefault();e.stopImmediatePropagation();
+},true);
+$('set-camera-angle').onclick=()=>{if(!region||capturing)return;resetNavigation();const values=cameraFields.map(id=>{const value=cameraDraft.has(id)?cameraDraft.get(id):$(id).value;return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())?Number(value):NaN;});if(!values.every(Number.isFinite)){ui.say('相机坐标和角度必须为有效数字');return;}const yaw=THREE.MathUtils.degToRad(values[3]),pitch=THREE.MathUtils.degToRad(THREE.MathUtils.clamp(values[4],-89.9,89.9)),direction=new THREE.Vector3(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));controls.update();camera.position.copy(local(values.slice(0,3)));controls.target.copy(camera.position).addScaledVector(direction,24);camera.up.set(0,1,0);camera.lookAt(controls.target);syncCameraFields(true);ui.say('已应用相机位置与朝向');};
 function surfaceHeight(x,z){
  const bounds=snapshot?.bounds;
  if(!region||!bounds)return null;
@@ -1409,7 +1672,19 @@ function drawPlanningOverlay(){
  const pose=displayedCamera();
  const y=coordinatePin?.height??(coordinatePin?surfaceHeight(coordinatePin.x,coordinatePin.z):null);
  const pin=y===null?null:{...coordinatePin,height:coordinatePin.height??y+1.02,blockY:coordinatePin.blockY??y};
- planOverlay.draw(pose,snapshot?.bounds,sceneSketch.preview(),sceneSketch.cursor,pin);
+ const epoch=workbenchViewEpoch(),boxes=[];
+ if(region&&!region.panorama&&settings.show_selection&&usesIris())boxes.push({bounds:region.bounds,color:'#35e9f7'});
+ if(rangeSelection?.epoch===epoch)boxes.push({bounds:rangeSelection.bounds,color:'#a8eaff',dashed:true});
+ else if(marking&&(corner||voxelHover)){
+  const first=corner??voxelHover,last=inVoxelBounds(voxelHover??first,snapshot?.bounds)?(voxelHover??first):first;
+  if(inVoxelBounds(first,snapshot?.bounds))boxes.push({bounds:voxelBounds(first,last),color:'#a8eaff',dashed:true});
+ }
+ const voxelColor=erase=>erase?'#ffa38f':'#9aeac4';
+ const stroke=voxelStroke.preview;
+ if(!stroke&&paintingTool()&&voxelHover)boxes.push({bounds:voxelBounds(voxelHover,voxelHover),color:voxelColor(tool==='erase'),dashed:true});
+ if(voxelEdits?.epoch===epoch)for(const {point,erase} of voxelEdits.items)boxes.push({bounds:voxelBounds(point,point),color:voxelColor(erase)});
+ if(stroke?.brush.epoch===epoch)for(const point of stroke.points.values())boxes.push({bounds:voxelBounds(point,point),color:voxelColor(stroke.brush.erase)});
+ planOverlay.draw(pose,snapshot?.bounds,sceneSketch.preview(),sceneSketch.cursor,pin,boxes);
 }
 function updatePlanningTarget(now){
  if(!planTargetDirty||now-lastPlanHover<30)return;
@@ -1423,23 +1698,23 @@ function updatePlanningTarget(now){
 let lastSessionPersist=0,lastLowPowerDecorationFrame=-Infinity;
 renderer.setAnimationLoop(()=>{
  const now=performance.now(),delta=Math.min(.1,(now-lastFrame)/1000);lastFrame=now;if(capturing||macro.active)return;
- if(fly&&region&&heldKeys.size){const direction=camera.getWorldDirection(new THREE.Vector3()),side=new THREE.Vector3().crossVectors(direction,camera.up).normalize(),move=new THREE.Vector3(),speed=delta*moveSpeed()*(heldKeys.has('ShiftLeft')||heldKeys.has('ShiftRight')?4:1);if(heldKeys.has('KeyW'))move.add(direction);if(heldKeys.has('KeyS'))move.sub(direction);if(heldKeys.has('KeyD'))move.add(side);if(heldKeys.has('KeyA'))move.sub(side);if(heldKeys.has('Space'))move.y++;if(heldKeys.has('KeyC')||heldKeys.has('KeyQ'))move.y--;if(move.lengthSq())move.normalize().multiplyScalar(speed);camera.position.add(move);controls.target.add(move);}
+ if(fly&&region&&!voxelStroke.active&&heldKeys.size){const direction=camera.getWorldDirection(new THREE.Vector3()),side=new THREE.Vector3().crossVectors(direction,camera.up).normalize(),move=new THREE.Vector3(),speed=delta*moveSpeed()*(heldKeys.has('ShiftLeft')||heldKeys.has('ShiftRight')?4:1);if(heldKeys.has('KeyW'))move.add(direction);if(heldKeys.has('KeyS'))move.sub(direction);if(heldKeys.has('KeyD'))move.add(side);if(heldKeys.has('KeyA'))move.sub(side);if(heldKeys.has('Space'))move.y++;if(heldKeys.has('KeyC')||heldKeys.has('KeyQ'))move.y--;if(move.lengthSq())move.normalize().multiplyScalar(speed);camera.position.add(move);controls.target.add(move);}
  if(!fly)controls.update();
  updatePlanningOverlay();
  const cameraChanged=drawnPosition.distanceToSquared(camera.position)>1e-12||1-Math.abs(drawnRotation.dot(camera.quaternion))>1e-12;
  if(cameraChanged)lastCameraMove=now;
  const shaded=usesIris(),lowPower=shaded&&previewLighting.low_power;
- const reduced=lowPower&&now-lastCameraMove<irisSettleDelay;
- if(reduced!==reducedIrisPreview){reducedIrisPreview=reduced;requestDraw();}
- const animate=!lowPower||!reduced&&needsDraw;
- const lowPowerDecoration=lowPower&&!reduced&&!animate&&now-lastLowPowerDecorationFrame>=125;
+ const spatialAA=settings.display_mode==='scene'&&now-lastCameraMove>=400;
+ if(spatialAA!==sceneAntialias){sceneAntialias=spatialAA;requestDraw();}
+ const animate=!lowPower||needsDraw;
+ const lowPowerDecoration=lowPower&&!animate&&now-lastLowPowerDecorationFrame>=125;
  if(lowPowerDecoration)lastLowPowerDecorationFrame=now;
  const localAnimation=(animate||lowPowerDecoration)&&!!localGeometry.parent&&chunks.animate(now,animate);
  const sceneAnimation=(animate||lowPowerDecoration)&&lod.animate(now,animate),modelAnimation=animate&&placedModels.animate(now);
  const visualAnimation=settings.display_mode==='scene'&&(worldVisuals?.summary.particles>0||worldVisuals?.summary.captives>0)&&now-lastVisualFrame>=(lowPower?125:50);
  if(visualAnimation||cameraChanged&&worldVisuals){worldVisuals.animate(camera,now);if(visualAnimation)lastVisualFrame=now;}
  if(cameraChanged&&region&&now-lastSessionPersist>350){lastSessionPersist=now;ui.recovery.schedule();}
- scheduleVolumeRefresh(now,cameraChanged,lowPower);
+ scheduleVolumeRefresh(now,cameraChanged,lowPower&&!!iris.presented);
  if(needsDraw||cameraChanged||localAnimation||sceneAnimation||modelAnimation||visualAnimation){
   if(!needsDraw&&!cameraChanged&&(localAnimation&&chunks.texturesChanged||sceneAnimation&&lod.texturesChanged))textureAnimationFrames++;
   camera.far=Math.max(5000,camera.position.distanceTo(controls.target)*4+1024);
@@ -1456,11 +1731,13 @@ renderer.setAnimationLoop(()=>{
  if(planOverlayDirty){planOverlayDirty=false;drawPlanningOverlay();}
  if(needsCameraSync&&now-lastAngles>250){lastAngles=now;syncCameraFields();needsCameraSync=false;}
 });
-api('render_settings').then(applyRenderSettings).catch(error=>{renderSettingsError=String(error);});
+refreshRenderSettings().catch(error=>{renderSettingsError=String(error);});
+const initialModRenderers=callWorkbench('workbench_render_plugins').then(loadModRenderers).catch(error=>ui.say(String(error)));
 if(renderRestore){
  sessionStorage.removeItem('terraweave-render-restore');
  const pose=renderRestore;
  (async()=>{
+  await initialModRenderers;
   if(pose.mode==='map'||pose.mode==='empty')return macro.open(pose.view);
   if(pose.panoramic)await api('open_world_scene',{view_id:pose.view_id,label:pose.label});
   else if(pose.region_id)await api('open_region',{region_id:pose.region_id});

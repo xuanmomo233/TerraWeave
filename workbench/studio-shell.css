@@ -1,0 +1,93 @@
+/* Window commands and project navigation share the title bar. */
+body:not(.fullscreen-preview) .menu-bar#window-titlebar {display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;align-items:center;gap:10px;}
+.title-center {display:flex;align-items:center;justify-content:center;min-width:0;gap:4px;}
+.title-center #project-name.project-title {position:static;transform:none;margin:0;max-width:13vw;background:transparent;border:0;min-width:0;}
+
+#layout-menu-button {display:flex;align-items:center;gap:6px;padding:3px 8px;color:var(--text);background:transparent;}
+#layout-menu-button::before,.layout-controls button::before {content:"";width:16px;height:13px;border:1.5px solid currentColor;border-radius:2px;box-sizing:border-box;}
+#layout-menu-button::before {background:linear-gradient(to right,transparent 29%,currentColor 29% 38%,transparent 38%);}
+#layout-menu {position:fixed;inset:auto;margin:0;min-width:155px;padding:5px;color:var(--text);background:var(--panel);
+ border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 28px #0005;}
+#layout-menu:not(:popover-open) {display:none;}
+#layout-menu:popover-open {display:grid;}
+#layout-menu button {display:flex;align-items:center;gap:10px;border:0;border-radius:4px;padding:7px 10px;background:transparent;text-align:start;font:inherit;}
+#layout-menu button:hover {background:var(--field);}
+#layout-menu button[aria-pressed=true]::after {content:'✓';margin-left:auto;color:var(--accent);}
+#layout-menu [data-region=left]::before {border-left-width:5px;}
+#layout-menu [data-region=right]::before {border-right-width:5px;}
+#layout-menu [data-region=bottom]::before {border-bottom-width:4px;}
+#layout-menu [data-region=focus] {border-top:1px solid var(--line);}
+.editor-shell .document-bar {align-items:center;padding:0 4px;gap:0;overflow:hidden;}
+#document-tabs {align-items:center;gap:0;}
+.editor-shell .document-bar :is(.map-document,.document-tab) {display:flex;align-items:center;gap:7px;
+ height:clamp(29px,2.35rem,39px);margin:0;padding:0 9px;border:0;border-radius:0;
+ border-inline-end:1px solid var(--line);background:transparent;color:var(--muted);min-width:0;}
+.document-bar #world-map-tab {flex:none;}
+.document-bar .document-tab {flex:0 0 auto;}
+.document-bar .document-tab .tab-open {min-height:0;height:100%;line-height:1;background:transparent;}
+.document-bar .close {display:grid;place-items:center;}
+.editor-shell .document-bar :is(.map-document,.document-tab).active {background:var(--panel);color:var(--heading);box-shadow:inset 0 -2px var(--accent);}
+.document-bar #new-region {margin-inline:4px;flex:none;}
+.panel-view-tabs:not([hidden]) {display:flex;align-items:stretch;gap:12px;min-height:34px;flex:none;padding:0 12px;background:var(--chrome);border-bottom:1px solid var(--line);}
+.panel-view-tabs button {border:0;border-radius:0;padding:4px 0;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);background:transparent;}
+.panel-view-tabs button[aria-pressed=true] {box-shadow:inset 0 -2px var(--accent);color:var(--heading);}
+.panel-view-tabs[hidden],.dock-plugin-tabs[hidden]{display:none!important;}
+.panel-view-tabs:not([hidden]){overflow-x:auto;}
+.panel-view-tabs > button{flex:none;}
+.editor-shell .panel-title { min-height:40px; padding-inline:14px; font-weight:650; background:var(--panel); }
+.editor-shell .tree-search { padding:10px; }
+.editor-shell .tree-search input { border-radius:6px; }
+
+.editor-shell .planning-object.selected { box-shadow:inset 3px 0 var(--accent); }
+.editor-shell .viewport-shell { background:var(--background); }
+.viewport-shell .studio-tools { flex:none; padding:4px 8px; background:var(--panel); }
+.studio-tools .tool-rail {display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px;padding:0;background:transparent;border:0}
+.studio-tools .tool-rail>div:not([hidden]) {display:contents}
+.studio-tools .tool-rail button {flex:none}
+.studio-tools .tool-rail button { width:auto; padding:4px 7px; min-height:27px; white-space:nowrap; }
+.studio-tools #focus-tool { margin:0; border-left:1px solid var(--line); border-radius:0; }
+.editor-shell .viewport-bar { border-bottom:1px solid var(--line); }
+.editor-shell .property-section h3 { padding-bottom:6px; margin-bottom:8px; }
+#map-welcome section { padding:clamp(16px,4vw,30px); border-radius:10px; border-top:3px solid var(--accent); }
+#map-welcome section>div { gap:6px; }
+#map-welcome button { display:inline-flex; align-items:center; gap:6px; }
+#map-welcome .icon { width:16px; height:16px; }
+body.fullscreen-preview .studio-tools { display:none; }
+
+@media(max-width:920px){
+ .menu-bar#window-titlebar {gap:4px;}
+
+}
+
+/* Repeated controls share a focus ring and compact type. The canvas keeps its
+   own colors, independent of the chrome and the selected appearance preset. */
+.editor-shell {--quiet-line:color-mix(in srgb,var(--line) 64%,var(--panel));}
+.editor-shell :is(.panel-title,.dock-bar,.viewport-bar,.planning-tools,.project-storage,.viewport-footer) {border-color:var(--quiet-line);}
+.editor-shell :is(.panel-title,.dock-bar) {background:color-mix(in srgb,var(--chrome) 55%,var(--panel));}
+.editor-shell :is(button,summary,[role=treeitem],.splitter):focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+.tree-empty {color:var(--muted);}
+.tree-empty {margin:14px;font-size:.9rem;}
+#planning-tree :is(.planning-object,.planning-layer) {min-height:max(28px,1.9rem);border-radius:4px;margin-inline:4px;}
+#planning-tree .tree-fold {flex:none;width:18px;padding:0;color:var(--muted);font:inherit;}
+#planning-tree .planning-layer {background:transparent;font-weight:600;}
+#planning-tree .planning-layer.selected {color:var(--heading);}
+#planning-tree [aria-level="2"] {padding-inline-start:18px;}
+#planning-tree [aria-level="3"] {padding-inline-start:34px;}
+#planning-tree [aria-current=true] {background:var(--selected);color:var(--heading);}
+.splitter {touch-action:none;}
+.editor-shell .splitter:is(:hover,:focus-visible) {background:var(--accent);}
+#inspector .property-section h3 {margin:0;padding:0;}
+#inspector .property-section h3 button {width:100%;display:flex;align-items:center;justify-content:space-between;
+ padding:3px 0 6px;border:0;background:transparent;color:var(--heading);font:inherit;text-align:start;}
+#inspector .property-section h3 button::after {content:'▾';color:var(--muted);}
+#inspector .section-folded h3 button::after {content:'▸';}
+#inspector .section-folded > :not(h3) {display:none!important;}
+.editor-shell .property-section {border-bottom:1px solid var(--quiet-line);}
+.editor-shell :is(.property-section,.coords) input[type=number] {font-variant-numeric:tabular-nums;}
+.editor-shell .status-bar {font-variant-numeric:tabular-nums;border-top:1px solid var(--quiet-line);}
+
+#planning-tree .planning-object .name {
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;
+ line-height:1.35;padding-block:2px;overflow-wrap:anywhere;
+}
+#planning-tree .planning-object>.eye,#planning-tree .planning-object>.draft-locate {flex:none;}

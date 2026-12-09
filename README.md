@@ -8,6 +8,8 @@
 
 ## 使用方式
 
+**推荐把大部分工具和插件交给 AI 通过 MCP 调用。** 你负责说明目标、选择规划、查看预览和验收结果。地形分析、批量草稿编辑、模板导入、截图核验和方案导出可由 AI 连贯完成。插件安装、模型连接、添加本地素材和视口预览可直接在工坊操作。
+
 打开支持 MCP 的 AI 客户端，例如 Codex，把下面这段话复制发给你的 AI。
 
 ```text
@@ -18,13 +20,16 @@ https://github.com/xuanmomo233/TerraWeave.git
 
 ## 下载
 
-当前桌面版本 [v1.1.1](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.1.1)。
+当前桌面版本 [v1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.2.0)。查看[功能更新、操作步骤和完整插件表](docs/releases/v1.2.0.md)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.1/TerraWeave-1.1.1-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.1.1/TerraWeave-1.1.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-workbench-plugins.zip) | 解压后按需安装各个 `.twplugin.json`。模组适配位于 `mods/` |
 | [Paper 桥接 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar) | 用于向游戏世界应用方案，支持模板实体数据 |
+| [1.12.2 桥接 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
+| [ArcartX 附属 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar) | 配合服务端 ArcartX 部署、撤销静态模型摆件 |
 
 v1.1.1 补齐 Every Compat 的吊扇、单双箱与营火和火把粒子预览，并修复多个联动模块的注册名和材质读取。
 
@@ -54,7 +59,11 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 
 ## 导入模组存档
 
-工坊支持打开含模组方块的 Minecraft Java 版存档，包括 Forge 和 Fabric 世界。从「文件 → 世界存档来源」选择存档，再到「渲染设置 → 打开模组文件夹」，把存档对应版本的模组和依赖 JAR 放进 `assets/mods`，然后点击「扫描并加载模组」。预览使用工坊已支持的方块模型、贴图及专用渲染。模组和依赖由用户自行提供。
+工坊支持打开含模组方块的 Minecraft Java 版存档，包括 Forge 和 Fabric 世界。每个模组的预览适配是单独的工坊插件，从「工具 → 插件 → 从文件安装或更新」选择对应的 `.twplugin.json` 后启用。源码目录下可运行 `npm run build:plugins`（在 `workbench` 内），从 `workbench/plugins/mods` 获取生成的插件包。
+
+从「文件 → 世界存档来源」选择存档。用「视图 → 渲染设置 → 打开模组文件夹」把对应版本的模组和依赖 JAR 放进 `assets/mods`，再点「扫描模组」。查看扫描报告后，在列表启用所需资源并保存。重扫保留已选资源和加载顺序。适配插件在所有工程统一启用，工程分别保存资源加载顺序。Every Compat 的联动方块由 Every Compat 插件处理，联动模组的 JAR 作为依赖读取；要预览联动模组自己的方块，再启用它自己的适配。插件包只包含工坊适配，模组和依赖 JAR 由用户提供。
+
+从 `.schem` 或 `.litematic` 导入带模组方块实体的数据时，可更新到「建筑模板导入」1.2.0，以便使用已启用适配的外观解析。
 
 ### 已验证的模组预览
 
@@ -63,6 +72,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 | 模组 | 已验证的预览内容 |
 | --- | --- |
 | Doday 1.1.2 | 108 个注册方块的代表状态、模型和贴图 |
+| Doomsday Decoration 1.1.2 | 使用 `doomsday_decoration` 命名空间的方块模型与贴图，已用原版 JAR 验证木箱预览 |
 | Supplementaries | 书堆、罐子、笼子、黑板、花箱、路标、挂旗、布告栏、展示架及部分装饰动画。Moonlight、Farmer’s Delight 等联动资源从对应依赖 JAR 读取 |
 | FramedBlocks 9.4.3 | 单双伪装材质、斜面与楼梯、可调厚度和折叠偏移。已检查 206 个注册方块的 908 组状态 |
 | Rechiseled | 方块模型和随邻块变化的 Fusion 连纹贴图 |
@@ -80,7 +90,7 @@ Windows 便携开发包完整解压后，双击第一层的 `织境工坊.exe`�
 - `nfm`、`oreberriesreplanted`、`pokecube_legends`、`premium_wood`、`quark`、`redbits`、`redeco`、`refurbished_furniture`、`regions_unexplored`、`shutter`、`sob`、`storagedelight`、`storagedrawers`、`stylishstiles`
 - `table_top_craft`、`timber_frames`、`tropicraft`、`twigs`、`twilightforest`、`unusual_furniture`、`valhelsia_furniture`、`valhelsia_structures`、`variantvanillablocks`、`vct`、`villagersplus`、`wilderwild`、`woodenhoppers`、`woodster`、`woodworks`、`xercamod`、`youkaishomecoming`
 
-Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta 形状使用 2.0.0 验证。联动方块的注册名和基础模型可在[模块映射](workbench/tools/everycompat-modules.mjs)中查看。
+Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta 形状使用 2.0.0 验证。联动方块的注册名和基础模型可在[模块映射](workbench/plugins-src/mods/everycompat-modules.mjs)中查看。
 
 </details>
 
@@ -92,6 +102,10 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 选择一个模型和动画，填写世界 X、Y、Z、朝向与缩放，然后添加摆件。也可先在三维中选择方块，再用其顶面中心放置模型原点。摆件可以关联规划，随该规划及其图层显隐。模型原文件、贴图副本和摆件保存在工程的 `models` 目录并随工程备份。摆件可用于工坊三维构图和截图。游戏端使用需要匹配的资源包和模型部署。
 
+在三维视口用「选择」工具点中摆件，即可继续拖动移动轴、旋转环和缩放柄。也可在模型库用「在三维定位」找到摆件并编辑。旋转绕竖直轴，缩放保持比例。点「保存」提交调整，或按 Esc 取消。
+
+服务端使用 ArcartX 时，可以在模型库点击「导出 ArcartX 摆件」，把当前世界的静态摆件、Blockbench 模型和贴图打成一个包。安装独立的 TerraWeaveArcartX 附属插件后，AI 可通过 `world_writer` MCP 查找目标世界、批量部署和撤销。玩家用 ArcartX 客户端加载导出包内的配套资源。[安装与导入步骤](workbench/SDK.md#arcartx-静态摆件)
+
 - `workbench/`：桌面端、Codex 工具、Paper 桥接源码与测试。
 - `workbench/project-state/workbench/planning.json`：规划图层、区域多边形、路线、地点和最近 40 步规划撤销。
 - `map-view.json`：上次地图中心、比例和旋转角；`map-cache/`：最多 192 个可重建地形图块。
@@ -101,6 +115,8 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 - `test-server/`：Paper 1.20.1 测试服。Java 1.20.1 客户端连接 `127.0.0.1:25573`。
 
 离线读取器支持 [1.20.1 至 26.3 的 23 个 Java 正式版](workbench/minecraft-version.js)的 Anvil 区块，支持 GZIP、Deflate、无压缩、LZ4 和外置区块。26.3 存档中的紧凑方块调色板会按该版本的默认方块状态解码。实景验收覆盖现有 1.20.1 地图、26.2 出图样例和 26.3 正式版生成的世界。开发工程可通过 `TERRAWEAVE_STATE` 指向独立工程目录。移动程序时保留 `tools` 和 `assets`，并更新本机的 MCP 路径。
+
+也可只读导入 Java 1.12.2 服务器存档。在「文件 → 世界存档来源」选择世界目录或仅含 `.mca` 的目录，选择主世界、下界或末地。工坊把旧版原版方块 ID 与元数据映射为现有模型，用于 Y 0 至 255 的地图和三维预览。旧版模组的自定义数字 ID 会标为未映射。预览使用工坊的现代原版资源，依赖邻块推导的旧版外形可能与游戏中有差异。需要写回服务器时可另装独立桥接。
 
 ## 编辑器操作
 
@@ -140,9 +156,9 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 | 地图选择 / 区域 | V 选择与移动；B 拖框；O 多边形 |
 | 路线 / 地点 / 平移 | 地图中 P / M / H |
 | 选择方块 | 三维中 V，左键点击 |
-| 画笔 / 橡皮 | P / E；画笔左键放置相邻方块，Shift 替换当前方块 |
+| 画笔 / 橡皮 | P / E。左键点击或按住拖动，松手保存整笔。画笔按住 Shift 起笔可替换原方块，一次撤销可撤掉整笔 |
 | 视角 | 右键旋转，中键平移，滚轮缩放；Alt+左键也可旋转 |
-| 聚焦与方向 | F 聚焦；7 俯视，1 北向，3 东向；G 网格 |
+| 聚焦与方向 | F 聚焦当前摆件、方块或选区；7 俯视，1 北向，3 东向；G 网格 |
 | 漫游 | 开启「漫游」后 WASD，空格上升，C 下降，Shift 加速，右键转向 |
 | 保存 | Ctrl+S 保存当前规划或方案属性 |
 | 撤销 / 重做 | Ctrl+Z / Ctrl+Y；地图中处理规划，设计文档中处理草稿 |
@@ -165,13 +181,92 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 工具菜单的「整理未引用缓存」立即执行回收。已保存图片和世界修改历史是工程资产，按实际操作保存。
 
+## 插件
+
+打开「工具 → 插件 → 从文件安装或更新」，可一次选择多个 `.twplugin.json`。按名称或 ID 搜索并筛选状态后，可勾选多个插件一起启停。插件在工坊中安装一次即可供所有工程使用。新安装的插件默认停用，升级保留启用状态。
+
+工坊的共享插件库位于主数据目录的 `plugins/`。首次升级时会合并原工程和已登记工程的安装记录，同一插件保留较高版本，任一工程曾启用的插件会保持启用。AI 模型配置与会话由所有工程共用，模型摆放和草稿保存在各自工程中。工程备份和恢复只处理工程数据。
+
+参阅[完整插件表](docs/releases/v1.2.0.md#插件清单)，内列 6 个功能与示例插件和 26 个独立模组适配的功能、依赖和使用入口。材质包和光影从「视图 → 渲染设置」管理。「顺地势城墙」已退出官方插件清单，历史城墙草稿可继续打开和编辑。
+
+停用或卸载模型库会收起管理入口，已摆放的模型继续出现在场景和截图里。停用或卸载模板导入后，已经导入的方块、容器内容、告示牌文字和盔甲架留在对应草稿里。
+
+### 工程聊天和外部 AI
+
+在「工具 → 插件」安装并启用 [AI 聊天插件](workbench/plugins/ai-chat.twplugin.json)。点「使用」打开聊天，点「设置」直接修改模型连接参数。聊天标签默认位于右栏。在「布局 → 插件面板位置」选择左栏、右栏或底栏，工坊会记住该工程的选择。底栏中的聊天标签与编辑历史、预览图片等记录标签并排。
+
+规划树支持搜索图层、规划和草稿，按方向键浏览，按 Enter 选中规划。图层及含草稿的规划均可点名称前的箭头独立折叠，按工程记住状态；搜索时临时展开匹配分支。分隔条获得焦点后可用方向键调整面板宽高，按住 Shift 加大步长。三维属性可以按组折叠。
+
+视口工具平铺在视口上方，可直接点选；窄窗口会换行。相机移动速度和滚轮灵敏度由所有工程共用，更改后自动保存在工坊主数据目录，重启后继续生效。
+
+聊天输入框上方显示本轮使用的规划或草稿名称。点击规划可在地图中定位，点击草稿可查看差异。阅读历史回复时可以展开工具记录，后续回复会在对话末尾继续更新。
+
+首次打开聊天时，在「模型连接」选择服务商、填写模型 ID 和所需密钥，点「使用此模型」。之后可点聊天顶部的模型名称重新配置。支持 GPT、Gemini、Claude、DeepSeek、通义千问、智谱、Kimi、OpenRouter、Ollama 和自定义服务。服务商、模型、接口地址和手填的 API Key 保存在工坊主数据目录的全局配置文件 `plugins/ai-chat-settings/connection.json`。其中 `key` 是明文，可以直接编辑。留空时可使用服务商环境变量；更换服务商、接口地址或协议时需填写对应密钥。勾选「附当前三维图」会把本次截图发送给选定模型；选择「Agent」后，模型可连续读取当前工程、创建或编辑草稿、预览和导出，工具记录会显示每步结果。选择「聊天」只进行对话。点击「附图」、粘贴图片或拖入输入区均可添加参考图，支持多选和仅发送图片。上传的图片会随消息存入全局会话，可点开查看或再次附加。附件按原文件的格式和分辨率分块传输，缩略图只用于面板预览。模型服务自身的格式、数量与请求大小要求仍然适用。模型需支持所选能力。
+
+聊天面板顶部的「＋」新建会话，点击旁边的会话名称可搜索、切换、重命名或删除会话。所有工程共用一份会话历史，保存在工坊主数据目录的 `plugins/ai-chat-settings/sessions.sqlite`。升级时，每个旧工程的 `ai-chat.json` 中仍保存的对话会各自导入一次。切换工程后可以继续同一会话，消息标明当时的工程，工具操作当前工程。要单独备份全局聊天记录，可以在关闭工坊后复制该数据库。
+
+内置 Agent 会从当前工程的 MCP 工具清单发现已启用的插件工具。启用「建筑模板导入」后，可以提供模板的本地路径、目标草稿和世界坐标，让 Agent 将模板导入草稿。插件停用后，其工具会从 Agent 的工具清单消失。
+
+### Codex 面板
+
+在「工具 → 插件」安装并启用 [Codex 插件](workbench/plugins/codex-workbench.twplugin.json)，点「使用」打开可停靠的 Codex 面板。它启动本机 Codex App Server，沿用本机 Codex 的登录、订阅和用量。未登录时先在 Codex 客户端登录，再点「重新连接」。可执行文件默认从本机查找，也可用 `TERRAWEAVE_CODEX_CLI` 指定路径。
+
+面板读取同一本机 Codex 登录下的会话记录。「当前工程」按工程数据目录匹配，「TerraWeave 工作区」按工坊源码目录及仓库根目录匹配。打开一条历史会话后可继续原线程，新增消息会保存在同一条本机会话中。当前工程的工坊工具在此面板内随会话可用。
+
+右键点击会话标题，或点击会话旁的「⋯」，可置顶、取消置顶、重命名、归档或永久删除本机会话。「归档」可查看并恢复已归档的会话。置顶和上次打开的会话按工程保存在本机。切换会话时，正在执行的任务会在后台继续，状态显示在会话列表里。右键编辑自己发送的消息后会从该处开启新会话，保留原会话和更早的上下文。
+
+输入框支持选模型和推理档位、添加或粘贴图片、在任务运行中补充要求或停止任务。工具调用、任务进度、命令输出和文件差异默认折叠，可逐项展开查看。可右键复制消息或引用，窄面板的表格会按条目排版。Codex 直接通过当前工程的 `map_workbench` MCP 查地图、编辑草稿和调用已启用的插件。需要采用建造规范时，可在任务中让 Codex 使用建造设计插件的指南。服务器写入继续使用独立的 `world_writer`。
+
+在「工具 → 插件」从文件安装并启用一次 [建造设计插件](workbench/plugins/build-design.twplugin.json)。选中规划或打开草稿，在 Agent 输入框的「工作流」中选择「选址分析」「建筑试段」或「草稿验收」，再发送任务。这次请求会带上当前目标、对应的建造规则、Skill 和工具。选中的工作流可在发送前取消，发送后会恢复为普通 Agent 的下一条消息。也可以直接用规划的「推荐建筑落点」或草稿右键菜单的「草稿验收」。点插件的「使用」查看规则、Skill 和参考资料。
+
+需要让某个工程默认采用自定规则时，将[规则内容](workbench/plugins-src/build-design/AGENTS.md)合并到工程的 `AGENTS.md`，并把 [Skill 正文](workbench/plugins-src/build-design/SKILL.md)和[参考资料](workbench/plugins-src/build-design/reference.md)放入同一个 `.agents/skills/terraweave-build-design/` 目录。插件工具也可从外部 MCP 客户端按需调用。
+
+从工程列表选择「打开工程目录」，在该目录放置 `AGENTS.md` 和 `.agents/skills/<技能目录>/SKILL.md`。Agent 每次收到任务时都会读取当前工程的 `AGENTS.md`，查看技能清单，并在任务匹配时读取技能正文及其引用的目录内资料。会话可跨工程查看，Agent 仅使用当前工程的规则、技能和会话上下文。普通聊天模式继续使用全局会话记录。
+
+外部 AI 客户端配置一次 MCP 后，日常使用工坊无需额外连接操作。连接后先调用 `get_working_context` 核对工程、所选规划及草稿修订。多人同时编辑时，给 `edit_draft` 传入 `expected_revision` 检查修订冲突。[客户端配置说明](workbench/SDK.md#配置-codex)
+
+### 开发插件
+
+包清单使用 `schema: 1`。用 `api_version: 1` 声明所需接口版本，省略时沿用版本 1。工坊在安装前校验兼容性。`version` 是插件自己的三段版本号，`id` 在更新时保持一致。插件包支持声明式构件、城墙材质预设和 JavaScript 代码。
+
+代码包使用 `kind: "code"`，`source` 放入导出 `activate(api)` 的单文件 JavaScript 模块。工坊在独立 Worker 中运行代码，代码拥有应用账户的 Node.js 权限，请安装自己信任的包。停用、卸载和更新会注销该实例注册的入口；可导出 `deactivate()` 释放插件资源。核心工具优先，插件工具名应使用独立前缀。
+
+- `api.registerTool(定义, 处理函数)` 注册 MCP 工具。处理函数接收参数和工程上下文，可返回可序列化结果。
+- `api.registerHostRead(定义, 操作名)` 可为插件注册宿主提供的只读分析工具。工坊按已知操作清单执行，操作使用当前工程的数据。
+- `api.registerAgentWorkflow({id,title,requires,readOnly,tools,instructions})` 注册可在 Agent 输入框选择的单次任务。只可引用本插件的工具，工作流提示和工具仅在手动选择的那次 Agent 任务中开放。
+- `api.registerPanel({id,title,html},handle)` 注册可停靠的工程面板。界面通过 `parent.postMessage({type:'tw-panel',id,event},'*')` 请求本插件，宿主用同一请求 ID 返回 `tw-result`。处理函数接收事件和绑定的工程上下文。将需要凭证的网络请求放在插件 Worker 中。 [聊天插件源码](workbench/plugins-src/chat-extension.mjs)
+- 有设置界面的插件可为一个已注册面板声明 `settings: true`。启用后，插件管理窗口会显示「设置」。宿主打开该面板并发送 `{type:'tw-open-settings'}` 消息；面板验证 `event.source === parent` 后打开自己的参数编辑器。参数校验与保存由插件负责。
+- `api.registerImporter(['.twlayout'], 解析函数)` 注册模板格式。解析函数接收 `path`、`origin`、`include_air` 和 `minecraft`，返回 `blocks`、`blockDetails`、`stands` 和 `summary`。工坊验证结果并写入草稿。文件选择器按已启用的导入器显示格式。
+
+可以直接安装[布局示例插件](workbench/plugins/layout-example.twplugin.json)，启用后在草稿中导入[示例布局](workbench/plugins-src/example.twlayout)，也可调用 `layout_example_formats`。修改[入口源码](workbench/plugins-src/layout-example.mjs)和[打包配置](workbench/tools/build-extensions.mjs)里的版本，在 `workbench` 运行 `npm run build:extensions` 生成新包。[模板插件入口](workbench/plugins-src/template-extension.mjs) · [模型库插件入口](workbench/plugins-src/model-library-extension.mjs)
+
+普通草稿的预览、编辑和导出由工坊负责。启用的生成器出现在 MCP 工具清单。先调用生成工具获得检查结果，再使用返回的 `apply_token` 保存草稿。工程、存档或草稿修订变化后需要重新检查。
+
+以下插件在规划首点的地面上放置一个两格石墩。
+
+```json
+{
+  "schema": 1,
+  "id": "stone_pier",
+  "title": "石墩试样",
+  "description": "在规划首点放置石墩",
+  "kind": "stamp",
+  "blocks": [
+    {"x": 0, "y": 0, "z": 0, "state": "minecraft:cobblestone"},
+    {"x": 0, "y": 1, "z": 0, "state": "minecraft:stone_bricks"}
+  ]
+}
+```
+
+城墙预设使用 `kind: "wall"`，用 `palette` 提供 `foundation`、`wall`、`pier`、`coping` 四个方块状态。生成器由工坊执行，插件数据通过普通草稿流转。
+
 ## Codex 接口
 
 `workbench/.codex/config.toml` 配置 `map_workbench`。旧聊天尚未加载工具时，可以在 `workbench` 使用 `node tools/creative-workbench.mjs <工具名> '<JSON参数>'`。
 
 - 总览与导航：`world_map_info`、`world_map_tile`、`world_surface_at`、`open_map`、`browse_world`、`open_plan_detail`。
 - 全景三维：`world_scene_info`、`world_model_tile`、`open_world_scene`、`get_scene_view`、`capture_world_scene`、`inspect_captured_scene`。`get_scene_view` 读取用户当前相机；`capture_world_scene` 未指定角度时保存当前视角。全景及精细窗口截图均支持 `show_invisible` 控制屏障图标。`world_volume_tile` 仅作为粗体块空间分析接口，不用于实景画面。
-- 当前三维视图可用 `set_scene_camera` 设置世界坐标 `position` 和 `target`，并用 `expected_view_id` 校验当前标签。`get_scene_lighting` 可读取光影状态、当前帧分辨率和光影场景准备次数。`set_scene_lighting` 支持 `day_time`、`pack`、`night_vision` 和 `low_power`，其中 `day_time: null` 恢复跟随存档时间。「场景光照 → 低配光影预览」也可以按工程切换。开启后，移动期间复用容量允许的已载入模型，按镜头裁剪不透明地形。停稳后补载附近图块并恢复清晰画面。截图按指定尺寸和光影包的原始阴影分辨率导出。
+- 当前三维视图可用 `set_scene_camera` 设置世界坐标 `position` 和 `target`，并用 `expected_view_id` 校验当前标签。`get_scene_lighting` 可读取当前模式和光影状态。`set_scene_lighting` 支持 `day_time`、`pack`、`night_vision` 和 `low_power`，其中 `day_time: null` 恢复跟随存档时间。「场景光照 → 低配光影（预烘焙）」使用已选光影包，在固定范围内复用它生成的阴影图。更换光影包、时间、地形或移到新的阴影范围时重建。反射等随视角变化的效果仍由光影包绘制，截图保留指定尺寸。
 - `render_settings` 列出安装的材质包和光影包。包文件可共用，启用的材质包顺序和光影包按工程保存。`set_resource_packs` 按从低到高的优先级应用 `pack_order`，空列表恢复原版材质。`set_shader_pack` 选择光影包 ID 或 `off`，`get_render_state` 核对当前工程窗口实际加载的配置。
 - `set_map_view` 立即打开指定中心、缩放、旋转和切片的地图。`set_scene_options` 控制三维预览模式、规划叠加、屏障标识，以及局部窗口的高度范围、网格和选区框。用 `get_scene_view` 读取当前视图选项和局部窗口高度范围。
 - `capture_map`、`capture_world_scene`、`capture_views` 和 `capture_current_view` 均支持 `include_image: false`。PNG 仍保存在工程里，工具只返回文件路径和元数据。
@@ -190,6 +285,8 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 ## 独立写入链路
 
 `map_workbench` 负责读取存档、规划、预览和导出。需要施工时，`world_writer` 把固定修订交给 Paper 上的 TerraWeave 插件。安装 `TerraWeave.jar` 后，将写入 MCP 的 `TERRAWEAVE_WRITE_BRIDGE` 指向目标服的 `plugins/TerraWeave`。写入端按批次保存请求和回执，失败后可用原操作 ID 续接。[插件安装、MCP 配置和撤销指南](workbench/SDK.md#插件与-mcp-使用指南)
+
+Minecraft 1.12.2 有独立的 `TerraWeave-1.12.2.jar`，支持普通原版方块的写入、撤销和重做。使用 `workbench/tools/build-server-legacy.ps1` 构建，并将写入 MCP 指向目标服的 `plugins/TerraWeaveLegacy`。[1.12.2 桥接安装指南](workbench/SDK.md#安装-1122-桥接)
 
 纯 Forge 和 Fabric 的写回由有需要的用户自行实现和验证。可使用导出的方案 JSON，或通过 `TERRAWEAVE_WRITE_BRIDGE` 接入现有文件协议。第三方桥接在该目录写入 `heartbeat.json`，读取 `requests/<UUID>.json`，校验目标世界 UUID、游戏版本和原方块状态后，在 `receipts/<UUID>.json` 返回请求 SHA-256、写入结果及冲突记录。[写入协议实现](workbench/tools/world-writer.mjs)
 

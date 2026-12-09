@@ -3,7 +3,7 @@ import path from 'node:path';
 import {readAnvilChunk,readWorldChunk,stateName} from './world-surface.mjs';
 import {emitterKind} from '../world-particle-emitters.js';
 import {completeAnvilChunk} from '../minecraft-version.js';
-import {capturedMob} from './supplementaries-captive.mjs';
+import {modAdapter} from '../mod-render-adapters.js';
 import {sectionIndices} from './world-volume.mjs';
 
 function numbers(value,length){return Array.isArray(value)&&value.length===length&&value.every(Number.isFinite)?value:null;}
@@ -55,8 +55,9 @@ export function collectCaptives(chunk,result){
  const sections=new Map();
  for(const entity of chunk.block_entities??[]){
   if(result.length>=768)break;
-  if(!/^supplementaries:(?:cage|jar|mob_jar|jar_tinted)$/.test(entity?.id))continue;
-  const {x,y,z}=entity,position=[x,y,z],mob=capturedMob(entity);
+  const adapter=modAdapter(entity?.id);
+  if(!adapter?.captiveKind?.(entity.id))continue;
+  const {x,y,z}=entity,position=[x,y,z],mob=adapter.capturedMob(entity);
   if(!mob||!position.every(Number.isSafeInteger))continue;
   const sectionY=Math.floor(y/16);
   if(!sections.has(sectionY)){
@@ -67,7 +68,7 @@ export function collectCaptives(chunk,result){
   const section=sections.get(sectionY);
   if(!section)continue;
   const state=stateName(section.palette[section.indices[(y&15)*256+(z&15)*16+(x&15)]]);
-  if(!/^supplementaries:(?:cage|jar|mob_jar|jar_tinted)(?:\[|$)/.test(state))continue;
+  if(modAdapter(state)!==adapter||!adapter.captiveKind(state))continue;
   result.push({position,state,mob});
  }
 }

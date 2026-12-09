@@ -2,15 +2,41 @@ import fs from 'node:fs';
 import {copyFile,stat,mkdir,rename,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {createRestoredProject,projectLocations} from './project-catalog.mjs';
+import {createRestoredProject,primaryRoot,projectLocations} from './project-catalog.mjs';
 import {dimensions} from './world-source.mjs';
+import {pluginPackageFolder,pluginPackageStore,pluginReference,pluginReferences} from './plugin-package-store.mjs';
 
 const manifestName='terraweave-backup.json';
-const dataFiles=new Set(['workspace.json','planning.json','current-region.json','map-view.json','editor-state.json','render-settings.json']);
+const dataFiles=new Set(['workspace.json','planning.json','current-region.json','map-view.json','editor-state.json','render-settings.json','ai-chat.json','workbench-plugins.json']);
 const dataFolders=new Set(['regions','snapshots','drafts','history','captures','exports','worlds','models']);
 const authoringFiles=new Set(['generated-construction.json','construction.json','expanded-construction.json']);
 const authoringFolders=new Set(['generated-construction','writer-state']);
 const format='terraweave-project-backup';
+const packages=pluginPackageStore(path.join(primaryRoot,pluginPackageFolder));
+
+function referencedPackages(root){
+ const file=path.join(root,'workbench-plugins.json');
+ if(!fs.existsSync(file))return [];
+ return pluginReferences(JSON.parse(fs.readFileSync(file,'utf8')));
+}
+
+function restorePackages(root,target,records){
+ const expected=referencedPackages(target);
+ const actual=records??[];
+ if(!Array.isArray(actual)||actual.length!==expected.length)throw Error('工程备份的插件包清单不完整');
+ const matches=new Map(actual.map(pluginReference).map(reference=>[reference.id,reference]));
+ const folder=path.join(root,pluginPackageFolder);
+ if(expected.length&&(!fs.lstatSync(folder,{throwIfNoEntry:false})?.isDirectory()))
+  throw Error('工程备份缺少插件包目录');
+ const entries=expected.map(reference=>{
+  const item=matches.get(reference.id);
+  if(item?.sha256!==reference.sha256||item.version!==reference.version)throw Error('工程备份的插件安装记录不符：'+reference.id);
+  const file=path.join(folder,reference.sha256+'.json'),stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!stat?.isFile()||stat.size>1024*1024)throw Error('工程备份缺少有效的插件包：'+reference.id);
+  return {reference,bytes:fs.readFileSync(file)};
+ });
+ for(const {reference,bytes} of entries)packages.importBytes(reference,bytes);
+}
 function portablePath(relative){
  if(typeof relative!=='string')throw Error('备份含无效的工程路径');
  const parts=relative.split('/');
@@ -47,7 +73,7 @@ export async function backupProject(project,directory,worldRecord){
  const parent=fs.realpathSync(directory);
  if(!(await stat(parent)).isDirectory())throw Error('请选择保存备份的文件夹');
  const relative=path.relative(project.root,parent).split(path.sep)[0];
- if(dataFolders.has(relative)||relative==='authoring')throw Error('请选择工程数据文件夹以外的位置来保存备份');
+ if(dataFolders.has(relative)||relative==='authoring'||relative===pluginPackageFolder)throw Error('请选择工程数据文件夹以外的位置来保存备份');
  const name='织境工程备份-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,6);
  const target=path.join(parent,name),stage=target+'.pending';
  await mkdir(stage);
@@ -64,7 +90,10 @@ export async function backupProject(project,directory,worldRecord){
  }
  try{
   const ownership=[...authoringFiles,...authoringFolders].map(name=>'authoring/'+name);
-  for(const relative of [...dataFiles,...dataFolders,...ownership])if(fs.existsSync(path.join(project.root,relative)))await visit(relative);
+  for(const relative of [...dataFiles,...dataFolders,...ownership]){
+   if(relative!=='workbench-plugins.json'&&fs.existsSync(path.join(project.root,relative)))await visit(relative);
+  }
+
   const details=projectLocations(project.id);
   const source=worldRecord?{...worldRecord,directory:details.source_kind==='project-world'
    ?path.relative(project.root,details.directory).split(path.sep).join('/'):worldRecord.directory,owned:details.source_kind==='project-world'}:null;
@@ -75,7 +104,7 @@ export async function backupProject(project,directory,worldRecord){
  }catch(error){await rm(stage,{recursive:true,force:true});throw error;}
 }
 
-export async function restoreProjectBackup(directory){
+export async function restoreProjectBackup(directory,restoreLegacyProfile){
  const root=fs.realpathSync(directory),manifest=path.join(root,manifestName),info=fs.lstatSync(manifest,{throwIfNoEntry:false});
  if(!info?.isFile()||info.size>20_000_000)throw Error('请选择包含 '+manifestName+' 的备份文件夹');
  const data=JSON.parse(fs.readFileSync(manifest,'utf8'));
@@ -108,6 +137,12 @@ export async function restoreProjectBackup(directory){
     link=path.join(...pieces);
    }else if(!path.isAbsolute(directory))throw Error('备份的外部存档路径无效');
    await writeFile(path.join(target,'world-source.json'),JSON.stringify({directory:link,world_uuid,paper_world_uuid,dimension,level_sha256}),{flag:'wx'});
+  }
+  restorePackages(root,target,data.plugin_packages);
+  const legacy=path.join(target,'workbench-plugins.json');
+  if(fs.existsSync(legacy)){
+   restoreLegacyProfile(JSON.parse(fs.readFileSync(legacy,'utf8')));
+   fs.unlinkSync(legacy);
   }
  });
 }

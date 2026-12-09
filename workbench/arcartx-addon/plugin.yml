@@ -1,0 +1,13 @@
+name: TerraWeaveArcartX
+version: 1.1.0
+main: dev.terraweave.arcartx.ArcArtXDecorations
+api-version: '1.20'
+depend: [ArcartX]
+commands:
+  twarcartx:
+    description: 导入或撤销工坊的 ArcartX 静态摆件
+    usage: /twarcartx <import 文件.twax.zip 世界|undo 操作ID|list>
+    permission: terraweave.arcartx.manage
+permissions:
+  terraweave.arcartx.manage:
+    default: op

@@ -1,11 +1,14 @@
 import {openAppearance} from './appearance.js';
-import {mountModelLibrary} from './model-library-ui.js';
 import {invoke} from '@tauri-apps/api/core';
 import {documentKey,openDocument,closeDocument,editorShortcut} from './editor-state.js';
-import {beginWorkbenchView,callWorkbench,invokeProject,workbenchViewEpoch} from './workbench-api.js';
+import {beginWorkbenchView,callWorkbench,invokeProject,readWorkbenchSnapshot,workbenchViewEpoch} from './workbench-api.js';
+import {inVoxelBounds,voxelEditPosition} from './voxel-edit.js';
 import {installDesktopChrome} from './desktop-chrome.js';
+import {panelLayout} from './panel-layout.js';
+import {mountInspectorGroups,mountSplitters} from './studio-interactions.js';
 import {editorPersistence} from './editor-persistence.js';
 import {mountDesignConversion,mountWorldVersionAudit} from './design-conversion-ui.js';
+import {bindContextMenu} from './context-menu.js';
 
 const $=id=>document.getElementById(id),call=callWorkbench;
 const date=s=>new Date(s).toLocaleString('zh-CN',{hour12:false}),icon=name=>'<svg class="icon" aria-hidden="true"><use href="#i-'+name+'"/></svg>';
@@ -29,6 +32,11 @@ export function mountWorkspaceUI(context){
  let historyScope=null,restoringDocument=null;
  const checkedCaptures=new Set();
  const currentDraft=()=>drafts.find(d=>d.id===context.getRegion()?.draft_id);
+ const panelHost=panelLayout({selection:()=>{
+  const plan=macro?.getSelected(),draft=macro?.active?undefined:currentDraft();
+  return {plan_id:plan?.id,plan_name:plan?.name,plan_type:plan?.type,draft_id:draft?.id,draft_label:draft?.label,
+   draft_revision:draft?.revision,view_id:macro?.active?undefined:context.getRegion()?.view_id};
+ },openBottom:name=>dock(name??activeDock??'history'),showMenu:popup,dismissMenu:()=>dismissMenu()});
  function draftEditBlock(r=context.getRegion()){
   if(!r?.draft_id)return '';
   if(!(macro?.isDraftVisible(r.draft_id)??r.design_visible!==false))return '请先显示当前方案再编辑方块';
@@ -36,7 +44,28 @@ export function mountWorkspaceUI(context){
  }
  function usesPlanningHistory(){return macro?.active||historyScope==='plan'||historyScope===null&&activeTool.startsWith('plan-');}
  const say=message=>{$('status').textContent=message;$('status').title=message;};
- const openModels=mountModelLibrary({picked:()=>picked?.coordinate.map((v,i)=>v+(i===1?1:.5)),changed:refresh});
+ let extensions={},templateFormats=[],modelLibrary;
+ async function openModels(){
+  if(!extensions.model_library)return;
+  try{
+   const open=await (modelLibrary??=import('./model-library-ui.js').then(({mountModelLibrary})=>
+    mountModelLibrary({picked:()=>!macro?.active&&picked?.key===activeKey&&picked.snapshot===context.getRegion()?.snapshot_hash?
+     picked.coordinate.map((v,i)=>v+(i===1?1:.5)):undefined,changed:refresh,locate:context.locateModel})));
+   if(extensions.model_library)await open();
+  }catch(error){modelLibrary=undefined;say(String(error));}
+ }
+ function setExtensions(flags,formats){
+  extensions=flags??{model_library:true,building_templates:true};
+  macro?.setBuildDesignEnabled(extensions.build_design);
+  templateFormats=formats??(extensions.building_templates?['.schem','.schematic','.litematic']:[]);
+  $('template-path').placeholder=templateFormats.join(' / ');
+  $('template-open').hidden=!extensions.building_templates;
+  $('template-open').disabled=!extensions.building_templates||busy||!currentDraft()||!!draftEditBlock();
+  if(!extensions.model_library&&$('model-library').open)$('model-library').close();
+  if(!extensions.model_library)context.endModelEdit?.();
+  if(!extensions.building_templates&&$('template-dialog').open)$('template-dialog').close();
+  return context.extensionsChanged?.(extensions);
+ }
  let sessionRestored=false,sessionLoading=false;
  const recovery=editorPersistence(call,say,()=>{
   if(!sessionRestored||sessionLoading)return null;
@@ -46,7 +75,10 @@ export function mountWorkspaceUI(context){
  });
  function formValues(key,values){
   const pending=recovery.fields(key);
-  for(const [id,value] of Object.entries(values))$(id).value=pending[id]??value;
+  for(const [id,value] of Object.entries(values)){
+   const field=$(id),next=String(pending[id]??value??'');
+   if(field.value!==next)field.value=next;
+  }
   return Object.keys(pending).length>0;
  }
  function editorFormKey(r=context.getRegion()){return r?'form:'+documentKey(r):null;}
@@ -118,10 +150,10 @@ export function mountWorkspaceUI(context){
   for(const id of ['layer','layer-number','single-layer','grid','outline'])$(id).disabled=busy||!r||r.panorama;
   $('draft-fill').disabled=busy||!d||!!blocked;
   $('draft-fill').title=blocked;
-  $('template-open').disabled=busy||!d||!!blocked;
+  $('template-open').disabled=!extensions.building_templates||busy||!d||!!blocked;
   if(blocked&&['paint','erase'].includes(activeTool))toolChanged('select');
   document.querySelectorAll('[data-tool="box"],[data-tool="paint"],[data-tool="erase"]').forEach(e=>{
-   e.disabled=!!r?.panorama||!!blocked&&e.dataset.tool!=='box';
+   e.disabled=!r||!!r.panorama||!!blocked&&e.dataset.tool!=='box';
   });
   $('undo-context').disabled=$('undo').disabled=busy||!!blocked||!d?.undo_count;
   $('redo-context').disabled=$('redo').disabled=busy||!!blocked||!d?.redo_count;
@@ -156,8 +188,26 @@ export function mountWorkspaceUI(context){
    return result;
   }catch(e){if(startedFor===workbenchViewEpoch())say(String(e));}finally{setBusy(false);}
  }
+ const activityButton=text('button','工具回执');
+ activityButton.dataset.dock='activity';$('dock-actions').previousElementSibling.append(activityButton);
+ const activityPane=text('div','','dock-content');activityPane.dataset.dockPane='activity';activityPane.hidden=true;
+ document.querySelector('.bottom-dock').append(activityPane);
+ let activityTimer;
+ async function showActivity(){
+  try{
+   if(document.hidden||document.querySelector('.editor-shell').classList.contains('hide-bottom')||
+    document.querySelector('.bottom-dock').classList.contains('plugin-active'))return;
+   const rows=await call('recent_tool_activity');
+   if(activeDock!=='activity')return;
+   activityPane.replaceChildren(...rows.map(r=>text('div',[date(r.time),r.client,r.tool,r.ok?'完成':'失败',r.draft_id,r.revision?'r'+r.revision:'',r.error].filter(Boolean).join(' · '),'history-entry')));
+   if(!rows.length)activityPane.textContent='暂无工具回执';
+  }catch(error){activityPane.textContent=String(error);}
+  finally{if(activeDock==='activity'){clearTimeout(activityTimer);activityTimer=setTimeout(showActivity,2500);}}
+ }
  function dock(name) {
+  clearTimeout(activityTimer);
   activeDock = name;
+  panelHost.rememberDock(name);
   document.querySelector('.center-workspace').classList.toggle('drawer-closed', !name);
   for (const button of document.querySelectorAll('[data-dock]')) {
    const expanded = button.dataset.dock === name;
@@ -171,9 +221,10 @@ export function mountWorkspaceUI(context){
   }
   if (name === 'gallery') showGallery();
   if (name === 'versions') showVersions();
+  if (name === 'activity') void showActivity();
  }
  for (const button of document.querySelectorAll('[data-dock]')) {
-  button.onclick = () => dock(activeDock === button.dataset.dock ? null : button.dataset.dock);
+  button.onclick = () => dock(!panelHost.hasBottomPlugin()&&activeDock === button.dataset.dock ? null : button.dataset.dock);
  }
  dock(null);
  let tabInView;
@@ -196,6 +247,18 @@ export function mountWorkspaceUI(context){
     const close=text('button','','close');
     close.type='button';close.innerHTML=icon('close');
     row.append(tab,close);
+    bindContextMenu(row,popup,()=>{
+     const current=documents.find(item=>item.key===row.dataset.key);
+     if(!current)return [];
+     const index=documents.indexOf(current);
+     async function closeMatching(keys){for(const key of keys)await closeTab(key);}
+     return [
+      {label:'打开此标签',action:()=>activate(current)},
+      {label:'关闭标签',action:()=>closeTab(current.key)},
+      ...(documents.length>1?[{label:'关闭其他标签',action:()=>closeMatching(documents.filter(item=>item!==current).map(item=>item.key))}]:[]),
+      ...(index<documents.length-1?[{label:'关闭右侧标签',action:()=>closeMatching(documents.slice(index+1).map(item=>item.key))}]:[]),
+     ];
+    },{trigger:()=>tab});
    }
    const [tab,close]=row.children;
    row.classList.toggle('active',selected);
@@ -235,6 +298,33 @@ export function mountWorkspaceUI(context){
   documents=documents.map(d=>d.key===key?{...d,camera,view}:d);
  }
  const storedView=r=>documents.find(d=>d.key===documentKey(r));
+ let recoveryTab,reopenAfterRelink;
+ function hideTabRecovery(){recoveryTab=undefined;$('tab-recovery').hidden=true;}
+ $('world-map-tab').addEventListener('click',hideTabRecovery);
+ function showTabRecovery(d,message,{relink=false,rebuild=false}={}){
+  recoveryTab=d.key;
+  $('tab-recovery-title').textContent='无法打开「'+d.label+'」';
+  $('tab-recovery-message').textContent=message;
+  const actions=$('tab-recovery-actions');actions.replaceChildren();
+  const action=(label,fn)=>{
+   const button=text('button',label);button.type='button';
+   button.onclick=async()=>{
+    button.disabled=true;
+    try{await fn();}catch(error){if(recoveryTab===d.key)$('tab-recovery-message').textContent=String(error);}
+    finally{button.disabled=false;}
+   };
+   actions.append(button);
+  };
+  if(relink)action('重新关联存档',()=>openWorldSource({relocate:true,document:d}));
+  else if(rebuild)action('从存档重建工作版本',async()=>{
+   await call('refresh_region',{region_id:d.region.entity_id??d.region.id});
+   hideTabRecovery();
+  });
+  else action('重试打开',()=>activate(d));
+  if(d.region.draft_id&&!relink)action('打开工程目录',()=>openProjectFolder(currentProjectId,'project'));
+  action('关闭标签',async()=>{hideTabRecovery();await closeTab(d.key);});
+  $('tab-recovery').hidden=false;
+ }
  async function restoreSession(activateLast=true){
   if(sessionRestored||sessionLoading)return;
   sessionLoading=true;
@@ -248,7 +338,8 @@ export function mountWorkspaceUI(context){
    renderTabs();
    await refresh();
    if(last&&startedFor===workbenchViewEpoch()&&(!last.region.world_uuid||last.region.world_uuid===currentSource?.world_uuid)&&!busy)await activate(last);
-   else if(last)say('上次的标签已恢复。关联存档后可继续预览。');
+   else if(last&&startedFor===workbenchViewEpoch()&&(!currentSource||currentSource.error||last.region.world_uuid!==currentSource.world_uuid))
+    showTabRecovery(last,currentSource?.error??'请选择此标签所属的存档。',{relink:true});
    if(recovery.hasEdits()&&!last)say('工程中有暂存的属性修改。选中对应对象后可继续编辑。');
   }finally{sessionLoading=false;sessionRestored=true;}
  }
@@ -260,6 +351,7 @@ export function mountWorkspaceUI(context){
   if(openingTab===d.key)return;
   if(!openingTab&&activeKey===d.key&&!macro?.active&&(!d.region.draft_id||drafts.some(item=>item.id===d.region.draft_id)))return;
   rememberView();
+  hideTabRecovery();
   const epoch=beginWorkbenchView(),current=()=>epoch===workbenchViewEpoch();
   openingTab=d.key;
   restoringDocument=d.key;
@@ -298,7 +390,14 @@ export function mountWorkspaceUI(context){
    if(d.region.draft_id&&String(error).includes('草稿已删除或不存在')){
     await draftDeleted(d.region.draft_id);
     say('草稿已不存在，已关闭标签');
-   }else say(String(error));
+   }else{
+    const source=await call('world_source').catch(()=>currentSource);
+    if(!current())return;
+    const relink=!source||!!source.error||!!d.region.world_uuid&&d.region.world_uuid!==source.world_uuid;
+    const snapshotMissing=String(error).includes('区域快照不可用');
+    const rebuild=snapshotMissing&&!d.region.draft_id&&!d.region.panorama&&!d.region.transient;
+    showTabRecovery(d,relink?(source?.error??'请选择此标签所属的存档。'):String(error),{relink,rebuild});
+   }
   }finally{
    if(current()){
     openingTab=undefined;
@@ -348,12 +447,14 @@ export function mountWorkspaceUI(context){
   drafts=drafts.filter(d=>d.id!==id);
   if(activeKey===key)activeKey='';
   if(openingTab===key)cancelTabView();
+  renderTabs();sync();
   if(context.getRegion()?.draft_id===id&&!openingTab){
    picked=null;
-   context.clear();
-   if(!macro?.active)await macro?.open();
+   if(!macro?.active)macro?.returnToMap();
+   context.clear({keepWorld:true,keepLocal:true});
   }
-  renderTabs();sync();
+  macro?.removeDraft(id);
+  void refresh(true).catch(error=>say(String(error)));
   return {draft_id:id,tab_closed:true};
  }
  let namedAction=null;
@@ -389,8 +490,11 @@ export function mountWorkspaceUI(context){
   const {id,label}=draft;
   openNamedAction({action,name:label,kind:'设计方案',deleteLabel:'删除方案',description:'从工坊移除「'+label+'」及其所属方块。可在编辑菜单恢复。',confirm:name=>run(async()=>{
    if(action==='delete'){
+    const epoch=workbenchViewEpoch();
     await call('delete_draft',{draft_id:id});
+    const sameView=epoch===workbenchViewEpoch();
     await draftDeleted(id);
+    if(sameView)say('已删除方案「'+label+'」');
     return {message:'已删除方案「'+label+'」'};
    }
    const updated=await call('update_draft',{draft_id:id,label:name});
@@ -399,7 +503,7 @@ export function mountWorkspaceUI(context){
     await call('preview_draft',{draft_id:id,mode:r.preview_mode??'target',keep_camera:true,reveal_changes:r.reveal_changes});
    }
    return {message:'已重命名为「'+updated.label+'」'};
-  })});
+  },action==='delete'?'正在删除方案「'+label+'」…':'正在保存名称…',action!=='delete')});
  }
  function restoreDeletedDraft(){
   return run(async()=>{
@@ -408,6 +512,7 @@ export function mountWorkspaceUI(context){
   });
  }
  async function closeTab(key){
+  if(recoveryTab===key)hideTabRecovery();
   const position=documents.findIndex(d=>d.key===key);
   const wasActive=(openingTab??activeKey)===key;
   if(openingTab===key)cancelTabView();
@@ -434,8 +539,10 @@ export function mountWorkspaceUI(context){
  function renderHistory(){
   $('history-list').replaceChildren();history.forEach((h,i)=>{const row=document.createElement('div');row.className='history-row'+(selectedHistory===h.id?' selected':'');row.append(text('span',String(i+1)),text('span',h.label,'title'),text('span',h.changed+' 处'),text('span',date(h.created_at),'time'));row.onclick=()=>{selectedHistory=h.id;renderHistory();sync();};$('history-list').append(row);});
  }
- async function refresh(){
-  const data=await call('ui_snapshot'),{drafts:dd,history:hh,captures:cc,status:ss,workspace:ww}=data;
+ async function refresh(fresh=false){
+  const data=await readWorkbenchSnapshot({fresh}),{drafts:dd,history:hh,captures:cc,status:ss,workspace:ww}=data;
+  await setExtensions(data.extensions,data.template_formats);
+  panelHost.sync(data.panels,data.project?.id);
   context.modelsChanged?.(data.models,data.planning);
   drafts=dd;history=hh;captures=cc;if(!history.some(h=>h.id===selectedHistory))selectedHistory=history[0]?.id??'';
   const labels=new Map(dd.map(d=>[d.id,d.label]));
@@ -511,39 +618,108 @@ export function mountWorkspaceUI(context){
   await call('save_workspace');
   return saved;
  }
- async function draftFromView(r,label){
-  const focus=r.bounds.slice(0,3).map((n,i)=>(n+r.bounds[i+3])/2);
-  const args={region_id:r.id,label};
+ async function draftFromView(r,label,{show=true,focus=r.bounds.slice(0,3).map((n,i)=>(n+r.bounds[i+3])/2)}={}){
+  const args={region_id:r.id,label:label.slice(0,120),focus};
   if(r.detail_for_plan_id)Object.assign(args,{plan_id:r.detail_for_plan_id,focus});
   const draft=await call('create_draft',args);
-  await call('preview_draft',{draft_id:draft.id,focus,keep_camera:true});
+  if(show)await call('preview_draft',{draft_id:draft.id,focus,keep_camera:true});
   return draft;
  }
- async function ensureDraft(){const r=context.getRegion();if(!r)throw Error('请先进入三维场景');if(r.draft_id)return currentDraft()??{id:r.draft_id};return draftFromView(r,r.label+' · 编辑方案');}
  async function newDraft(){return run(async()=>{if(macro?.active){const p=macro.getSelected();if(!p)throw Error('请先在地图上选择规划区域');const d=await call('create_draft',{plan_id:p.id,label:p.name+' · 设计'});await call('preview_draft',{draft_id:d.id});return d;}const r=context.getRegion();if(!r)throw Error('请先进入三维场景');return draftFromView(r,r.label+' · 方案 '+(drafts.length+1));});}
  function editedPreviewMode(){return context.getRegion()?.preview_mode==='diff'?'diff':'target';}
  function chooseTool(name){
+  if(['box','paint','erase'].includes(name)&&(!context.getRegion()||macro?.active)){say('请先进入局部三维场景');return;}
   if(context.getRegion()?.panorama&&['box','paint','erase'].includes(name)){say('请双击三维表面进入实机细化，再编辑方块');return;}
   if(['paint','erase'].includes(name)){
    const blocked=draftEditBlock();
    if(blocked){say(blocked);return;}
-   if(!context.getRegion()?.draft_id)return run(async()=>{await ensureDraft();toolChanged(name);return {message:'草稿工具已就绪'};});
   }
   toolChanged(name);
+  if(name==='box')say('范围 · 点击第一个角点');
+  if(name==='paint')say('画笔 · 左键点击或拖动添加方块，按住 Shift 起笔可替换原方块');
+  if(name==='erase')say('橡皮 · 左键点击或拖动擦除方块');
  }
  function choosePlanningTool(name){return macro?.active?macro.chooseTool(name):chooseTool('plan-'+name);}
- function toolChanged(name){if(context.setTool(name)===false)return;activeTool=name;document.querySelectorAll('[data-tool]').forEach(e=>{e.classList.toggle('active',e.dataset.tool===name);e.setAttribute('aria-pressed',String(e.dataset.tool===name));});$('control-hint').textContent={select:'左键选择 · 右键旋转 · 中键平移 · Alt+左键旋转','plan-area':'拖动或点击两个角点 · Enter 保存','plan-polygon':'逐点圈出边界 · Enter 保存','plan-route':'逐点绘制路线 · Enter 保存','plan-marker':'点击定位标记 · Enter 保存',box:'左键选择两个角点 · 右键旋转 · Esc 退出',paint:'左键放置相邻方块 · Shift 替换 · Ctrl+Z 撤销草稿',erase:'左键删除草稿中的方块 · Ctrl+Z 撤销',orbit:'左键或右键旋转 · 中键平移 · 滚轮缩放'}[name];}
+ function toolChanged(name){if(context.setTool(name)===false)return;activeTool=name;document.querySelectorAll('[data-tool]').forEach(e=>{e.classList.toggle('active',e.dataset.tool===name);e.setAttribute('aria-pressed',String(e.dataset.tool===name));});$('control-hint').textContent={select:'左键选择 · 右键旋转 · 中键平移 · Alt+左键旋转','plan-area':'拖动或点击两个角点 · Enter 保存','plan-polygon':'逐点圈出边界 · Enter 保存','plan-route':'逐点绘制路线 · Enter 保存','plan-marker':'点击定位标记 · Enter 保存',box:'左键选择两个角点 · 右键旋转 · Esc 退出',paint:'左键点击或拖动 · Shift 替换 · Ctrl+Z 撤销一笔',erase:'左键点击或拖动擦除 · Ctrl+Z 撤销一笔',orbit:'左键或右键旋转 · 中键平移 · 滚轮缩放'}[name];}
  document.querySelectorAll('[data-tool]').forEach(e=>e.onclick=()=>chooseTool(e.dataset.tool));
- const saveBounds=b=>run(()=>call('set_selection',{region_id:context.getRegion().id,bounds:b,label:$('label').value||'区域'}));
+ const saveBounds=b=>run(async()=>{
+  const epoch=workbenchViewEpoch(),result=await call('set_selection',{region_id:context.getRegion().id,bounds:b,label:$('label').value||'区域'});
+  if(result?.cancelled||epoch!==workbenchViewEpoch())return result;
+  await context.setView({show_selection:true});
+  return {message:'已标记范围 '+b.slice(0,3).map((value,i)=>b[i+3]-value+1).join(' × ')+' 格'};
+ },'正在保存范围…');
  function assertDraftEditable(){const reason=draftEditBlock();if(reason)throw Error(reason);}
- async function editDraft(args,tool='edit_draft'){
+ async function editDraft(args,tool='edit_draft',focus){
   assertDraftEditable();
   const previous=currentDraft()?.revision??context.getRegion()?.draft_revision;
-  const result=await call(tool,{...args,preview:{mode:editedPreviewMode(),keep_camera:true,reveal_changes:context.getRegion()?.reveal_changes}});
+  const result=await call(tool,{...args,preview:{mode:editedPreviewMode(),keep_camera:true,reveal_changes:context.getRegion()?.reveal_changes,focus}});
   if(previous===undefined||result.revision>previous)historyScope='draft';
   return result;
  }
- async function paintAt(hit,erase,replace){return run(async()=>{assertDraftEditable();const d=await ensureDraft(),p=[...hit.coordinate];if(!erase&&!replace&&hit.source!=='construction_grid'){const axis=hit.normal.reduce((best,v,i,a)=>Math.abs(v)>Math.abs(a[best])?i:best,0);p[axis]+=Math.sign(hit.normal[axis]);}return editDraft({draft_id:d.id,blocks:[{x:p[0],y:p[1],z:p[2],state:erase?'minecraft:air':$('block-state').value}]});});}
+ let brushSession;
+ function brushOptions(erase){
+  const region=context.getRegion();
+  if(!region||macro?.active||openingTab){say('请先进入局部三维场景');return;}
+  const blocked=draftEditBlock(region);
+  if(blocked){say(blocked);return;}
+  const epoch=workbenchViewEpoch();
+  if(busy&&brushSession?.epoch!==epoch){say('请等当前操作完成');return;}
+  const state=erase?'minecraft:air':$('block-state').value.trim();
+  if(!state){say('请先选择画笔材质');return;}
+  const freeBounds=region.draft_id?region.sparse_draft:region.transient||region.detail_for_plan_id;
+  return {epoch,erase,state,bounds:freeBounds?null:(currentDraft()?.bounds??region.bounds)};
+ }
+ function paintAt(hit,erase,replace){
+  const brush=brushOptions(erase);
+  if(!brush)return;
+  if(erase&&hit.source==='construction_grid'){say('请点一个要擦除的方块');return;}
+  const point=voxelEditPosition(hit,erase,replace);
+  if(brush.bounds&&!inVoxelBounds(point,brush.bounds)){say('目标方块超出当前范围');return;}
+  return paintStroke(brush,[point]);
+ }
+ function paintStroke(brush,points){
+  const {epoch,state,erase}=brush,region=context.getRegion();
+  if(!points.length||!region||epoch!==workbenchViewEpoch())return;
+  if(busy&&brushSession?.epoch!==epoch){say('请等当前操作完成');return;}
+  const item={points,state,erase},existing=brushSession;
+  const session=existing??{epoch,queue:[],draftId:region.draft_id,revision:currentDraft()?.revision??region.draft_revision??0};
+  const last=session.queue.at(-1);
+  if(points.length===1&&last?.points.length===1&&last.state===state&&last.points[0].every((value,i)=>value===points[0][i]))return;
+  brushSession=session;session.queue.push(item);
+  const feedback=()=>context.showVoxelEdits?.(session.queue.flatMap(({points,erase})=>points.map(point=>({point,erase}))),epoch);
+  feedback();
+  if(existing)return;
+  return run(async()=>{
+   let result,count=0,previewError;
+   try{
+    while(session.queue.length&&epoch===workbenchViewEpoch()){
+     const next=session.queue[0],r=context.getRegion();
+     const focus=next.points.findLast(point=>!inVoxelBounds(point,r.loaded_bounds));
+     if(!session.draftId){
+      const draft=await draftFromView(r,r.label+' · 编辑方案',{show:false,focus:next.points[0]});
+      session.draftId=draft.id;
+      session.revision=draft.revision;
+     }
+     if(epoch!==workbenchViewEpoch())break;
+     const blocks=next.points.map(([x,y,z])=>({x,y,z,state:next.state}));
+     result=await editDraft({draft_id:session.draftId,expected_revision:session.revision,blocks},'edit_draft',focus);
+     if(result.revision>session.revision)count+=result.edited_positions??next.points.length;
+     session.revision=result.revision;
+     previewError=result.preview_error;
+     session.queue.shift();feedback();
+    }
+    if(result)return {...result,message:(count?'已修改 '+count+' 处方块':'目标方块无需修改')+
+     (previewError?' · 草稿已保存，预览刷新失败：'+previewError:'')};
+    return {cancelled:true};
+   }catch(error){
+    if(session.queue.length>1)throw Error(String(error)+' · 还有 '+session.queue.length+' 笔修改未完成');
+    throw error;
+   }finally{
+    brushSession=undefined;session.queue.length=0;feedback();
+    await refresh(true).catch(error=>say(String(error)));
+   }
+  },erase?'正在擦除方块…':'正在保存方块修改…',false);
+ }
  async function undoContext(redo=false){
   if(context.undoSketch?.(redo))return;
   if(usesPlanningHistory())return macro.undo(redo);
@@ -572,18 +748,21 @@ export function mountWorkspaceUI(context){
  $('draft-fill').onclick=()=>run(()=>{const d=currentDraft();if(!d)throw Error('请先创建草稿');return editDraft({draft_id:d.id,fill:{bounds:bounds('d'),state:$('block-state').value}});});
  const templateDialog=$('template-dialog'),templateAxes=['x','y','z'];
  let templateDraft;
- $('template-open').onclick=()=>{
+ function openTemplate(){
   const region=context.getRegion();
+  if(!extensions.building_templates||!region?.draft_id||draftEditBlock(region))return;
   templateDraft=region.draft_id;
   const origin=picked?.key===activeKey&&picked.snapshot===region.snapshot_hash?picked.coordinate:
    region.focus_position??region.loaded_bounds.slice(0,3).map((n,i)=>(n+region.loaded_bounds[i+3])/2);
   templateAxes.forEach((axis,i)=>$('template-'+axis).value=Math.floor(origin[i]));
   $('template-air').checked=false;
   templateDialog.showModal();
- };
+ }
+ $('template-open').onclick=openTemplate;
  $('template-cancel').onclick=()=>templateDialog.close();
  $('template-browse').onclick=async()=>{
-  try{const file=await invoke('pick_design_export',{template:true});if(file)$('template-path').value=file;}
+  if(!templateFormats.length)return;
+  try{const file=await invoke('pick_design_export',{template:true,formats:templateFormats});if(file&&templateDialog.open)$('template-path').value=file;}
   catch(error){say(String(error));}
  };
  $('template-form').onsubmit=event=>{
@@ -626,7 +805,9 @@ export function mountWorkspaceUI(context){
   if(!captures.length)captureMulti=false;
   strip.replaceChildren();
   for(const c of captures){
-   const b=text('button',(c.document_title??'区域预览')+' · '+(c.created_at?new Date(c.created_at).toLocaleTimeString('zh-CN'):c.images.length+' 张'));
+   const b=document.createElement('button');
+   b.append(text('b',c.document_title??'区域预览','capture-name'),text('i',' · ','part-separator'),
+    text('small',c.created_at?new Date(c.created_at).toLocaleTimeString('zh-CN'):c.images.length+' 张','capture-time'));
    b.type='button';b.dataset.captureId=c.capture_id;b.title=b.textContent;
    b.classList.toggle('active',selectedCapture===c.capture_id);
    b.setAttribute('aria-pressed',String(selectedCapture===c.capture_id));
@@ -656,6 +837,7 @@ export function mountWorkspaceUI(context){
   renderCaptureStrip();
  };
  $('capture-folder').onclick=()=>openProjectFolder(currentProjectId,'captures',selectedCapture||undefined);
+ $('capture-retry').onclick=()=>{shownCapture=undefined;void showGallery();};
  $('capture-delete').onclick=()=>{
   const ids=captureMulti?[...checkedCaptures]:[selectedCapture];
   const selected=captures.filter(c=>ids.includes(c.capture_id));
@@ -682,6 +864,7 @@ export function mountWorkspaceUI(context){
   shownCapture=selectedCapture;
   const ticket=++galleryEpoch,c=captures.find(c=>c.capture_id===selectedCapture),gallery=$('gallery'),meta=$('gallery-meta');
   gallery.replaceChildren();
+  $('capture-retry').hidden=true;
   if(!c){meta.textContent='使用相机工具保存预览图片';return;}
   const desc=(c.document_title??'场景')+' · '+c.images.length+' 张'+(c.view?.rotation!==undefined?' · 旋转 '+c.view.rotation+'°':c.view?.min_y!==undefined?' · Y '+c.view.min_y+'–'+c.view.max_y:'');
   meta.textContent=desc+' · 正在载入';
@@ -692,8 +875,12 @@ export function mountWorkspaceUI(context){
     if(ticket!==galleryEpoch)return;
     const b=document.createElement('button'),image=document.createElement('img');
     b.type='button';image.src=url;image.alt=names[img.name]??img.name;
+    await image.decode();
+    if(ticket!==galleryEpoch)return;
     const caption=image.alt+' · '+img.width+'×'+img.height;
-    b.setAttribute('aria-label',caption);b.append(image,text('span',caption));
+    const label=text('span','','capture-caption');
+    label.append(text('b',image.alt,'capture-name'),text('i',' · ','part-separator'),text('small',img.width+'×'+img.height,'capture-size'));
+    b.setAttribute('aria-label',caption);b.title=caption;b.append(image,label);
     b.onclick=()=>{
      $('large-image').src=url;$('large-image').alt=image.alt;
      $('image-dialog').showModal();
@@ -703,7 +890,7 @@ export function mountWorkspaceUI(context){
   }
   if(ticket!==galleryEpoch)return;
   meta.textContent=failed?desc+' · '+failed+' 张读取失败':desc;
-  if(failed)shownCapture=undefined;
+  $('capture-retry').hidden=!failed;
  }
  async function capture({preview=false}={}){
   return run(async()=>{
@@ -723,7 +910,8 @@ export function mountWorkspaceUI(context){
  }
  const captureVisible = capture;
  $('capture').onclick=()=>captureVisible();$('close-image').onclick=()=>$('image-dialog').close();
- for(const name of ['isometric','north','south','east','west','top'])$(name).onclick=()=>context.frame(name);$('focus-tool').onclick=()=>macro?.active?macro.fit():context.frame('isometric');$('axis-x').onclick=()=>context.frame('east');$('axis-y').onclick=()=>context.frame('top');$('axis-z').onclick=()=>context.frame('south');
+ const focusCurrent=()=>macro?.active?macro.fit():context.focus(picked?.key===activeKey&&picked.snapshot===context.getRegion()?.snapshot_hash?picked.coordinate:undefined);
+ for(const name of ['isometric','north','south','east','west','top'])$(name).onclick=()=>context.frame(name);$('focus-tool').onclick=focusCurrent;$('axis-x').onclick=()=>context.frame('east');$('axis-y').onclick=()=>context.frame('top');$('axis-z').onclick=()=>context.frame('south');
  let sliceTimer;const cut=()=>{const r=context.getRegion();if(!r)return;const max_y=Number($('layer').value);$('layer-number').value=max_y;context.setView({min_y:$('single-layer').checked?max_y:r.loaded_bounds[1],max_y,show_selection:$('outline').checked,show_grid:$('grid').checked,show_plans:$('planning-overlay').checked,show_invisible:$('invisible-blocks').checked}).catch(e=>say(String(e)));};
  $('layer').oninput=()=>{$('layer-number').value=$('layer').value;clearTimeout(sliceTimer);sliceTimer=setTimeout(cut,90);};$('layer-number').onchange=()=>{$('layer').value=$('layer-number').value;cut();};for(const id of ['single-layer','outline','grid','planning-overlay','invisible-blocks'])$(id).onchange=cut;
  for(const id of ['label','notes',...Array.from({length:6},(_,i)=>'b'+i)])$(id).oninput=()=>say('属性已修改 · Ctrl+S 保存');
@@ -737,6 +925,8 @@ export function mountWorkspaceUI(context){
  }
  function popup(items,x,y,{trigger=document.activeElement,keyboard=false}={}){
   dismissMenu();
+  items=items.filter((item,index)=>item||index>0&&items[index-1]&&items.slice(index+1).some(Boolean));
+  if(!items.some(Boolean))return;
   menuTrigger=trigger;
   if(trigger?.hasAttribute('aria-haspopup'))trigger.setAttribute('aria-expanded','true');
   const dialogs=[...document.querySelectorAll('dialog:modal')];
@@ -744,7 +934,7 @@ export function mountWorkspaceUI(context){
   menu.replaceChildren();
   menu.setAttribute('role','menu');
   for(const item of items){
-   if(!item){menu.append(document.createElement('hr'));continue;}
+   if(!item){const line=document.createElement('hr');line.setAttribute('role','separator');menu.append(line);continue;}
    const b=document.createElement('button');b.type='button';
    b.setAttribute('role','menuitem');b.disabled=!!item.disabled;
    b.append(text('span',item.label));
@@ -753,9 +943,11 @@ export function mountWorkspaceUI(context){
    menu.append(b);
   }
   menu.hidden=false;
-  menu.style.left=Math.max(0,Math.min(x,window.innerWidth-menu.offsetWidth-8))+'px';
-  menu.style.top=Math.max(0,Math.min(y,window.innerHeight-menu.offsetHeight-8))+'px';
-  if(keyboard)menu.querySelector('button:not(:disabled)')?.focus();
+  menu.scrollTop=0;
+  menu.style.left=Math.max(6,Math.min(x,window.innerWidth-menu.offsetWidth-6))+'px';
+  menu.style.top=Math.max(6,Math.min(y,window.innerHeight-menu.offsetHeight-6))+'px';
+  const first=menu.querySelector('button:not(:disabled)');
+  if(first)first.focus({preventScroll:true});else if(keyboard){menu.tabIndex=-1;menu.focus({preventScroll:true});}
  }
  menu.addEventListener('keydown',event=>{
   if(event.key==='Escape'){
@@ -770,9 +962,9 @@ export function mountWorkspaceUI(context){
   buttons[next]?.focus();
  });
  installDesktopChrome(popup,say);
- function help(){$('shortcut-help').textContent='地图规划\nV 选择与移动　B 框选　O 多边形　P 路线　M 标记　H 平移\n右键拖动旋转，滚轮缩放；双击位置进入三维\n先在光标处核对坐标，拖动控制点调整，Enter 保存，Esc 取消\n选中规划后拖动控制点调整边界；眼睛按钮隐藏／显示\nDelete 删除规划；Ctrl+Z / Ctrl+Y 撤销／重做规划\n\n三维细化\nB 框选规划　O 逐点圈定区域　M 地点标记\n拖动控制点调整，Enter 保存，Esc 取消\n右键旋转，中键平移，滚轮缩放；可输入方位角与俯仰角\n漫游：WASD 移动，空格上升，C 下降，Shift 加速，右键转向\nP 画笔　E 橡皮；左键放置相邻方块，Shift+左键替换\nCtrl+Z / Ctrl+Y 撤销／重做草稿，Ctrl+Enter 导出方案\nF 聚焦　7 俯视　1 北向　3 东向　G 网格\n\nCtrl+S 保存　F5 刷新实机　Ctrl+Shift+P 保存预览图片';$('help-dialog').showModal();}
+ function help(){$('shortcut-help').textContent='地图规划\nV 选择与移动　B 框选　O 多边形　P 路线　M 标记　H 平移\n右键拖动旋转，滚轮缩放；双击位置进入三维\n先在光标处核对坐标，拖动控制点调整，Enter 保存，Esc 取消\n选中规划后拖动控制点调整边界；眼睛按钮隐藏／显示\nDelete 删除规划；Ctrl+Z / Ctrl+Y 撤销／重做规划\n\n三维细化\nB 框选规划　O 逐点圈定区域　M 地点标记\n拖动控制点调整，Enter 保存，Esc 取消\nR 旋转工具，左键或右键拖动；中键平移，滚轮缩放\n漫游：WASD 移动，空格上升，C 下降，Shift 加速，右键转向\nP 画笔　E 橡皮；按住左键拖动，松手保存整笔。画笔按住 Shift 起笔可替换\nCtrl+Z / Ctrl+Y 撤销／重做草稿，Ctrl+Enter 导出方案\nF 聚焦当前摆件、方块或选区　7 俯视　1 北向　3 东向　G 网格\n\nCtrl+S 保存　F5 刷新实机　Ctrl+Shift+P 保存预览图片';$('help-dialog').showModal();}
  $('close-help').onclick=()=>$('help-dialog').close();
- const commands={save:()=>macro?.active?macro.save():run(save),checkpoint:()=>$('checkpoint').click(),undo:()=>undoContext(),redo:()=>undoContext(true),'new-region':()=>choosePlanningTool('area'),close:()=>{const key=openingTab??activeKey;if(!macro?.active&&key)return closeTab(key);},apply:()=>$('apply-draft').onclick(),capture:captureVisible,select:()=>chooseTool('select'),'plan-area':()=>choosePlanningTool('area'),'plan-polygon':()=>choosePlanningTool('polygon'),'plan-route':()=>choosePlanningTool('route'),'plan-marker':()=>choosePlanningTool('marker'),paint:()=>chooseTool('paint'),erase:()=>chooseTool('erase'),orbit:()=>chooseTool('orbit'),focus:()=>macro?.active?macro.fit():context.frame('isometric'),grid:()=>{if(macro?.active)return;$('grid').checked=!$('grid').checked;cut();},top:()=>macro?.active?macro.north():context.frame('top'),north:()=>macro?.active?macro.north():context.frame('north'),east:()=>context.frame('east'),refresh:()=>$('refresh').onclick(),help,'delete-block':()=>{if(picked?.key===activeKey&&picked.snapshot===context.getRegion()?.snapshot_hash)paintAt({coordinate:picked.coordinate,normal:[0,1,0]},true,true);}};
+ const commands={save:()=>macro?.active?macro.save():run(save),checkpoint:()=>$('checkpoint').click(),undo:()=>undoContext(),redo:()=>undoContext(true),'new-region':()=>choosePlanningTool('area'),close:()=>{const key=openingTab??activeKey;if(!macro?.active&&key)return closeTab(key);},apply:()=>$('apply-draft').onclick(),capture:captureVisible,select:()=>chooseTool('select'),'plan-area':()=>choosePlanningTool('area'),'plan-polygon':()=>choosePlanningTool('polygon'),'plan-route':()=>choosePlanningTool('route'),'plan-marker':()=>choosePlanningTool('marker'),paint:()=>chooseTool('paint'),erase:()=>chooseTool('erase'),orbit:()=>chooseTool('orbit'),focus:focusCurrent,grid:()=>{if(macro?.active)return;$('grid').checked=!$('grid').checked;cut();},top:()=>macro?.active?macro.north():context.frame('top'),north:()=>macro?.active?macro.north():context.frame('north'),east:()=>context.frame('east'),refresh:()=>$('refresh').onclick(),help,'delete-block':()=>{if(picked?.key===activeKey&&picked.snapshot===context.getRegion()?.snapshot_hash)paintAt({coordinate:picked.coordinate,normal:[0,1,0]},true,true);}};
  let currentSource=null,currentProjectId='primary',projectBusy=false;
  for(const button of document.querySelectorAll('[data-world-folder-for]')){
   button.onclick=async()=>{
@@ -794,6 +986,10 @@ export function mountWorkspaceUI(context){
  async function openProjectFolder(id,kind,captureId){
   try{await invokeProject('open_project_folder',{id,kind,captureId});}
   catch(error){
+   if(kind==='captures'&&captureId){
+    try{await invokeProject('open_project_folder',{id,kind});say('该组图片目录不可用，已打开工程截图目录。');return;}
+    catch{}
+   }
    if(projectsDialog.open)$('projects-error').textContent=String(error);
    else say(String(error));
   }
@@ -962,12 +1158,13 @@ export function mountWorkspaceUI(context){
    $('projects-error').textContent='工程已保存，可从列表重试打开。'+String(openError);
   }
  };
- async function openWorldSource(){
+ async function openWorldSource({relocate=false,document:openDocument}={}){
   const source=await call('world_source');
+  reopenAfterRelink=openDocument;
   $('world-source-path').value=source?.directory??'';
   $('world-source-dimension').value=source?.dimension??'';
   $('world-source-error').textContent=source?.error??'';
-  $('world-source-relocate').checked=false;
+  $('world-source-relocate').checked=relocate&&!!source?.directory;
   $('world-source-relocate-label').hidden=!source?.directory;
   $('world-source-dialog').showModal();
  }
@@ -1018,6 +1215,8 @@ export function mountWorkspaceUI(context){
    $('world-source-dialog').close();
    await macro.open();
    await refresh();
+   if(reopenAfterRelink&&documents.some(d=>d.key===reopenAfterRelink.key))await activate(reopenAfterRelink);
+   reopenAfterRelink=undefined;
   }catch(error){$('world-source-error').textContent=String(error);say(String(error));}
   finally{setBusy(false);}
  };
@@ -1038,7 +1237,7 @@ export function mountWorkspaceUI(context){
    return {message:'已恢复为新工程「'+project.name+'」'};
   },'正在校验并恢复工程…');
  }
- const menus={file:[['世界存档来源',openWorldSource],['建立区域规划','new-region','Ctrl+N'],['保存工作区','save','Ctrl+S'],['保存检查点','checkpoint','Ctrl+Shift+S'],null,['刷新存档','refresh','F5'],['关闭当前标签页','close','Ctrl+W']],edit:[['撤销当前编辑','undo','Ctrl+Z'],['重做当前编辑','redo','Ctrl+Y'],['恢复最近删除的方案',restoreDeletedDraft],null,['导出方案','apply','Ctrl+Enter']],view:[['聚焦当前规划','focus','F'],['俯视','top','7'],['北向','north','1'],['东向','east','3'],null,['网格开关','grid','G'],['重置布局',()=>{localStorage.removeItem('terraweave-layout');location.reload();}]],tools:[['选择',()=>macro?.active?macro.chooseTool('select'):chooseTool('select'),'V'],['框选规划','plan-area','B'],['多边形规划','plan-polygon','O'],['绘制路线','plan-route'],['地点标记','plan-marker','M'],null,['方块画笔','paint','P'],['方块橡皮','erase','E'],['保存预览图片','capture','Ctrl+Shift+P'],['整理未引用缓存',()=>run(()=>call('compact_storage'))]],help:[['快捷键与操作','help','F1']]};
+ const menus={file:[['世界存档来源',openWorldSource],['建立区域规划','new-region','Ctrl+N'],['保存工作区','save','Ctrl+S'],['保存检查点','checkpoint','Ctrl+Shift+S'],null,['刷新存档','refresh','F5'],['关闭当前标签页','close','Ctrl+W']],edit:[['撤销当前编辑','undo','Ctrl+Z'],['重做当前编辑','redo','Ctrl+Y'],['恢复最近删除的方案',restoreDeletedDraft],null,['导出方案','apply','Ctrl+Enter']],view:[['聚焦','focus','F'],['俯视','top','7'],['北向','north','1'],['东向','east','3'],null,['网格开关','grid','G'],['重置布局',()=>{localStorage.removeItem('terraweave-layout');location.reload();}]],tools:[['选择',()=>macro?.active?macro.chooseTool('select'):chooseTool('select'),'V'],['框选规划','plan-area','B'],['多边形规划','plan-polygon','O'],['绘制路线','plan-route'],['地点标记','plan-marker','M'],null,['方块画笔','paint','P'],['方块橡皮','erase','E'],['保存预览图片','capture','Ctrl+Shift+P'],['整理未引用缓存',()=>run(()=>call('compact_storage'))]],help:[['快捷键与操作','help','F1']]};
  menus.file.unshift(['切换工程',openProjects],['新建工程',()=>openProjectForm()],
   ['在新工程打开存档',()=>openProjectForm('save')],['转换地图建筑版本',openDesignConversion],
   ['检查世界存档版本差异',openWorldVersionAudit],
@@ -1048,18 +1247,52 @@ export function mountWorkspaceUI(context){
   ['打开存档目录',()=>openProjectFolder(currentProjectId,'save')],
   ['打开预览图片目录',()=>openProjectFolder(currentProjectId,'captures')],
   ['备份当前工程',backupCurrentProject],['恢复工程备份',restoreBackup],null,['模型库',openModels],['新建世界',openNewWorld]);
+ let pluginWorkspace;
+ const openPlugins=async()=>{
+  try{
+    const open=await (pluginWorkspace??=import('./plugin-workspace.js').then(({mountPluginWorkspace})=>
+    mountPluginWorkspace({selectedPlan:()=>macro?.getSelected(),currentDraft,showMenu:popup,
+     copyText:value=>invoke('workbench_clipboard',{text:value}),extensionsChanged:async(flags,formats,panels,renderChanged)=>{
+     panelHost.sync(panels,currentProjectId);await setExtensions(flags,formats);
+     if(renderChanged)await context.renderPluginsChanged?.();
+    },openPanel:(plugin,intent)=>panelHost.open(plugin,intent),
+     openFeature:id=>({model_library:openModels,building_templates:openTemplate,mod_render:context.openRenderSettings})[id]?.(),
+     locateIssue:async([x,y,z])=>{
+      try{
+       if(!macro.active)await macro.resumeMap();
+       macro.locate({x,z,height:y??null,blockY:y??null},true);
+       say('已定位阻挡点 · X '+x+' / Z '+z);
+      }catch(error){say(String(error));}
+     },
+     openDraft:result=>run(async()=>{
+     historyScope='draft';
+     await call('preview_draft',{draft_id:result.draft_id,focus:result.focus,mode:'diff',reveal_changes:true});
+     return {message:'已保存生成草稿 r'+result.draft_revision+' · 保留手改 '+result.manual_conflicts.count+' 格'};
+    },'正在打开生成草稿…')})));
+   await open();
+  }catch(error){pluginWorkspace=undefined;say(String(error));}
+ };
+ menus.tools.unshift(['插件',openPlugins],null);
  menus.view.unshift(['全屏预览',toggleFullscreen,'F11'],['新建三维视图',newPanorama]);
  menus.view.push(['外观与主题',openAppearance],['渲染设置',context.openRenderSettings]);
+ function menuItems(group){
+  const buttons={undo:'undo-context',redo:'redo-context',apply:'apply-draft',checkpoint:'checkpoint',capture:'capture',refresh:'refresh'};
+  return menus[group].filter(item=>item?.[1]!==openModels||extensions.model_library).map(item=>item?{
+   label:item[0],key:item[2],disabled:item[1]==='close'&&(macro?.active||!activeKey)||
+    !!$(buttons[item[1]])?.disabled||macro?.active&&['paint','erase','east','grid'].includes(item[1]),
+   action:typeof item[1]==='function'?item[1]:commands[item[1]]
+  }:null);
+ }
+
+
+ mountInspectorGroups();
  document.querySelectorAll('[data-menu]').forEach(button=>{
   button.setAttribute('aria-haspopup','menu');
   button.setAttribute('aria-expanded','false');
   function open(event,keyboard){
    event.stopPropagation();
    const rect=button.getBoundingClientRect();
-   popup(menus[button.dataset.menu].map(item=>item?{
-    label:item[0],key:item[2],disabled:item[1]==='close'&&(macro?.active||!activeKey),
-    action:typeof item[1]==='function'?item[1]:commands[item[1]]
-   }:null),rect.left,rect.bottom,{trigger:button,keyboard});
+   popup(menuItems(button.dataset.menu),rect.left,rect.bottom,{trigger:button,keyboard});
   }
   button.onpointerdown=event=>{
    if(event.button!==0)return;
@@ -1073,6 +1306,8 @@ export function mountWorkspaceUI(context){
   };
  });
  document.addEventListener('pointerdown',e=>{if(!e.target.closest('#menu-popup')&&!e.target.closest('[data-menu]'))dismissMenu();});
+ window.addEventListener('resize',()=>dismissMenu());
+ document.addEventListener('wheel',e=>{if(!menu.hidden&&!menu.contains(e.target))dismissMenu();},{capture:true,passive:true});
  document.addEventListener('keydown',e=>{if(e.defaultPrevented)return;if(e.key==='Escape'){if(!menu.hidden){e.preventDefault();dismissMenu(true);}return;}if(!menu.hidden)return;if(document.querySelector('dialog[open]'))return;if(openingTab&&!(e.key.toLowerCase()==='w'&&(e.ctrlKey||e.metaKey)))return;const editing=!!e.target.closest('input,textarea,select,[contenteditable=true]');if(macro?.active&&!editing&&!e.ctrlKey&&!e.metaKey){const keys={v:'select',b:'area',o:'polygon',p:'route',m:'marker',h:'pan'};if(keys[e.key.toLowerCase()]){e.preventDefault();macro.chooseTool(keys[e.key.toLowerCase()]);return;}if(e.key==='Delete'){e.preventDefault();macro.deleteSelected();return;}if(e.key.toLowerCase()==='f'){macro.fit();return;}if(e.key==='7'||e.key==='1'){macro.north();return;}}const key=editorShortcut(e,editing);if(key&&commands[key]){e.preventDefault();if(macro?.active&&key==='new-region')macro.chooseTool('area');else if(key==='capture')captureVisible();else if(macro?.active&&key==='save')macro.save();else commands[key]();}});
  $('enter-3d').onclick = () => {
   if (!macro?.active) return;
@@ -1082,11 +1317,10 @@ export function mountWorkspaceUI(context){
  document.querySelector('[data-mode="live"]').onclick = () => {
   if (macro && !macro.active) macro.resumeMap().catch(e => say(String(e)));
  };
- try{const layout=JSON.parse(localStorage.getItem('terraweave-layout')??'{}');for(const name of ['left','right','bottom'])if(Number.isFinite(layout[name]))document.documentElement.style.setProperty('--'+name,layout[name]+'px');}catch{}
- document.querySelectorAll('[data-resize]').forEach(e=>e.onpointerdown=event=>{event.preventDefault();const name=e.dataset.resize,start=name==='bottom'?event.clientY:event.clientX,initial=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--'+name));document.body.classList.add('resizing');const move=ev=>{const delta=(name==='bottom'?ev.clientY:ev.clientX)-start,size=Math.max(name==='bottom'?100:170,Math.min(name==='bottom'?360:420,initial+(name==='left'?delta:-delta)));document.documentElement.style.setProperty('--'+name,size+'px');};const up=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);document.body.classList.remove('resizing');const layout={};for(const key of ['left','right','bottom'])layout[key]=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--'+key));localStorage.setItem('terraweave-layout',JSON.stringify(layout));};document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);});
+ mountSplitters();
  function planningHistory(state){$('history-list').replaceChildren();for(const entry of [...(state.history??[])].reverse()){const row=document.createElement('div');row.className='history-row';row.append(text('span',String(entry.id+1)),text('span',entry.label,'title'),text('span','规划'),text('span',entry.at?date(entry.at):'','time'));$('history-list').append(row);}$('history-info').textContent='地图规划 · 可撤销 '+state.undo_count+' / 可重做 '+state.redo_count;$('undo').disabled=busy||!state.undo_count;$('redo').disabled=busy||!state.redo_count;$('undo-context').disabled=busy||!state.undo_count;$('redo-context').disabled=busy||!state.redo_count;$('undo').textContent='撤销规划';$('redo').textContent='重做规划';$('undo-context').title='撤销规划';$('redo-context').title='重做规划';}
  refresh().then(()=>{if(!context.getRegion())say('准备就绪 · 在地图总览中选区规划');}).catch(e=>say(String(e)));
- return {capture,get busy(){return busy||sessionLoading||!!openingTab;},get loadingDocument(){return !!openingTab;},cancelTabView,requestedRegion:()=>documents.find(d=>d.key===openingTab)?.region,recovery,restoreSession,formValues,setRegion,draftDeleted,openDraftAction,openNamedAction,rememberView,storedView,restoringView(r){return restoringDocument===documentKey(r)?storedView(r):null;},refresh:()=>refresh().catch(e=>say(String(e))),showMenu:popup,say,saveBounds,paintAt,toolChanged,run,planningHistory,usePlanningHistory(){historyScope='plan';},bindMap(map){macro=map;},updateDraftSummary(draft){drafts=drafts.map(d=>d.id===draft.id&&d.revision<=draft.revision?draft:d);sync();},mapActive(){renderTabs();sync();},markDone(){},picked(p,state,appearance){picked={coordinate:p,key:activeKey,snapshot:context.getRegion()?.snapshot_hash};fields('d',[...p,...p]);const details=appearance?.kind==='container'
+ return {capture,get painting(){return !!brushSession;},get modelEditingEnabled(){return !!extensions.model_library;},get busy(){return busy||sessionLoading||!!openingTab;},get loadingDocument(){return !!openingTab;},cancelTabView,requestedRegion:()=>documents.find(d=>d.key===openingTab)?.region,recovery,restoreSession,formValues,setRegion,draftDeleted,openDraftAction,openNamedAction,rememberView,storedView,restoringView(r){return restoringDocument===documentKey(r)?storedView(r):null;},refresh:()=>refresh().catch(e=>say(String(e))),showMenu:popup,copyText:value=>invoke('workbench_clipboard',{text:value}),say,saveBounds,brushOptions,paintStroke,toolChanged,run,planningHistory,usePlanningHistory(){historyScope='plan';},bindMap(map){macro=map;},updateDraftSummary(draft){drafts=drafts.map(d=>d.id===draft.id&&d.revision<=draft.revision?draft:d);sync();},mapActive(active){if(active){context.endModelEdit?.();context.cancelVoxelStroke?.();}renderTabs();sync();},markDone(){},picked(p,state,appearance){picked={coordinate:p,key:activeKey,snapshot:context.getRegion()?.snapshot_hash};fields('d',[...p,...p]);const details=appearance?.kind==='container'
   ?[appearance.name,...(appearance.loot_pending?['战利品尚未生成']:[]),...appearance.slots.map(s=>'格 '+(s.slot+1)+' · '+s.item+' × '+s.count)].filter(Boolean):[];
   $('picked-block').textContent=[p.join(', '),state,...details].join('\n');$('coordinate-status').textContent=p.join(' / ');},stats(n){$('render-stats').textContent=n.toLocaleString()+' 方块';},setViewFields(view){$('layer').value=view.max_y;$('layer-number').value=view.max_y;$('single-layer').checked=view.min_y===view.max_y;$('outline').checked=view.show_selection;$('grid').checked=view.show_grid??false;$('planning-overlay').checked=view.show_plans??false;$('invisible-blocks').checked=view.show_invisible??false;document.querySelectorAll('[data-display-mode]').forEach(e=>e.classList.toggle('active',e.dataset.displayMode===(view.display_mode??'scene')));if(sessionRestored&&!sessionLoading)recovery.schedule();},setLimits(value){$('limits').textContent=value;}};
 }

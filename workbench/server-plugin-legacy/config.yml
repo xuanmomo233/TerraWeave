@@ -1,0 +1,2 @@
+# Empty selects the first loaded world. Use its exact Bukkit name for a separate dimension.
+world: ''

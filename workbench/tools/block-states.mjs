@@ -5,7 +5,7 @@ import {assetRoots} from './render-packs.mjs';
 import {resourcePath} from './resource-location.mjs';
 import {baselineMinecraft,supportedMinecraft} from '../minecraft-version.js';
 import {blockRules26_3} from './anvil-block-palette.mjs';
-import {everyCompatWood} from './everycompat-assets.mjs';
+import {modAdapter} from '../mod-render-adapters.js';
 
 const assets=path.join(PROJECT,'assets');
 let registry;
@@ -45,10 +45,12 @@ function modelStateRules(version,name,older){
 export function normalizeBlockState(value,version=baselineMinecraft){
  const mod=/^([a-z0-9_.-]+):([a-z0-9_./-]+)(?:\[([a-z0-9_.,=-]+)\])?$/.exec(value);
  if(mod&&mod[1]!=='minecraft'){
-  const relative=resourcePath('blockstates',mod[1]+':'+mod[2],'.json');
-  const roots=assetRoots(assets,ROOT),wood=everyCompatWood(mod[1]+':'+mod[2]);
+  const id=mod[1]+':'+mod[2],adapter=modAdapter(id);
+  if(!adapter)throw Error('未启用模组适配：'+mod[1]);
+  const relative=resourcePath('blockstates',id,'.json');
+  const roots=assetRoots(assets,ROOT);
   const exists=relative=>roots.some(root=>fs.statSync(path.join(root,relative),{throwIfNoEntry:false})?.isFile());
-  const template=wood?.candidates.some(id=>exists(resourcePath('blockstates',id,'.json')));
+  const template=adapter.stateAlternatives?.(id)?.some(candidate=>exists(resourcePath('blockstates',candidate,'.json')));
   if(!exists(relative)&&!template)throw Error('当前工程未启用模组方块资源 '+mod[1]+':'+mod[2]);
   const properties=new Map();
   for(const entry of mod[3]?.split(',')??[]){

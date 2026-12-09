@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>建造设计指南</title>
+<style>
+:root {
+  color-scheme: dark;
+  --panel: #23262d;
+  --chrome: #1b1e24;
+  --field: #2b2f38;
+  --text: #e2e4ea;
+  --heading: #f4f5f8;
+  --muted: #b0b5c2;
+  --accent: #aab9fa;
+  --line: #424751;
+  --selected: #363e56;
+  font: 14px/1.58 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+  margin: 0;
+  background: var(--panel);
+  color: var(--text);
+}
+.guide-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-inline: .5rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+}
+.guide-tabs button {
+  min-width: 0;
+  min-height: 2.45rem;
+  padding: .3rem .18rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .88rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.guide-tabs button:hover { background: var(--field); color: var(--heading); }
+.guide-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--heading); }
+.guide-tabs button:focus-visible, .guide-content:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.guide-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) var(--panel);
+}
+article {
+  width: min(100%, 66ch);
+  margin-inline: auto;
+  padding: .95rem clamp(.75rem, 4vw, 1.4rem) 1.25rem;
+  overflow-wrap: anywhere;
+}
+h1, h2 { color: var(--heading); line-height: 1.3; font-weight: 600; }
+h1 { margin: 0 0 .65rem; font-size: 1.17rem; }
+h2 { margin: 1rem 0 .35rem; font-size: .98rem; }
+p, ol, ul { margin: 0 0 .65rem; }
+p:last-child, ol:last-child, ul:last-child { margin-bottom: 0; }
+ol, ul { padding-inline-start: 1.45em; }
+li { padding-inline-start: .16em; }
+li + li { margin-block-start: .5rem; }
+li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+strong { color: var(--heading); font-weight: 600; }
+code { padding: .06em .24em; border-radius: 3px; background: var(--field); font: .9em Consolas, monospace; }
+pre { white-space: pre-wrap; }
+a { color: var(--accent); text-underline-offset: .18em; }
+a:hover { color: var(--heading); }
+::selection { color: var(--heading); background: var(--selected); }
+</style>
+</head>
+<body>
+<div class="guide-tabs" role="tablist" aria-label="建造设计指南">
+  <button type="button" id="tab-rules" role="tab" aria-selected="true" aria-controls="rules" title="AGENTS.md">规则</button>
+  <button type="button" id="tab-skill" role="tab" aria-selected="false" aria-controls="skill" tabindex="-1" title="SKILL.md">Skill</button>
+  <button type="button" id="tab-reference" role="tab" aria-selected="false" aria-controls="reference" tabindex="-1" title="reference.md">验收参考</button>
+</div>
+<section class="guide-content" id="rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0"><article data-context-copy="section"><!-- GUIDE_RULES --></article></section>
+<section class="guide-content" id="skill" role="tabpanel" aria-labelledby="tab-skill" tabindex="0" hidden><article data-context-copy="section"><!-- GUIDE_SKILL --></article></section>
+<section class="guide-content" id="reference" role="tabpanel" aria-labelledby="tab-reference" tabindex="0" hidden><article data-context-copy="section"><!-- GUIDE_REFERENCE --></article></section>
+<script>
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+
+function showTab(active, focus = false) {
+  for (const tab of tabs) {
+    const selected = tab === active;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
+  if (focus) active.focus();
+}
+
+for (const tab of tabs) {
+  tab.addEventListener('click', () => showTab(tab));
+  tab.addEventListener('keydown', event => {
+    const index = tabs.indexOf(tab);
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showTab(tabs[next], true);
+  });
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href="#reference"]');
+  if (!link) return;
+  event.preventDefault();
+  showTab(document.getElementById('tab-reference'), true);
+});
+
+window.addEventListener('message', ({source, data}) => {
+  if (source !== parent || data?.type !== 'tw-theme') return;
+  const root = document.documentElement;
+  for (const name of ['panel', 'chrome', 'field', 'text', 'heading', 'muted', 'accent', 'line', 'selected']) {
+    const color = data.colors?.[name];
+    if (typeof color === 'string' && CSS.supports('color', color)) root.style.setProperty('--' + name, color);
+  }
+  if (/^\d+(\.\d+)?px$/.test(data.fontSize)) root.style.fontSize = data.fontSize;
+  if (['light', 'dark'].includes(data.colorScheme)) root.style.colorScheme = data.colorScheme;
+});
+</script>
+</body>
+</html>

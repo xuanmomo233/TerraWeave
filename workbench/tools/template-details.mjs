@@ -30,7 +30,7 @@ export function templateDetails(compounds,dataVersion){
    const name=state?.split('[')[0];
    const raw=record.Data??record;
    const id=namespaced(record.Id??raw.id);
-   if(name?.startsWith('supplementaries:')&&id?.startsWith('supplementaries:')){
+   if(id&&name?.includes(':')&&!name.startsWith('minecraft:')&&name.split(':')[0]===id.split(':')[0]){
     const appearance=blockEntityAppearance({...raw,id});
     return appearance?{appearance}:undefined;
    }

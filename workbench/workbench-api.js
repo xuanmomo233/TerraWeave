@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 const writes=new Set(['create_layer','update_layer','delete_layer','save_plan','delete_plan','select_plan','undo_plan','redo_plan','save_map_view','save_workspace','update_draft','delete_draft','restore_draft',
- 'import_bbmodel','save_model_placement','delete_model_placement','delete_bbmodel','load_mod_assets']);
+ 'import_bbmodel','save_model_placement','delete_model_placement','delete_bbmodel','load_mod_assets',
+ 'save_navigation_preference','install_workbench_plugin','install_workbench_plugins','set_workbench_plugin_enabled','set_workbench_plugins_enabled','uninstall_workbench_plugin']);
 let mutation=Promise.resolve(),snapshot=null;
 let viewEpoch='initial';
 export function beginWorkbenchView(){viewEpoch=crypto.randomUUID();return viewEpoch;}
@@ -29,6 +30,8 @@ export function callWorkbench(tool,args={}){
  if(tool==='ui_snapshot')return readWorkbenchSnapshot();
  const issuedFor=viewEpoch;
  const run=()=>invokeProject('workbench_call',{tool,args,viewEpoch:issuedFor});
- if(writes.has(tool)){const next=mutation.then(run);mutation=next.catch(()=>{});return next;}
+ if(writes.has(tool)||tool.startsWith('plugin_generate_')&&args.apply_token){
+  const next=mutation.then(run);mutation=next.catch(()=>{});return next;
+ }
  return run();
 }

@@ -1,0 +1,131 @@
+#workbench-plugins {
+ --plugin-inset: clamp(12px, 2.5vw, 20px);
+ width: min(736px, calc(100vw - 28px));
+ min-width: 0;
+ max-width: none;
+ max-height: calc(100dvh - 28px);
+ padding: 0;
+ overflow: hidden;
+ scrollbar-gutter: auto;
+ container-type: inline-size;
+}
+#workbench-plugins[open] {
+ display: grid;
+ grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.plugin-header { padding: .9rem var(--plugin-inset) 0; border-bottom: 1px solid var(--line); }
+#workbench-plugins h2 { margin: 0 0 .65rem; font-size: 1.15rem; }
+#workbench-plugins h3 { margin: 0 0 .7rem; }
+.plugin-filters { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: .55rem; }
+.plugin-filters :is(input,select) { min-width: 0; min-height: 2rem; }
+#workbench-plugins .plugin-filters input { padding-inline: .55rem; }
+#workbench-plugins .plugin-filters input::placeholder { color: var(--muted); opacity: 1; }
+#workbench-plugins .plugin-filters select { max-width: 40vw; padding: 0 .35rem; }
+.plugin-selection {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ flex-wrap: wrap;
+ gap: .25rem .6rem;
+ min-height: 2.5rem;
+ padding-block: .25rem;
+}
+#workbench-plugins .plugin-select-all {
+ display: inline-flex;
+ align-items: center;
+ gap: .55rem;
+ min-height: 1.8rem;
+ margin: 0;
+ font-size: .83rem;
+ color: var(--muted);
+}
+.plugin-select-all:has(input:not(:disabled)) { cursor: pointer; }
+.plugin-batch { font-size: .83rem; }
+.plugin-batch span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.plugin-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.plugin-scroll > * { margin-inline: var(--plugin-inset); }
+
+#workbench-plugins .plugin-row {
+ display: grid;
+ grid-template-columns: 1rem minmax(0, 1fr) max-content;
+ align-items: center;
+ gap: .35rem .55rem;
+ padding: .8rem 0;
+ border-bottom: 1px solid var(--surface-rule, var(--line));
+}
+#workbench-plugins .plugin-row:last-child { border-bottom: 0; }
+.plugin-pick { align-self: start; justify-self: start; margin-top: .13rem !important; }
+.plugin-info { min-width: 0; line-height: 1.4; }
+.plugin-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: .12rem .45rem; }
+.plugin-title { font-size: .92rem; font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.plugin-version { font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.plugin-info p { margin: .2rem 0 0; color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+.plugin-empty { margin: 1rem 0; color: var(--muted); font-size: .9rem; }
+
+#workbench-plugins .plugin-row-actions {
+ display: grid;
+ grid-template-columns: 3.25em 5.2em 3.25em 3.25em;
+ justify-content: end;
+ justify-self: end;
+ align-items: stretch;
+ gap: .25rem;
+ font-size: .84rem;
+}
+.plugin-row-actions > button { grid-row: 1; min-width: 0; }
+.plugin-settings { grid-column: 1; }
+.plugin-open { grid-column: 2; }
+.plugin-toggle { grid-column: 3; }
+.plugin-remove { grid-column: 4; }
+
+.plugin-editor:not(:empty) { padding: .8rem 0 .4rem; border-top: 1px solid var(--line); }
+.plugin-editor label {
+ display: inline-flex;
+ align-items: center;
+ gap: 8px;
+ margin: 0 16px 12px 0;
+}
+.plugin-editor input { width: 72px; }
+#workbench-plugins .wall-scope {display:grid;grid-template-columns:max-content minmax(0,170px);gap:10px;justify-content:start;}
+.wall-parameters {margin-top:12px;padding-block:8px;border-top:1px solid var(--line);}
+.wall-parameters summary {cursor:pointer;color:var(--heading);}
+.wall-parameter-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 12px;margin:10px 0 2px;}
+#workbench-plugins .wall-parameter-grid label {display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:8px;margin:0;}
+.plugin-results:has(.plugin-result-row) {padding:0;list-style:none;}
+.plugin-result-row {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);}
+.plugin-result-row button {border:1px solid var(--line);background:var(--field);color:var(--text);}
+.plugin-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#workbench-plugins .plugin-actions button { background:var(--command-face);color:var(--heading);border:1px solid var(--command-edge);border-radius:5px;padding:6px 10px;box-shadow:var(--lift); }
+#workbench-plugins :is(.plugin-row-actions,.plugin-footer-actions,.plugin-batch) button {
+ min-height: 1.9rem;
+ padding: .22rem .48rem;
+ border-color: var(--line);
+ border-radius: 5px;
+ background: var(--field);
+ box-shadow: none;
+ font-weight: 400;
+}
+#workbench-plugins .plugin-row-actions > button { padding-inline: .15em; white-space: normal; }
+#workbench-plugins .plugin-actions .plugin-open,
+#workbench-plugins .plugin-actions .plugin-install {color:var(--accent);background:var(--selected);border-color:color-mix(in srgb,var(--accent) 52%,var(--line));}
+#workbench-plugins .plugin-actions .plugin-remove {box-shadow:none;color:var(--muted);background:transparent;border-color:transparent;}
+#workbench-plugins .plugin-actions button:hover:not(:disabled) {background:var(--command-hover);color:var(--heading);}
+#workbench-plugins .plugin-actions button:disabled { opacity: .55; }
+.plugin-results { overflow-wrap: anywhere; }
+.plugin-results:empty { display: none; }
+.plugin-footer { padding: .65rem var(--plugin-inset); border-top: 1px solid var(--line); }
+#workbench-plugins .plugin-footer-actions { justify-content: space-between; font-size: .87rem; }
+.plugin-close { margin-inline-start: auto; }
+.plugin-status { margin: 0 0 .45rem; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.plugin-status:empty { display: none; }
+
+@container (max-width: 33rem) {
+ #workbench-plugins .plugin-row { grid-template-columns: 1rem minmax(0, 1fr); }
+ #workbench-plugins .plugin-row-actions { grid-column: 2; padding-top: .15rem; }
+}
+@container (max-width: 21rem) {
+ #workbench-plugins .plugin-row-actions {
+  width: 100%;
+  grid-template-columns: minmax(0, 3.25em) minmax(0, 5.2em) minmax(0, 3.25em) minmax(0, 3.25em);
+ }
+ #workbench-plugins .plugin-row-actions > button { overflow-wrap: anywhere; }
+}

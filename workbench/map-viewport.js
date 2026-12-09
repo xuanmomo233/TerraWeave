@@ -28,7 +28,11 @@ export class MapViewport{
    this.userMoved = true;
    this.view.rotation = ((this.view.rotation + dx * .4) % 360 + 360) % 360;
    this.request(); this.draw(); this.notify();
-  });
+  },{onRightClick:(x,y)=>{
+   if(this.sketch.active||this.capturing)return;
+   const point=this.world({clientX:x,clientY:y});
+   this.events.contextMenu?.(point,this.pick(point),x,y);
+  }});
   canvas.addEventListener('contextmenu',e=>e.preventDefault());canvas.addEventListener('pointerdown',e=>this.down(e));canvas.addEventListener('pointermove',e=>this.move(e));canvas.addEventListener('pointerup',e=>this.up(e));canvas.addEventListener('pointercancel',()=>this.cancelDrag());canvas.addEventListener('lostpointercapture',()=>this.cancelDrag());window.addEventListener('blur',()=>this.cancelDrag());canvas.addEventListener('dblclick',e=>this.double(e));canvas.addEventListener('wheel',e=>this.wheel(e),{passive:false});
   canvas.addEventListener('pointerleave',()=>{this.sketch.hover(null);this.drawSketch();});
  }
@@ -36,7 +40,7 @@ export class MapViewport{
   if(!this.active)return false;
   const r=this.canvas.parentElement.getBoundingClientRect();
   if(!r.width||!r.height)return false;
-  const width=Math.max(1,Math.floor(r.width)),height=Math.max(1,Math.floor(r.height)),d=Math.min(devicePixelRatio,2);
+  const width=Math.max(1,Math.floor(r.width)),height=Math.max(1,Math.floor(r.height)),d=devicePixelRatio;
   const pixelsX=Math.floor(width*d),pixelsY=Math.floor(height*d);
   if(this.width===width&&this.height===height&&this.canvas.width===pixelsX&&this.canvas.height===pixelsY)return false;
   this.width=width;this.height=height;this.canvas.width=pixelsX;this.canvas.height=pixelsY;
@@ -128,15 +132,26 @@ export class MapViewport{
   this.saveTimer=undefined;
   return this.events.saveView?.({...this.view});
  }
- visibleKeys(){if(!this.info)return[];const corners=[[0,0],[this.width,0],[this.width,this.height],[0,this.height]].map(p=>screenToMap(p,this.view,this.width,this.height)),xs=corners.map(p=>p[0]),zs=corners.map(p=>p[1]),level=clamp(Math.floor(Math.log2(this.view.scale))+1,0,10),span=64*2**level,b=this.info.bounds;if(!b)return[];const list=[];
+ visibleKeys(){
+  const bounds=this.info?.bounds;if(!bounds)return [];
+  const corners=[[0,0],[this.width,0],[this.width,this.height],[0,this.height]]
+   .map(p=>screenToMap(p,this.view,this.width,this.height));
+  const xs=corners.map(p=>p[0]),zs=corners.map(p=>p[1]);
+  const left=Math.max(Math.min(...xs),bounds[0]),right=Math.min(Math.max(...xs),bounds[2]);
+  const top=Math.max(Math.min(...zs),bounds[1]),bottom=Math.min(Math.max(...zs),bounds[3]);
+  if(left>right||top>bottom)return [];
+  let level=clamp(Math.floor(Math.log2(this.view.scale)),0,10),span=64*2**level;
+  const cell=n=>Math.floor(n/span);
+  while(level<10&&(cell(right)-cell(left)+1)*(cell(bottom)-cell(top)+1)>256){level++;span*=2;}
+  const list=[];
   const slice_y=this.view.slice_y??undefined;
-  for(let z=Math.floor(Math.max(Math.min(...zs),b[1])/span);z<=Math.floor(Math.min(Math.max(...zs),b[3])/span);z++)for(let x=Math.floor(Math.max(Math.min(...xs),b[0])/span);x<=Math.floor(Math.min(Math.max(...xs),b[2])/span);x++){
+  for(let z=cell(top);z<=cell(bottom);z++)for(let x=cell(left);x<=cell(right);x++){
    const base=[this.info.revision,slice_y??'surface',level,x,z].join(':');
    const tile=level+':'+x+','+z,visible=tileVisibility(this.info,tile);
    const projection=this.info.visibility_map_tiles?{visibility_key:visible}:{visibility_revision:visible};
    list.push({x,z,level,slice_y,world_revision:this.info.revision,projection,key:base+':'+visible,previous:base+':'+tileVisibility(this.previousTerrain,tile)});
   }
-  return list.sort((a,b)=>Math.hypot((a.x+.5)*span-this.view.x,(a.z+.5)*span-this.view.z)-Math.hypot((b.x+.5)*span-this.view.x,(b.z+.5)*span-this.view.z)).slice(0,256);
+  return list.sort((a,b)=>Math.hypot((a.x+.5)*span-this.view.x,(a.z+.5)*span-this.view.z)-Math.hypot((b.x+.5)*span-this.view.x,(b.z+.5)*span-this.view.z));
  }
  request(){
   if(!this.active)return;
@@ -180,11 +195,20 @@ export class MapViewport{
   }
  }
  fitContent(){const b=[Infinity,Infinity,-Infinity,-Infinity];let count=0;for(const tile of [...this.wanted].map(key=>this.tiles.get(key)).filter(Boolean))for(let i=0;i<tile.data.heights.length;i++)if(tile.data.heights[i]!==null){const x=tile.data.bounds[0]+i%64*tile.data.step,z=tile.data.bounds[1]+Math.floor(i/64)*tile.data.step;b[0]=Math.min(b[0],x);b[1]=Math.min(b[1],z);b[2]=Math.max(b[2],x+tile.data.step);b[3]=Math.max(b[3],z+tile.data.step);count++;}if(count){const padding=Math.max(80,(b[2]-b[0])*.12,(b[3]-b[1])*.12);this.fit([b[0]-padding,b[1]-padding,b[2]+padding,b[3]+padding]);}}
- image(tile){const canvas=document.createElement('canvas');canvas.width=canvas.height=tile.size;const data=new Uint8ClampedArray(tile.size*tile.size*4);for(let i=0;i<tile.colors.length;i++){const color=tile.colors[i],known=tile.availability?.[i]??(tile.heights[i]===null?0:2);if(!known)continue;const y=tile.heights[i],left=tile.heights[i%tile.size?i-1:i],up=tile.heights[i>=tile.size?i-tile.size:i],shade=y===null?1:clamp(1+(y-(left??y))*.018+(y-(up??y))*.018,.55,1.3);data[i*4]=known===1?24:Math.min(255,(color>>16&255)*shade);data[i*4+1]=known===1?32:Math.min(255,(color>>8&255)*shade);data[i*4+2]=known===1?42:Math.min(255,(color&255)*shade);data[i*4+3]=255;}canvas.getContext('2d').putImageData(new ImageData(data,tile.size,tile.size),0,0);return canvas;}
+ image(tile){const canvas=document.createElement('canvas');canvas.width=canvas.height=tile.size;const data=new Uint8ClampedArray(tile.size*tile.size*4);for(let i=0;i<tile.colors.length;i++){const color=tile.colors[i],known=tile.availability?.[i]??(tile.heights[i]===null?0:2);if(!known)continue;const y=tile.heights[i],left=tile.heights[i%tile.size?i-1:i],up=tile.heights[i>=tile.size?i-tile.size:i],shade=y===null?1:clamp(1+(y-(left??y))*.018+(y-(up??y))*.018,.55,1.3);data[i*4]=known===1?24:Math.min(255,(color>>16&255)*shade);data[i*4+1]=known===1?32:Math.min(255,(color>>8&255)*shade);data[i*4+2]=known===1?42:Math.min(255,(color&255)*shade);data[i*4+3]=tile.coverage?.[i]??255;}canvas.getContext('2d').putImageData(new ImageData(data,tile.size,tile.size),0,0);return canvas;}
  draw(capture=false){const c=this.ctx,w=this.width,h=this.height;if(!this.active||!w||!h)return;c.save();c.setTransform(this.canvas.width/w,0,0,this.canvas.height/h,0,0);c.clearRect(0,0,w,h);const theme=capture?null:this.appearance;c.fillStyle=theme?.background??'#1a2532';c.fillRect(0,0,w,h);
   c.strokeStyle='#263342';c.lineWidth=1;for(let x=-h;x<w+h;x+=22){c.beginPath();c.moveTo(x,0);c.lineTo(x+h,h);c.stroke();}
-  c.save();c.translate(w/2,h/2);c.rotate(this.view.rotation*Math.PI/180);c.scale(1/this.view.scale,1/this.view.scale);c.translate(-this.view.x,-this.view.z);c.imageSmoothingEnabled=false;
-  for(const t of this.visibleKeys()){const tile=this.tiles.get(t.key)??(!capture?this.tiles.get(t.previous):null);if(tile){const b=tile.data.bounds;c.drawImage(tile.image,b[0],b[1],b[2]-b[0],b[3]-b[1]);}}
+  c.save();c.translate(w/2,h/2);c.rotate(this.view.rotation*Math.PI/180);c.scale(1/this.view.scale,1/this.view.scale);c.translate(-this.view.x,-this.view.z);c.imageSmoothingQuality='medium';
+  const pixelsPerBlock=this.canvas.width/(w*this.view.scale);
+  const angled=Math.abs(Math.sin(this.view.rotation*Math.PI/90))>1e-6;
+  for(const t of this.visibleKeys()){
+   const tile=this.tiles.get(t.key)??(!capture?this.tiles.get(t.previous):null);
+   if(!tile)continue;
+   const pixelsPerTexel=tile.data.step*pixelsPerBlock;
+   c.imageSmoothingEnabled=pixelsPerTexel<1||(angled&&pixelsPerTexel<2);
+   const b=tile.data.bounds;
+   c.drawImage(tile.image,b[0],b[1],b[2]-b[0],b[3]-b[1]);
+  }
   c.restore();
   for(const p of this.planning?.objects??[]){const layer=this.planning.layers.find(l=>l.id===p.layer_id);if(p.visible===false||layer?.visible===false)continue;const points=p.points.map(point=>mapToScreen(point,this.view,w,h)),selected=p.id===this.planning.selected_id;
    c.beginPath();points.forEach((point,i)=>i?c.lineTo(...point):c.moveTo(...point));if(p.type==='area')c.closePath();c.strokeStyle=selected?'#e6f2ff':p.color;c.lineWidth=p.type==='route'?Math.max(2,p.width/this.view.scale):selected?2.5:1.5;if(p.type==='area'){c.fillStyle=p.color+'30';c.fill();}if(p.type==='marker'){c.fillStyle=p.color;c.arc(points[0][0],points[0][1],6,0,Math.PI*2);c.fill();}c.stroke();

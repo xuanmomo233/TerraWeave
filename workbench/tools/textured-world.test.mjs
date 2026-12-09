@@ -2,9 +2,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {test} from 'node:test';
 import * as THREE from 'three';
-import {TexturedWorld} from '../textured-world.js';
+import {TexturedWorld,preparedModelParts} from '../textured-world.js';
+import {modelPartsCache} from '../model-parts-cache.js';
 import {OfflineIrisView,irisTerrainBatches} from '../offline-iris-view.js';
-import {applySceneLighting,clockLabel,effectiveDayTime,nightVisionFill,readPreviewLighting,savePreviewLighting} from '../scene-lighting.js';
+import {applySceneLighting,changePreviewLighting,clockLabel,effectiveDayTime,nightVisionFill,previewLightingMode,readPreviewLighting,savePreviewLighting} from '../scene-lighting.js';
+
+test('selecting a shader pack leaves baked mode and changes to time do not change the mode',()=>{
+ const baked={pack:true,low_power:true,manual:null};
+ assert.equal(previewLightingMode(baked),'baked');
+ assert.equal(previewLightingMode(changePreviewLighting(baked,{manual:6000})),'baked');
+ assert.equal(previewLightingMode(changePreviewLighting(baked,{pack:true})),'pack');
+ assert.equal(previewLightingMode(changePreviewLighting(baked,{pack:false})),'workbench');
+ assert.equal(previewLightingMode(changePreviewLighting(baked,{pack:true,low_power:true})),'baked');
+});
 import {sortTransparentFaces,sortTransparentInstances,sortTransparentScene} from '../transparent-sort.js';
 import {LegacyFluidFog,legacyOverworldAtmosphere} from '../vanilla-atmosphere.js';
 import {cameraMedium} from './fluid-shape.mjs';
@@ -17,13 +27,26 @@ import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {cellsInChunk,makeIndex,patchLocalIndex} from '../chunk-index.js';
 import {affectedChunkColumns,snapshotDelta} from '../snapshot-delta.js';
 import {resourcePath} from './resource-location.mjs';
-import {drawSavedMap} from '../notice-board.js';
-import {buildCaptiveMob} from '../supplementaries-creatures.js';
+import {drawSavedMap} from '../plugins-src/mods/notice-board.js';
+import {buildCaptiveMob} from '../plugins-src/mods/supplementaries-creatures.js';
 import {animatedDecorationMesh,placeDecoration} from '../decoration-motion.js';
 import {connectingNeighbors} from './connecting-neighbors.mjs';
-import {recolorWoodPixels} from '../wood-palette.js';
-import {everyCompatWood} from './everycompat-assets.mjs';
+import {recolorWoodPixels} from '../plugins-src/mods/wood-palette.js';
+import {everyCompatWood} from '../plugins-src/mods/everycompat-assets.mjs';
 import {emitterKind} from '../world-particle-emitters.js';
+import {replaceModAdapters} from '../mod-render-adapters.js';
+import {hooks as supplementaries} from '../plugins-src/mods/supplementaries.js';
+import {hooks as supplementariesData} from '../plugins-src/mods/supplementaries-server.mjs';
+import {hooks as framedblocks} from '../plugins-src/mods/framedblocks.js';
+import {hooks as framedblocksData} from '../plugins-src/mods/framedblocks-server.mjs';
+import {hooks as rechiseled} from '../plugins-src/mods/rechiseled.js';
+import {hooks as everycomp} from '../plugins-src/mods/every-compat.js';
+import {hooks as refurbished} from '../plugins-src/mods/refurbished-furniture.js';
+
+const modAdapters=Object.entries({supplementaries:{...supplementaries,...supplementariesData},
+ framedblocks:{...framedblocks,...framedblocksData},rechiseled,everycomp,refurbished_furniture:refurbished,furniture:{}})
+ .map(([namespace,hooks])=>({namespaces:[namespace],hooks}));
+replaceModAdapters(modAdapters);
 
 test('Fusion texture UVs follow saved neighbor states and preserve legacy full atlas proportions',async()=>{
  const id='rechiseled:test_connecting';
@@ -664,10 +687,51 @@ test('render capacity uses independent CPU and GPU limits and a conservative fal
  assert.equal(chooseRenderCapacity({},powerful),powerful);
 });
 class Harness extends TexturedWorld{
- constructor(call,material=new THREE.MeshBasicMaterial()){super(new THREE.Scene(),call,async()=>[{geometry:new THREE.BoxGeometry(),material}]);this.createdAtlases=[];this.createdGroups=[];}
+ constructor(call,material=new THREE.MeshBasicMaterial()){super(new THREE.Scene(),call,modelPartsCache(async()=>[{geometry:new THREE.BoxGeometry(),material}]));this.createdAtlases=[];this.createdGroups=[];}
  createAtlas(materials){const texture=new THREE.Texture(),rects=new Map(materials.filter(m=>m.map).map(m=>[m.map,{}])),atlas={texture,rects};this.createdAtlases.push(atlas);return atlas;}
  bake(data,origin,resources){const group=new THREE.Group();group.userData={tile:data,origin};const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());group.add(mesh);this.createdGroups.push(group);(resources?.lookups??this.lookups).set(data.x+','+data.z,new Map([[0,'minecraft:stone']]));return group;}
 }
+test('the compiled-model cache deduplicates requests and evicts by geometry bytes',async()=>{
+ const calls=[];
+ const geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(3),3));
+ const cache=modelPartsCache(async state=>{calls.push(state);return [{geometry}];},{maxEntries:10,maxBytes:24});
+ const [first,second]=await Promise.all([cache.get('a'),cache.get('a')]);
+ assert.equal(first,second);
+ await cache.get('b');
+ await cache.get('a');
+ await cache.get('c');
+ await cache.get('a');
+ await cache.get('b');
+ assert.deepEqual(calls,['a','b','c','b']);
+});
+
+test('clearing a world drops its tile caches without invalidating a frozen capture',async()=>{
+ const world=new Harness(async()=>tile);
+ await world.initialize(info('a'));
+ world.enabled=true;
+ await world.update(0,0,10,[0,0,0],null);
+ const capture=new Harness(async()=>{throw Error('the capture should reuse the tile');});
+ capture.reuseCaptureTiles(world,'a');
+ const resident=world.meshes.get('0,0').userData.tile;
+ world.clear();
+ assert.equal(world.cache.size,0);
+ const prepared=await capture.prepareTile(await capture.tile({key:'0,0',x:0,z:0}));
+ assert.equal(prepared.tile,resident);
+ assert.ok(preparedModelParts(prepared.tile.groups[0]).length);
+ capture.clear();
+});
+
+test('a tile read started before clear cannot repopulate the tile cache',async()=>{
+ const gate=deferred(),world=new Harness(()=>gate.promise);
+ await world.initialize(info('a'));
+ const pending=world.tile({key:'0,0',x:0,z:0});
+ world.clear();
+ gate.resolve(tile);
+ await pending;
+ assert.equal(world.cache.size,0);
+ assert.equal(world.pendingTiles.size,0);
+});
 test('cancel while textures load cannot create an orphan atlas or resurrect cleared geometry',async()=>{
  const gate=deferred(),waiting=deferred(),texture=new THREE.Texture();Object.defineProperty(texture.userData,'ready',{get(){waiting.resolve();return gate.promise;}});const world=new Harness(async()=>tile,new THREE.MeshBasicMaterial({map:texture}));await world.initialize(info('a'));world.enabled=true;const loading=world.update(0,0,10,[0,0,0],null);await waiting.promise;world.clear();world.enabled=false;gate.resolve();await loading;assert.equal(world.createdAtlases.length,0);assert.equal(world.atlas,null);assert.equal(world.meshes.size,0);assert.equal(world.lookups.size,0);
 });
@@ -735,10 +799,10 @@ test('model preparation and revisiting vertex-budget candidates reuse cached wor
  let variants=0,parts=0;
  const world=new Harness(async(name,{x,z})=>({...tile,x,z}));
  world.chooseVariants=async(state,items)=>{variants++;return [{items}];};
- world.parts=async()=>{
+ world.parts=modelPartsCache(async()=>{
   parts++;started.resolve();await gate.promise;
   return [{geometry:new THREE.BoxGeometry(),material:new THREE.MeshBasicMaterial()}];
- };
+ });
  const left={intersectsBox:box=>box.min.x===0},right={intersectsBox:box=>box.min.x===32};
  const update=frustum=>world.update(0,0,1,[0,0,0],null,[0,0,0],undefined,frustum,17);
  await world.initialize({revision:'same',occupied_chunks:[[0,0],[2,0]]});world.enabled=true;

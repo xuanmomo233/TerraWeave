@@ -78,7 +78,7 @@ public final class TerraWeave extends JavaPlugin {
     private JsonObject snapshot(int[] b) {return snapshot(b,false);}
     private JsonObject snapshot(int[] b,boolean generatedOnly) {
         JsonObject r=identity(), blocks=new JsonObject(); JsonArray blockEntities=new JsonArray();
-        Set<String> unknown=new HashSet<>(),checked=new HashSet<>();
+        Set<String> unknown=new HashSet<>();
         if(generatedOnly)for(int z=Math.floorDiv(b[2],16);z<=Math.floorDiv(b[5],16);z++)for(int x=Math.floorDiv(b[0],16);x<=Math.floorDiv(b[3],16);x++)if(!world.isChunkGenerated(x,z))unknown.add(x+","+z);
         r.addProperty("schema",1); r.addProperty("uuid",world.getUID().toString()); r.add("bounds",gson.toJsonTree(b));
         for(int y=b[1];y<=b[4];y++) for(int z=b[2];z<=b[5];z++) for(int x=b[0];x<=b[3];x++) {

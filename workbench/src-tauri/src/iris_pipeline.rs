@@ -32,6 +32,10 @@ pub struct DrawFrame {
     pub shadow_view: Matrix,
     pub shadow_rotation: Matrix,
     pub shadow_projection: Matrix,
+    pub shadow_rotation_inverse: Option<Matrix>,
+    pub shadow_projection_inverse: Option<Matrix>,
+    #[serde(default)]
+    pub baked_shadow: bool,
     pub camera: [f32; 3],
     pub sun: [f32; 3],
     pub up: [f32; 3],
@@ -59,6 +63,8 @@ pub struct DrawFrame {
     #[serde(default)]
     pub moving_preview: bool,
     #[serde(default)]
+    pub spatial_antialias: bool,
+    #[serde(default)]
     pub placement_transforms: Vec<Matrix>,
     #[serde(default)]
     pub atlas_update: Option<String>,
@@ -69,8 +75,7 @@ pub struct DrawFrame {
 }
 impl DrawFrame {
     fn validate(&self) -> Result<(), String> {
-        if !(1..=1920).contains(&self.width)
-            || !(1..=1920).contains(&self.height)
+        if self.width <= 0 || self.height <= 0
             || !(0.001..self.far).contains(&self.near)
             || !self.far.is_finite()
             || !(1..=16).contains(&self.samples)
@@ -87,7 +92,9 @@ impl DrawFrame {
             &self.shadow_rotation,
             &self.shadow_projection,
         ]
-        .iter()
+        .into_iter()
+        .chain(self.shadow_rotation_inverse.as_ref())
+        .chain(self.shadow_projection_inverse.as_ref())
         .flat_map(|m| m.iter())
         .any(|v| !v.is_finite())
         {
@@ -111,6 +118,8 @@ impl DrawFrame {
         moved < 64. && turned < 0.5 && self.eye_in_water == previous.eye_in_water
             && self.night_vision == previous.night_vision
             && self.moving_preview == previous.moving_preview
+            && self.baked_shadow == previous.baked_shadow
+            && self.width == previous.width && self.height == previous.height
     }
 }
 
@@ -236,7 +245,7 @@ fn buffer_texture(width: i32, height: i32, format: u32, depth: bool) -> Texture 
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
     }
-    Texture(id)
+    Texture(id, width)
 }
 
 fn depth_sampler(compare: bool) -> u32 {
@@ -464,6 +473,29 @@ struct ShadowTargets {
     color: Texture,
     depth: [Texture; 2],
 }
+#[derive(PartialEq)]
+struct ShadowBake {
+    view: Matrix,
+    projection: Matrix,
+    day_time: i32,
+    moon_phase: u8,
+    rain: f32,
+    thunder: f32,
+    night_vision: bool,
+}
+impl ShadowBake {
+    fn for_frame(frame: &DrawFrame) -> Option<Self> {
+        (frame.baked_shadow && !frame.moving_preview).then_some(Self {
+            view: frame.shadow_view,
+            projection: frame.shadow_projection,
+            day_time: frame.day_time,
+            moon_phase: frame.moon_phase,
+            rain: frame.rain,
+            thunder: frame.thunder,
+            night_vision: frame.night_vision,
+        })
+    }
+}
 impl ShadowTargets {
     fn new(size: i32) -> Self {
         Self {
@@ -480,14 +512,20 @@ struct Resources {
     noise: Texture,
     shadows: ShadowTargets,
     preview_shadows: Option<ShadowTargets>,
+    shadow_bake: Option<ShadowBake>,
+    shadow_bakes: u64,
     neutral: Texture,
     lightmap: Option<Texture>,
     lightmap_input: Option<LegacyLightmap>,
     lighting: Option<ShaderLighting>,
     torch: TorchFlicker,
     textures: Vec<Texture>,
+    water_noise: Texture,
+    water_custom_noise: Vec<Option<Texture>>,
     buffers: Option<Buffers>,
     motion_buffers: Option<Buffers>,
+    antialias_buffers: Option<Buffers>,
+    resolved_screen: Option<(i32, i32, Texture)>,
     previous: Option<DrawFrame>,
     sequence: u64,
 }
@@ -496,24 +534,39 @@ impl Resources {
         self.scene = scene;
         self.previous = None;
         self.sequence = 0;
+        self.shadow_bake = None;
     }
     fn new(pack: Pack, scene: Scene) -> Result<Self,String> {
         let (shadow, noise) = (pack.shadow_size, pack.noise_size);
         let textures=pack.textures.iter().map(|entry|Texture::png(&entry.png)).collect::<Result<_,_>>()?;
+        let water_noise = noise_texture(noise);
+        water_noise.mip_linear();
+        let water_custom_noise = pack.textures.iter().map(|entry| {
+            if entry.sampler != "noisetex" || entry.stage.as_deref().is_some_and(|stage|stage!="gbuffers") { return Ok(None); }
+            let texture = Texture::png(&entry.png)?;
+            texture.mip_linear();
+            Ok::<_, String>(Some(texture))
+        }).collect::<Result<Vec<_>,_>>()?;
         Ok(Self {
             pack,
             scene,
             noise: noise_texture(noise),
             shadows: ShadowTargets::new(shadow),
             preview_shadows: None,
+            shadow_bake: None,
+            shadow_bakes: 0,
             neutral: Texture::rgba(1, 1, &[128, 128, 255, 255], false),
             lightmap: None,
             lightmap_input: None,
             lighting: None,
             torch: TorchFlicker::default(),
             textures,
+            water_noise,
+            water_custom_noise,
             buffers: None,
             motion_buffers: None,
+            antialias_buffers: None,
+            resolved_screen: None,
             previous: None,
             sequence: 0,
         })
@@ -637,6 +690,9 @@ impl Render<'_> {
         let old = self.previous;
         let time_angle=f.day_time as f32 / 24000.0;
         p.bind();
+        let (atlas, tile) = self.assets.scene.atlas_layout(base_texture);
+        p.float("twAtlasSize", atlas);
+        p.float("twAtlasTileSize", tile);
         for (binding,minimum) in &p.storage_blocks{
             let (_,buffer)=self.buffer.storage.iter()
                 .find(|(candidate,buffer)|candidate==binding&&buffer.bytes>=*minimum)
@@ -666,7 +722,11 @@ impl Render<'_> {
             let custom=self.assets.pack.textures.iter().position(|t|t.sampler==*name&&t.stage.as_deref()==Some(stage))
                 .or_else(||self.assets.pack.textures.iter().position(|t|t.sampler==*name&&t.stage.is_none()));
             let image=self.assets.pack.images.iter().position(|t|t.sampler==*name);
-            let tex = if let Some(index)=custom { self.assets.textures[index].0 }
+            let water = p.source.name == "gbuffers_water";
+            let tex = if let Some(index)=custom {
+                if water { self.assets.water_custom_noise[index].as_ref().unwrap_or(&self.assets.textures[index]).0 }
+                else { self.assets.textures[index].0 }
+            }
             else if let Some(index)=image { self.buffer.custom[index].0 }
             else if let Some(slot) = color_index(name) {
                 self.buffer.read(slot)
@@ -675,7 +735,7 @@ impl Render<'_> {
                     "texture" | "gtexture" | "tex" => base_texture,
                     "normals" | "specular" => self.assets.neutral.0,
                     "lightmap" => self.assets.lightmap.as_ref().unwrap_or(&self.assets.neutral).0,
-                    "noisetex" => self.assets.noise.0,
+                    "noisetex" => if water { self.assets.water_noise.0 } else { self.assets.noise.0 },
                     "depthtex0" | "gdepthtex" => self.buffer.depth[0].0,
                     "depthtex1" => self.buffer.depth[1].0,
                     "depthtex2" => self.buffer.depth[2].0,
@@ -761,6 +821,8 @@ impl Render<'_> {
         ] {
             p.matrix(name, matrix);
         }
+        if let Some(matrix)=&f.shadow_rotation_inverse {p.matrix("shadowModelViewInverse",matrix);}
+        if let Some(matrix)=&f.shadow_projection_inverse {p.matrix("shadowProjectionInverse",matrix);}
         Ok(())
     }
     fn check(&mut self, name: &str) -> Result<(), String> {
@@ -1028,11 +1090,11 @@ impl Render<'_> {
             .clear(&self.assets.pack, self.framebuffer, f.fog_color)?;
         if setup {self.fullscreen_passes("setup")?;}
         self.fullscreen_passes("begin")?;
+        if let Some(timers) = timers { timers.mark(0); }
         if render_shadow {
-            if let Some(timers) = timers { timers.mark(0); }
             self.shadow(capture)?;
-            if let Some(timers) = timers { timers.mark(1); }
         }
+        if let Some(timers) = timers { timers.mark(1); }
         self.fullscreen_passes("prepare")?;
         self.sky()?;
         self.geometry("gbuffers_terrain", capture)?;
@@ -1052,17 +1114,27 @@ impl Render<'_> {
         self.fullscreen_passes("composite")?;
         self.run_group("final")
     }
-    fn read_final(&self) -> Result<Vec<u8>, String> {
+    fn read_final(&self, width: i32, height: i32, resolve: Option<&Texture>) -> Result<Vec<u8>, String> {
         let f = self.frame;
-        let stride = f.width as usize * 4;
-        let mut rgba = vec![0u8; stride * f.height as usize];
+        let stride = width as usize * 4;
+        let mut rgba = vec![0u8; stride * height as usize];
+        if let Some(target) = resolve {
+            // The source is exactly 2× larger on both axes. A linear blit
+            // integrates four subpixel colors into each presentation pixel.
+            self.scratch.bind(&[Some(target.0)], None)?;
+            unsafe {
+                gl::BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.0);
+                gl::BlitFramebuffer(0, 0, f.width, f.height, 0, 0, width, height, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+                gl::BindFramebuffer(gl::FRAMEBUFFER, self.scratch.0);
+            }
+        }
         unsafe {
             gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
             gl::ReadPixels(
                 0,
                 0,
-                f.width,
-                f.height,
+                width,
+                height,
                 gl::RGBA,
                 gl::UNSIGNED_BYTE,
                 rgba.as_mut_ptr().cast(),
@@ -1074,8 +1146,8 @@ impl Render<'_> {
         if code != gl::NO_ERROR {
             return Err(format!("光影读取像素失败：0x{code:x}"));
         }
-        for y in 0..(f.height as usize / 2) {
-            let (first, last) = rgba.split_at_mut((f.height as usize - 1 - y) * stride);
+        for y in 0..(height as usize / 2) {
+            let (first, last) = rgba.split_at_mut((height as usize - 1 - y) * stride);
             first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
         }
         Ok(rgba)
@@ -1221,16 +1293,33 @@ impl Engine {
         Ok(true)
     }
     pub fn add_capture_batch(&mut self, source: CaptureBatchSource) -> Result<(), String> {
+        if let Some(state)=self.resources.as_mut(){state.shadow_bake=None;}
         self.capture.as_mut().ok_or("尚未开始全景光影出图")?.append(source)
     }
     pub fn end_capture(&mut self) {
         self.capture = None;
+        if let Some(state)=self.resources.as_mut(){state.shadow_bake=None;}
     }
     pub fn draw(&mut self, mut frame: DrawFrame) -> Result<Vec<u8>, String> {
         frame.validate()?;
+        let mut max_size = 0;
+        unsafe { gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_size); }
+        if frame.width > max_size || frame.height > max_size {
+            return Err(format!("当前显卡支持的最大光影帧边长为 {max_size} 像素"));
+        }
         let started = Instant::now();
         let timers = self.profile.then(FrameTimestamps::new);
         let state = self.resources.as_mut().ok_or("尚未打开离线光影场景")?;
+        let (output_width, output_height) = (frame.width, frame.height);
+        let antialias = frame.spatial_antialias && !frame.moving_preview &&
+            output_width <= max_size / 2 && output_height <= max_size / 2;
+        if antialias {
+            frame.width *= 2;
+            frame.height *= 2;
+            if state.resolved_screen.as_ref().is_none_or(|(w,h,_)|(*w,*h)!=(output_width,output_height)) {
+                state.resolved_screen = Some((output_width,output_height,buffer_texture(output_width,output_height,gl::RGBA8,false)));
+            }
+        }
         let eye_light = state.scene.eye_light(frame.camera);
         let lighting = ShaderLighting::frame(state.lighting.filter(|_| !frame.isolated_capture), frame.time_counter,
             eye_light, frame.rain, frame.thunder, state.pack.eye_half_life, state.pack.wetness_half_life, state.pack.dryness_half_life);
@@ -1242,9 +1331,10 @@ impl Engine {
         state.scene.sort_translucent(frame.camera, frame.moving_preview);
         let sort_elapsed = sort_started.elapsed();
         if let Some(atlas) = frame.atlas_update.take() {
-            state.scene.atlas = Texture::png(&atlas)?;
+            state.scene.replace_atlas(&atlas)?;
         }
-        let targets = if frame.moving_preview { &mut state.motion_buffers } else { &mut state.buffers };
+        let targets = if frame.moving_preview { &mut state.motion_buffers }
+            else if antialias { &mut state.antialias_buffers } else { &mut state.buffers };
         let new_buffers=targets.as_ref()
             .is_none_or(|b| b.width != frame.width || b.height != frame.height);
         if new_buffers {
@@ -1265,6 +1355,9 @@ impl Engine {
         let sequence = if reset { 0 } else { state.sequence };
         let capture = &mut self.capture;
         let reduced_shadows = frame.moving_preview && capture.is_none() && state.shadows.size > 512;
+        let bake = ShadowBake::for_frame(&frame);
+        let reuse_shadow = bake.is_some() && bake == state.shadow_bake;
+        if !reuse_shadow { state.shadow_bake = None; }
         if reduced_shadows && state.preview_shadows.is_none() {
             state.preview_shadows = Some(ShadowTargets::new(512));
         }
@@ -1299,7 +1392,8 @@ impl Engine {
                     .clear_history(&state.pack, &self.framebuffer)?;
             }
             for sample in 0..frame.samples {
-                rendering.run(sample == 0,new_buffers&&sample==0,capture,timers.as_ref())?;
+                let sample_timers=if sample==0 {timers.as_ref()} else {None};
+                rendering.run(sample == 0&&!reuse_shadow,new_buffers&&sample==0,capture,sample_timers)?;
                 if sample == 0 {
                     passes = std::mem::take(&mut rendering.passes);
                 } else {
@@ -1309,22 +1403,27 @@ impl Engine {
                 rendering.sequence += 1;
             }
             if let Some(timers) = &timers { timers.mark(2); }
-            let rgba = rendering.read_final()?;
+            let resolve = if antialias { state.resolved_screen.as_ref().map(|(_,_,tex)|tex) } else { None };
+            let rgba = rendering.read_final(output_width, output_height, resolve)?;
             if let Some(timers) = &timers { timers.mark(3); }
             Ok(rgba)
         })();
         drop(rendering);
         if frame.moving_preview {
             state.motion_buffers = Some(buffer);
+        } else if antialias {
+            state.antialias_buffers = Some(buffer);
         } else {
             state.buffers = Some(buffer);
         }
         if result.is_ok() {
+            if bake.is_some() && !reuse_shadow { state.shadow_bakes += 1; }
+            state.shadow_bake = bake;
             if !frame.isolated_capture { state.lighting = Some(lighting); }
             if let Some(timers) = &timers {
                 let [shadow_ms, scene_ms, readback_ms] = timers.stages_ms();
                 let visible_opaque = camera_clip.as_ref().map(|clip| state.scene.visible_opaque_vertices(clip));
-                eprintln!("iris-profile {}", json!({"moving":frame.moving_preview,"width":frame.width,"height":frame.height,
+                eprintln!("iris-profile {}", json!({"moving":frame.moving_preview,"width":frame.width,"height":frame.height,"shadow_reused":reuse_shadow,
                     "shadow_size":shadow_size,"samples":frame.samples,"vertices":state.scene.vertices,"visible_opaque":visible_opaque,"allocated_targets":new_buffers,
                     "sort_ms":sort_elapsed.as_secs_f64()*1000.,"shadow_ms":shadow_ms,"scene_ms":scene_ms,
                     "readback_ms":readback_ms,"total_ms":started.elapsed().as_secs_f64()*1000.}));
@@ -1333,9 +1432,9 @@ impl Engine {
             let (capture_batches, capture_vertices) = capture.as_ref().map_or((0, 0), |c| (c.batches, c.vertices));
             self.report = json!({"archive":state.pack.name,"archive_sha256":state.pack.archive_sha256,"render_profile_sha256":state.pack.hash,"driver":driver(),
               "compiled_programs":state.pack.programs.len(),"stages":passes,"vertices":state.scene.vertices+capture_vertices,"placed_model_vertices":state.scene.placement_vertices(),
-              "capture_batches":capture_batches,
+              "capture_batches":capture_batches,"baked_shadow":frame.baked_shadow,"shadow_reused":reuse_shadow,"shadow_bakes":state.shadow_bakes,
               "frame":state.sequence,"temporal_samples":frame.samples,"history_reset":reset,
-              "shader_time":frame.time_counter,"width":frame.width,"height":frame.height,"night_vision":frame.night_vision,"shadow_size":shadow_size,
+              "shader_time":frame.time_counter,"width":output_width,"height":output_height,"spatial_samples":if antialias {4} else {1},"night_vision":frame.night_vision,"shadow_size":shadow_size,
               "client_lightmap":frame.vanilla_day_cos.is_some().then_some("java-1.20.1"),"eye_brightness":eye_light,
               "entity_vertices":state.scene.placement_stage_vertices("gbuffers_entities"),"particle_vertices":state.scene.placement_stage_vertices("gbuffers_particles"),
               "eye_brightness_smooth":lighting.eye.map(|value| value.round() as i32),"rain_strength":lighting.rain,"thunder_strength":lighting.thunder,"wetness":lighting.wetness,
@@ -1343,6 +1442,7 @@ impl Engine {
             state.previous = Some(frame);
         } else {
             state.previous = None;
+            state.shadow_bake = None;
         }
         result
     }

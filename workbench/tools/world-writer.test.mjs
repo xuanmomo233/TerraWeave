@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {createHash,randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {bridgeTransport,worldWriter} from './world-writer.mjs';
+import {arcartxWriter} from './arcartx-writer.mjs';
 import {normalizeBlockState} from './block-states.mjs';
 
 test('offline block registry fills defaults and rejects invalid properties',()=>{
@@ -44,6 +47,34 @@ test('an old bridge cannot silently discard sign undo data',async t=>{
   {x:0,y:60,z:0,before:'minecraft:air',state:'minecraft:oak_sign',after_sign:{waxed:true}}
  ]}),/需要升级/);
  assert.equal(fs.existsSync(path.join(root,'requests')),false);
+});
+test('ArcartX bridge binds world, archive and retries to a durable operation receipt',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tw-arcartx-mcp-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const world=randomUUID(),id=randomUUID(),other=randomUUID(),heartbeat=path.join(directory,'heartbeat.json');
+ const archive=path.join(directory,'fixture.twax.zip'),payload=Buffer.from('fixture transport bytes');
+ fs.writeFileSync(archive,payload);
+ fs.writeFileSync(heartbeat,JSON.stringify({schema:1,bridge:'terraweave_arcartx',at_ms:Date.now(),worlds:[{name:'world',world_uuid:world}]}));
+ const writer=arcartxWriter(directory,{timeout:350});
+ assert.equal((await writer.worlds()).worlds[0].world_uuid,world);
+ await assert.rejects(writer.deploy(archive,other,id),/指定世界未加载/);
+ assert.equal(fs.existsSync(path.join(directory,'requests')),false);
+ await assert.rejects(writer.deploy(archive,world,id),new RegExp(id));
+ const queued=await writer.status(id);
+ assert.equal(queued.status,'queued');
+ const request=path.join(directory,'requests',id+'.json'),bytes=fs.readFileSync(request);
+ const hash=createHash('sha256').update(payload).digest('hex');
+ assert.deepEqual(JSON.parse(bytes),{schema:1,action:'import',world_uuid:world,package_sha256:hash});
+ assert.deepEqual(fs.readFileSync(path.join(directory,'imports',hash+'.twax.zip')),payload);
+ const resumed=writer.deploy(archive,world,id);
+ await delay(35);
+ fs.mkdirSync(path.join(directory,'receipts'));
+ const receipt={operation_id:id,request_hash:createHash('sha256').update(bytes).digest('hex'),
+  complete:false,status:'rejected',conflicts:[{position:[4,60,11],actual:'minecraft:stone'}]};
+ fs.writeFileSync(path.join(directory,'receipts',id+'.json'),JSON.stringify(receipt));
+ assert.deepEqual(await resumed,receipt);
+ assert.deepEqual(await arcartxWriter(directory).status(id),receipt);
+ await assert.rejects(writer.undo(world,other,id),/操作 ID 已用于其他 ArcartX 请求/);
 });
 test('committed batches survive failure and a new writer process can undo the whole write',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-writer-'));

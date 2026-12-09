@@ -42,11 +42,14 @@ export class PlanningSketch{
   return true;
  }
  hover(point){this.cursor=point;}
+ addVertex(point){
+  if(this.points.length<4096&&!this.points.some(p=>same(p,point)))this.remember([...this.points,point]);
+ }
  start(point,screen,handle){
   if(this.saving)return false;
   this.cursor=point;
   if(handle!==null){
-   this.drag={handle,start:screen,point:null};
+   this.drag={handle,start:screen,point};
    return true;
   }
   if(!point)return false;
@@ -56,7 +59,7 @@ export class PlanningSketch{
    return true;
   }
   if(this.mode==='marker')this.remember([point]);
-  else if(this.points.length<4096&&!this.points.some(p=>same(p,point)))this.remember([...this.points,point]);
+  else this.addVertex(point);
   return false;
  }
  finish(point,screen){
@@ -65,10 +68,15 @@ export class PlanningSketch{
   this.drag=null;
   this.cursor=point;
   if(!point)return;
-  if(drag.handle!==null){this.remember(this.moved(drag.handle,point));return;}
+  const moved=Math.hypot(screen[0]-drag.start[0],screen[1]-drag.start[1])>=4;
+  if(drag.handle!==null){
+   if(!moved&&(this.mode==='route'||this.mode==='polygon'))this.addVertex(drag.point??point);
+   else this.remember(this.moved(drag.handle,point));
+   return;
+  }
   if(this.points.length===1){
    if(!same(this.points[0],point))this.remember([this.points[0],point]);
-  }else if(Math.hypot(screen[0]-drag.start[0],screen[1]-drag.start[1])>=4&&!same(drag.point,point)){
+  }else if(moved&&!same(drag.point,point)){
    this.remember([drag.point,point]);
   }else this.remember([drag.point]);
  }

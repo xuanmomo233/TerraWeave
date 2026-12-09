@@ -1,24 +1,25 @@
 # TerraWeave · 织境工坊
 
-This is a desktop Minecraft map creation workbench for Codex and the user. The user authorizes autonomous changes and control of this workbench and its dedicated test server/world. Reuse `test-server/world`; do not create a server or world copy for each experiment.
+织境工坊是供 Codex 和用户共同使用的 Minecraft 桌面地图创作工具。用户授权代理自主修改和操作工坊及其专用测试服务器和世界。实验复用已有服务器和 `test-server/world`，禁止为每次实验另建服务器或复制世界。
 
-- App and MCP: `workbench/tools/creative-workbench.mjs`; persistent Paper bridge: `workbench/server-plugin/WorkbenchLive.java`.
-- Start at world scale with `world_map_info`, `planning_state` and `inspect_plan`. Planning polygons, road polylines and markers are not constrained by local voxel window size. Preserve selected geometry, layer, purpose and notes in the discussion context.
-- Map terrain comes from the configured Anvil save. Unknown terrain is explicit; never present missing chunks as air or generate them as a side effect of navigation. Refresh only reads the save.
-- Use `capture_map` for actual rotated map PNGs and `inspect_captured_plans` for their frozen geometry. Use `browse_world`/`open_plan_detail` for continuous live 3D detail; local windows are transient previews, not project region objects. Read actual coordinate pages before making architectural claims about blocks.
-- Use `capture_views` for actual 3D PNGs with six directions, precise world-coordinate cameras, planning overlays and Y cutaways. Distinguish saved map surface, full model renders, live blocks, planning and draft evidence from Minecraft-client screenshots.
-- Use `open_world_scene` for panoramic 3D with complete block models and textures. `world_model_tile` supplies actual block states and exposed-face masks; `get_scene_view` reads the user's current free camera. Do not replace visible blocks with colored LOD cubes or require a small local window to see actual materials. Optimize batching, hidden faces and frustum culling instead.
-- `capture_world_scene` defaults to the current observed view and freezes its block states, model geometry and texture atlas; `inspect_captured_scene` verifies their hash and revisions. Custom world-coordinate cameras and six angles remain available. Read exact block pages before architectural claims; distinguish workbench lighting/animation from the game client.
-- Match capture tools to the current document: use `capture_map` for the 2D map and `capture_views` for design drafts/cutaways. `get_scene_view` includes rendering-resource counts for diagnostics. Captures restore the original camera/document; avoid steering the camera while a capture is in progress.
-- Barrier blocks are invisible in scenery, surface maps and solid geometry. `show_invisible` reveals imported red barrier icons as an editor helper; never replace barriers with solid placeholder walls. Preserve their actual world states and collision.
-- Camera movement must not recapture or rebuild an already loaded local window. Prepare data on actual editing/navigation requests or explicit refresh. Keep `context_blocks` in snapshot identity; background exclusion uses owning block coordinates, not fragment position, so overhanging grass/leaves are not sliced at window edges.
-- The workbench exports draft revisions. World writes are handled by the independent `world_writer` MCP and its plugin. The existing dedicated test world is available to the developer's reversible write acceptance script.
-- Prefer `create_draft` with `plan_id` for sparse world-scale designs. Only edited coordinates acquire before-state baselines; arbitrary distant coordinates can belong to one design. Preview with `focus`, inspect, then apply when appropriate. Applied progress is retained so revisions can continue an existing build. World changes enter history; undo/redo preserve later external edits.
-- For every AI-built area, select or create its planning object before drafting. Pass that `plan_id` to `create_draft`, and keep later refinements under the same planning object. Split parts into separate planning objects when they should be independently selectable and hideable. After applying the design, verify its committed write receipt and hide/show behavior in the workbench, then restore the previous visibility. Planning visibility preserves the save and edits made outside that construction.
-- The same rule covers AI-generated terrain, water, vegetation, plazas and paths written directly into a save. Create the plans before generation and record the owning plan and generated block state with the project. Retain the replaced state for overlays such as paths. Verify the plans one at a time in both panoramic and local 3D views, then restore the user's visibility settings.
-- Eye buttons mean hide/show, retaining gray entries in the tree. Planning deletion is separate, undoable and does not remove built world blocks. Do not reintroduce archive terminology or coordinate-box creation as the primary user workflow.
-- `project-state/workbench` holds project snapshots, saved regions and captures. Preserve authored data. Generated build files, stale QA artifacts and retired milestone documents are not product data.
-- Project region items have stable `entity_id`; `id` pins a retained version. Repeated refreshes and previews reuse content-addressed block data. Old unreferenced working versions are collected; checkpoint meaningful versions. Do not treat the version cache as a list of independent regions.
-- The packaged executable is `workbench/bin/TerraWeave.exe`. `native-build` is disposable development cache and may be cleaned after packaging.
-- Build in `workbench`: `npm run build`, `npm run build:desktop`. Build the Paper bridge using `tools/build-server.ps1` with PowerShell 7. Unit tests: `npm test`; real map/server/desktop integration: `npm run test:map`; storage regression: `npm run test:storage`; isolated 150% DPI UI verification: `npm run test:ui`. `tools/verify-map-codex.mjs` validates actual independent Codex tool use and image inspection.
-- The project-local MCP approval is authorized for this workbench's tools. Do not alter global Codex configuration or unrelated running projects.
+- 桌面应用与 MCP 入口位于 `workbench/tools/creative-workbench.mjs`。常驻 Paper 桥接位于 `workbench/server-plugin/TerraWeave.java`。
+- 从全图尺度入手，调用 `world_map_info`、`planning_state` 和 `inspect_plan`。规划多边形、道路折线和地点标记可以跨越局部方块窗口。后续讨论中保留所选规划的几何、图层、用途和备注。
+- 地图地形来自配置的 Anvil 存档。缺失区块明确标为未知，禁止当作空气显示，也禁止随浏览生成。刷新仅读取存档。
+- 用 `capture_map` 获取实际旋转视角的地图 PNG，并用 `inspect_captured_plans` 核对截图冻结的规划几何。用 `browse_world` 或 `open_plan_detail` 进入连续三维实景。局部窗口只用于临时预览。对方块构造作出判断前，读取对应坐标的实际方块数据页。
+- 用 `capture_views` 获取实际三维 PNG，支持六个方向、精确世界坐标相机、规划叠加和按 Y 高度切层。明确标注证据来自存档地图地表、完整模型渲染、实时方块、规划、草稿或 Minecraft 游戏客户端截图。
+- 用 `open_world_scene` 打开全景三维，显示完整方块模型和贴图。`world_model_tile` 提供实际方块状态和露出面掩码，`get_scene_view` 读取用户当前的自由相机。通过批处理、隐藏面剔除和视锥裁剪优化渲染。禁止用彩色 LOD 方块替代可见模型，实际材质应可在全景中查看。
+- `capture_world_scene` 默认使用当前观察视角，冻结方块状态、模型几何和贴图图集。`inspect_captured_scene` 可核对哈希和修订。也可指定精确的世界坐标相机或六个预设角度。判断建筑构造前读取精确的方块数据页，注明光照与动画来自工坊还是游戏客户端。
+- 根据当前文档选择截图工具。二维地图使用 `capture_map`，设计草稿和切层使用 `capture_views`。`get_scene_view` 提供渲染资源计数以便诊断。截图结束后会恢复原相机和文档，截图期间避免移动相机。
+- 屏障方块在实景、地表地图和实体几何中保持不可见。开启 `show_invisible` 时可用导入的红色屏障图标作为编辑辅助。禁止用实体占位墙显示屏障，保留其实际方块状态和碰撞。
+- 移动相机时复用已经加载的局部窗口。只在实际编辑、导航请求或明确刷新时准备数据。快照标识必须包含 `context_blocks`。排除背景几何时按所属方块坐标判定，避免草叶和树叶等伸出方块边界的部分在窗口边缘被切掉。
+- 工坊负责导出草稿修订。世界写入由独立的 `world_writer` MCP 和对应插件执行。开发者可在已有专用测试世界运行可撤销的写入验收脚本。
+- 世界尺度下改动稀疏的设计优先使用 `create_draft` 并传入 `plan_id`。只记录被编辑坐标的原始状态，同一方案可包含相距很远的坐标。用 `focus` 预览，核对后按需应用。保留已应用进度，后续修订可以在已有建筑上继续。世界改动写入历史，撤销和重做时保留其后发生的外部编辑。
+- AI 设计、建造或精修地图、建筑及景观时，先阅读[织境工坊建造设计规范](.agents/skills/terraweave-build-design/SKILL.md)。填写建造任务单并验收代表性试段，再按适用范围用鸟瞰、玩家视角和近景复验。
+- AI 建造的每个区域都先选定或创建规划，再把对应的 `plan_id` 传给 `create_draft`。后续精修沿用同一规划。需要独立选中和显隐的部分分别建立规划。应用方案后，核对已提交的写入回执，在工坊中复验显隐，再恢复原显隐状态。规划显隐只影响工坊视图，保留存档及该次施工以外的编辑。
+- 以上归属规则也适用于 AI 直接写入存档的地形、水系、植被、广场和步道。先建立规划再生成，并在工程中记录所属规划和生成后的方块状态。步道等覆盖内容还须保留被替换的状态。逐项在全景和局部三维复验规划显隐，再恢复用户原有设置。
+- 眼睛按钮控制显示和隐藏。隐藏后，树中的条目保留并置灰。删除规划或方案时，工坊同步移除该对象的归属方块，露出仍启用的重叠方案或原地形。撤销规划删除或恢复方案时恢复显示。服务器存档只由明确执行的应用操作写入。
+- `project-state/workbench` 保存工程快照、已存区域和截图。保护用户创作的数据。构建生成物、过时的测试产物和退役的里程碑文档按非产品数据处理。
+- 工程区域条目使用稳定的 `entity_id`，`id` 用于固定一个保留版本。重复刷新和预览复用按内容寻址的方块数据。清理没有引用的旧工作版本，为有保留价值的版本建立检查点。区域列表以工程区域条目为准。
+- 打包后的程序位于 `workbench/bin/TerraWeave.exe`。`native-build` 是开发缓存，打包后可清理。
+- 在 `workbench` 运行 `npm run build` 构建界面，运行 `npm run build:desktop` 构建桌面端。使用 PowerShell 7 执行 `tools/build-server.ps1` 构建 Paper 桥接。运行 `npm test` 做单元测试，`npm run test:map` 做实际地图、服务器和桌面集成验证，`npm run test:storage` 做存储回归，`npm run test:ui` 做隔离的 150% 缩放界面验收。`tools/verify-map-codex.mjs` 验证独立 Codex 进程的实际工具调用和查图流程。
+- 工坊工具使用项目级 MCP 授权。操作范围限于本项目，禁止改动全局 Codex 配置或其他运行中的项目。

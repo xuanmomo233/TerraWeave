@@ -395,7 +395,7 @@ fn background_read(tool:&str)->bool{
  matches!(tool,"ui_snapshot"|"world_map_info"|"world_map_tile"|"world_model_tile"|"world_scene_info"
   |"world_volume_tile"|"planning_state"|"workspace_status"|"workbench_status"|"list_regions"|"list_drafts"
   |"list_history"|"list_captures"|"read_editor_state"|"project_locations"|"list_projects"|"render_settings"|"iris_scene_inputs"
-  |"model_library"|"read_bbmodel")
+  |"model_library"|"read_bbmodel"|"list_workbench_plugins"|"workbench_render_plugins"|"world_source")
 }
 #[tauri::command]
 pub async fn workbench_call(tool:String,args:Value,project_epoch:u64,view_epoch:Option<String>)->Result<Value,String>{
@@ -407,7 +407,7 @@ pub async fn workbench_call(tool:String,args:Value,project_epoch:u64,view_epoch:
  };
  tauri::async_runtime::spawn_blocking(move||{
   let _operation=operation;
-  if crate::ui_worker::handles(&tool)&&!(tool=="world_scene_info"&&args["preview"]!=true){return crate::ui_worker::request(&tool,args,&state)}
+  if crate::ui_worker::handles(&tool)&&!(tool=="world_scene_info"&&args["preview"]!=true){return crate::ui_worker::request_in_view(&tool,args,&state,view_epoch)}
   let mut command=Command::new(node_program());command.arg(project().join("tools/creative-workbench.mjs")).arg("--json").current_dir(project()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
   project_env(&mut command,&state);
   command.env("TERRAWEAVE_DESKTOP_EXE",std::env::current_exe().map_err(|e|e.to_string())?);

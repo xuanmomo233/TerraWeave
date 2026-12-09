@@ -45,7 +45,7 @@ export function terrainColumn(chunk,x,z){
   const id=state.split('[')[0].slice(10);
   if(/^(water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant)$/.test(id)){water=true;continue;}
   if(/(_leaves|_log|_wood)$/.test(id)||/^(vine|bamboo)$/.test(id)){tree=true;continue;}
-  if(/^(air|cave_air|void_air|snow|short_grass|grass|tall_grass|fern|large_fern|dead_bush|dandelion|poppy)$/.test(id))continue;
+  if(/^(air|cave_air|void_air|snow|short_grass|grass|tall_grass|fern|large_fern|dead_bush|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|wither_rose|pink_petals|sunflower|lilac|rose_bush|peony|[a-z]+_tulip)$/.test(id))continue;
   if(/^(lava|powder_snow)$/.test(id)||/(_planks|_stairs|_slab|_bricks|_glass|_concrete|_wool|_door|_fence|_wall|_bed)$/.test(id)||/^(bricks|glass|chest|barrel)$/.test(id))return {blocked:true};
   return {y,water,tree};
  }
@@ -85,7 +85,8 @@ export function recommendSites(plan,options,column,exclusions=[]){
   if(plan.min_y!=null&&y<plan.min_y||plan.max_y!=null&&y>plan.max_y)return 'height';
   let cut=0,fill=0;
   for(const h of heights){cut+=Math.max(0,h-y);fill+=Math.max(0,y-h);}
-  ranked.push({bounds:[x,z,x+w-1,z+d-1],rotation,pad_y:y,cut,fill,water_columns:water,vegetated_columns:trees,score:cut+fill+4*water+trees});
+  ranked.push({bounds:[x,z,x+w-1,z+d-1],rotation,pad_y:y,cut,fill,water_columns:water,vegetated_columns:trees,score:cut+fill+4*water+trees,
+   ground_y_range:[heights[0],heights.at(-1)],surveyed_columns:heights.length});
  }
  for(const [w,d,rotation] of directions){
   const endX=x1-w+1,endZ=z1-d+1;

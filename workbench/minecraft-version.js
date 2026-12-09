@@ -1,4 +1,6 @@
 export const baselineMinecraft='1.20.1';
+export const legacyAnvilMinecraft='1.12.2';
+export const legacyAnvilDataVersion=1343;
 
 // DataVersion values from version.json in Mojang's published client archives.
 export const javaReleases=Object.freeze({
@@ -15,7 +17,7 @@ export function supportedMinecraft(name){
 }
 
 export function supportedDataVersion(version){
- return Number.isInteger(version)&&version>=oldestDataVersion&&version<=newestDataVersion;
+ return version===legacyAnvilDataVersion||Number.isInteger(version)&&version>=oldestDataVersion&&version<=newestDataVersion;
 }
 
 export function completeAnvilChunk(chunk){

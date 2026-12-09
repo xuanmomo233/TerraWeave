@@ -23,7 +23,7 @@ use windows::{
     },
 };
 
-// Both the moving and sharp previews are bounded at 1920 pixels on either axis.
+// Larger frames are returned by binary IPC.
 const PREVIEW_BYTES: usize = 1920 * 1920 * 4;
 static PREVIEW: Mutex<Option<PreviewMapping>> = Mutex::new(None);
 static PREVIEW_SOURCE: Mutex<Option<(String, String, SceneSource)>> = Mutex::new(None);

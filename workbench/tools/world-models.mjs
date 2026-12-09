@@ -13,11 +13,13 @@ import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {usesConnectingNeighbors,connectingNeighbors} from './connecting-neighbors.mjs';
 import {savedMapDisplays,savedMapDependenciesCurrent} from './saved-map-display.mjs';
 import {modelProperties} from './block-state-catalog.mjs';
+import {canOccludeBlock,hasFullCube} from './model-occlusion.mjs';
 import {isGlassPane,paneModelState} from './glass-pane.mjs';
+import {modAdapter,modAdapterRevision} from '../mod-render-adapters.js';
 const assets=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../assets/minecraft'),jsonCache=new Map(),solidCache=new Map();
 let overlays=[],packRevision;
 function refreshModelAssets(){
- const paths=assetRoots(path.dirname(assets),ROOT),revision=JSON.stringify(paths);
+ const paths=assetRoots(path.dirname(assets),ROOT),revision=JSON.stringify([paths,modAdapterRevision()]);
  if(packRevision===revision)return;
  overlays=paths;packRevision=revision;
  jsonCache.clear();solidCache.clear();
@@ -30,7 +32,15 @@ function model(name,minecraft,depth=0){if(depth>24)throw Error('Model parent cyc
 export function fullCubeOccluder(state,minecraft=baselineMinecraft){
  if(!state.startsWith('minecraft:'))return false;
  const key=minecraft+':'+state;if(solidCache.has(key))return solidCache.get(key);let solid=false;
- try{const name=state.split('[')[0].replace('minecraft:','');if(!/glass|leaves|ice|slime|honey|spawner|barrier|light|water|lava|powder_snow/.test(name)){const props=Object.fromEntries((/\[([^\]]+)\]/.exec(state)?.[1]??'').split(',').filter(Boolean).map(s=>s.split('='))),bs=json('blockstates/'+name+'.json',minecraft);if(!bs.multipart)solid=variantChoices(bs,modelProperties('minecraft:'+name,props,minecraft))[0].every(v=>model(v.model,minecraft).elements?.some(e=>!e.rotation&&e.from.every(n=>n===0)&&e.to.every(n=>n===16)&&Object.keys(e.faces).length===6));}}catch{}
+ try{
+  const name=state.split('[')[0].slice('minecraft:'.length);
+  if(canOccludeBlock(name)){
+   const props=Object.fromEntries((/\[([^\]]+)\]/.exec(state)?.[1]??'').split(',').filter(Boolean).map(s=>s.split('=')));
+   const states=json('blockstates/'+name+'.json',minecraft);
+   if(!states.multipart)solid=variantChoices(states,modelProperties('minecraft:'+name,props,minecraft))[0]
+    .every(variant=>hasFullCube(model(variant.model,minecraft)));
+  }
+ }catch{}
  solidCache.set(key,solid);return solid;
 }
 export function fluidCorners(x,y,z,kind,get,minecraft=baselineMinecraft){
@@ -47,17 +57,36 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
   (!Object.hasOwn(old,'clock_time')||old.clock_time===clockTime)&&savedMapDependenciesCurrent(index,old.map_files)){old.render_hash??=renderHash(old);return old;}}catch{}
  const maps=savedMapDisplays(index);
  const visualContext={day_time:clockTime};
- const names=['minecraft:air'],traits=[{air:true}],ids=new Map([[names[0],0]]),chunks=new Map(),unknown=new Set();
+ const names=['minecraft:air'],traits=[{air:true}],ids=new Map([[names[0],0]]),chunks=Array(16),unknown=[];
+ // A 32-block tile and its one-block neighbor halo occupy a 4×4 chunk grid.
+ const chunkX=minX/16-1,chunkZ=minZ/16-1;
  function idFor(state){
   if(!ids.has(state)){
    const air=isAir(state);
    ids.set(state,names.length);
    names.push(state);
-   traits.push({air,helper:invisible(state),solid:!air&&fullCubeOccluder(state,minecraft),kind:fluid(state),fluidOnly:!!fluidBlockKind(state),pane:isGlassPane(state)});
+   traits.push({air,helper:invisible(state),solid:!air&&fullCubeOccluder(state,minecraft),kind:fluid(state),fluidOnly:!!fluidBlockKind(state),pane:isGlassPane(state),connected:usesConnectingNeighbors(state)});
   }
   return ids.get(state);
  }
- function chunk(cx,cz){const key=cx+','+cz;if(chunks.has(key))return chunks.get(key);let n;try{n=readWorldChunk(cx,cz,index);}catch{}if(!completeAnvilChunk(n)){chunks.set(key,null);unknown.add(key);return null;}const sections=new Map();for(const s of n.sections??[]){if(!s.block_states?.palette)continue;const local=sectionIndices(s);if(!local)continue;const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);for(let i=0;i<4096;i++)cells[i]=palette[local[i]];sections.set(s.Y,cells);}const entities=new Map();for(const entity of n.block_entities??[]){const appearance=blockEntityAppearance(entity,visualContext);if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);}
+ function chunk(cx,cz){
+  const slot=(cz-chunkZ)*4+cx-chunkX;
+  if(chunks[slot]!==undefined)return chunks[slot];
+  let n;try{n=readWorldChunk(cx,cz,index);}catch{}
+  if(!completeAnvilChunk(n)){chunks[slot]=null;unknown.push([cx,cz]);return null;}
+  const sections=new Map();
+  for(const s of n.sections??[]){
+   if(!s.block_states?.palette)continue;
+   const local=sectionIndices(s);if(!local)continue;
+   const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);
+   for(let i=0;i<4096;i++)cells[i]=palette[local[i]];
+   sections.set(s.Y,cells);
+  }
+  const entities=new Map();
+  for(const entity of n.block_entities??[]){
+   const appearance=blockEntityAppearance(entity,visualContext);
+   if(appearance)entities.set([entity.x,entity.y,entity.z].join(),appearance);
+  }
   if(construction){
    const generated=construction.generated,handled=new Map();
    for(const [x,y,z,resolve] of construction.chunk(cx,cz)){
@@ -77,9 +106,13 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
     for(const [cy,cells] of sections)generated.section(cx,cz,cy,cells,names,idFor,handled.get(cy));
    }
   }
-  const result={sections,entities};chunks.set(key,result);return result;
+  return chunks[slot]={sections,entities};
  }
- function at(x,y,z){if(y< -64||y>319)return 0;const c=chunk(Math.floor(x/16),Math.floor(z/16));if(!c)return -1;const section=c.sections.get(Math.floor(y/16));return section?.[((y%16+16)%16)*256+((z%16+16)%16)*16+(x%16+16)%16]??0;}
+ function at(x,y,z){
+  if(y< -64||y>319)return 0;
+  const c=chunk(x>>4,z>>4);if(!c)return -1;
+  return c.sections.get(y>>4)?.[((y&15)<<8)|((z&15)<<4)|(x&15)]??0;
+ }
  const get=(x,y,z)=>{const n=at(x,y,z);return n<0?null:names[n];},groups=new Map(),block_entities={};let total=0,visible=0;
  const around=new Int32Array(6);
  for(let cz=minZ/16;cz<minZ/16+2;cz++)for(let cx=minX/16;cx<minX/16+2;cx++){
@@ -111,22 +144,29 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
     if((material.fluidOnly?fluidMask:mask)===63&&!material.helper)continue;
     const shape=material.pane?paneModelState(state,face=>names[around[face]],mask):state;
     const model_state=shape===state?undefined:shape;
-    const location=[x,y,z].join(),appearance=maps.attach(c.entities.get(location));
+    const location=c.entities.size?`${x},${y},${z}`:undefined;
+    const appearance=location===undefined?undefined:maps.attach(c.entities.get(location));
     if(appearance?.kind==='container')block_entities[location]=appearance;
     const block_entity=appearance?.kind==='container'?undefined:appearance;
     const corners=kind&&fluidMask!==63?fluidCorners(x,y,z,kind,get,minecraft):undefined;
-    const neighbors=usesConnectingNeighbors(state)?connectingNeighbors(get,x,y,z):undefined;
-    const key=[cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??'',model_state,JSON.stringify(neighbors)].join('|');
-    if(!groups.has(key))groups.set(key,{state,model_state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,neighbors,positions:[]});
-    groups.get(key).positions.push((y+64)*1024+(z-minZ)*32+x-minX);
+    const neighbors=material.connected?connectingNeighbors(get,x,y,z):undefined;
+    const key=kind||block_entity||model_state||neighbors?
+     [cells[i],mask,kind?fluidMask:0,corners?.join(',')??'',JSON.stringify(block_entity)??'',model_state,JSON.stringify(neighbors)].join('|'):
+     cells[i]*64+mask;
+    let group=groups.get(key);
+    if(!group){
+     group={state,model_state,mask,fluid_mask:kind?fluidMask:0,fluid_corners:corners,block_entity,neighbors,positions:[]};
+     groups.set(key,group);
+    }
+    group.positions.push((y+64)*1024+(z-minZ)*32+x-minX);
     visible++;
    }
   }
  }
- const result={version:cacheVersion,block_entities,minecraft,x:tx,z:tz,bounds:[minX,-64,minZ,minX+32,320,minZ+32],groups:[...groups.values()],total_non_air:total,visible_blocks:visible,unreadable_chunks:[...unknown].map(s=>s.split(',').map(Number)),revision,source:'saved_anvil_exact_models'};
+ const result={version:cacheVersion,block_entities,minecraft,x:tx,z:tz,bounds:[minX,-64,minZ,minX+32,320,minZ+32],groups:[...groups.values()],total_non_air:total,visible_blocks:visible,unreadable_chunks:unknown,revision,source:'saved_anvil_exact_models'};
  result.render_hash=renderHash(result);
  result.map_files=maps.stamps;
- if(result.groups.some(group=>group.state.startsWith('supplementaries:clock_block')))result.clock_time=clockTime;
+ if(result.groups.some(group=>modAdapter(group.state)?.timeSensitive?.(group.state)))result.clock_time=clockTime;
  fs.mkdirSync(root,{recursive:true});
  const temp=file+'.pending-'+process.pid;
  fs.writeFileSync(temp,JSON.stringify(result));

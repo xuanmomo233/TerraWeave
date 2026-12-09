@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "mod_mcwstairs",
+  "title": "Macaw’s Stairs · 模组适配",
+  "description": "从用户提供的 JAR 读取 Macaw’s Stairs 的方块资源。",
+  "version": "1.0.0",
+  "kind": "mod_render",
+  "namespaces": [
+    "mcwstairs"
+  ]
+}

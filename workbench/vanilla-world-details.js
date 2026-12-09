@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {invokeProject} from './workbench-api.js';
 import {emitterKind} from './world-particle-emitters.js';
 import {resourcePath} from './tools/resource-location.mjs';
-import {buildCaptiveMob} from './supplementaries-creatures.js';
+import {modAdapter} from './mod-render-adapters.js';
 
 const rad=Math.PI/180;
 const box=(uv,offset,size)=>({uv,offset,size});
@@ -139,7 +139,7 @@ export function applyVisualSnapshot(data,snapshot){
   if(type)emitters.set(key,{type,state,position:key.split(',').map(Number)});
   else if(emitters.has(key))emitters.delete(key);
   const mob=snapshot.block_entities?.[key]?.mob;
-  if(mob)captives.set(key,{state,mob,position:key.split(',').map(Number)});
+  if(mob&&modAdapter(state)?.captiveModel)captives.set(key,{state,mob,position:key.split(',').map(Number)});
   else if(captives.has(key)&&captives.get(key).state!==state)captives.delete(key);
  }
  const imported=snapshot.armor_stands??[],ids=new Set(imported.map(stand=>stand.template_id));
@@ -159,10 +159,10 @@ export async function buildSavedVisuals(data,origin,cameras,{min_y=-Infinity,max
   if(!model)continue;
   model.position.fromArray(entity.position.map((value,axis)=>value-origin[axis]));group.add(model);renderedStands++;
  }
- const candidates=(data.captives??[]).filter(entry=>inRange(entry)&&distance(entry.position)<=64)
+ const candidates=(data.captives??[]).filter(entry=>modAdapter(entry.state)?.captiveModel&&inRange(entry)&&distance(entry.position)<=64)
   .sort((a,b)=>distance(a.position)-distance(b.position)).slice(0,128);
  const animals=await Promise.all(candidates.map(async entry=>({entry,
-  model:await buildCaptiveMob(entry.mob,(name,tint)=>sprite(name,false,tint,minecraft),
+  model:await modAdapter(entry.state).captiveModel(entry.mob,(name,tint)=>sprite(name,false,tint,minecraft),
    name=>invokeProject('read_asset',{name,minecraft}).then(JSON.parse)).catch(()=>null)
  })));
  const captured=[],missing=new Set();
@@ -171,7 +171,7 @@ export async function buildSavedVisuals(data,origin,cameras,{min_y=-Infinity,max
   const shell=new THREE.Group(),animal=model.group;
   const box=new THREE.Box3().setFromObject(animal),size=box.getSize(new THREE.Vector3());
   if(box.isEmpty()||!Number.isFinite(size.lengthSq()))continue;
-  const cage=entry.state.startsWith('supplementaries:cage'),width=cage?.78:.47,height=cage?.77:.68;
+  const [width,height]=modAdapter(entry.state).captiveSpace(entry.state);
   const baby=entry.mob.variants?.Age<0||entry.mob.variants?.IsBaby;
   const diameter=Math.hypot(size.x,size.z);
   const ageScale=baby&&!model.babyModel ? .5 : 1;

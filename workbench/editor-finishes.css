@@ -1,0 +1,128 @@
+/* Layouts style panel contents within the existing editor grid. */
+.draft-label,.draft-version,.capture-name,.capture-time,.capture-size,.part-separator {font:inherit}
+
+[data-editor-finish] {
+ --panel-edge:color-mix(in srgb,var(--line) 75%,var(--panel));
+ --panel-hover:color-mix(in srgb,var(--accent) 10%,var(--panel));
+}
+[data-editor-finish] :is(button,input,select,textarea):focus-visible {
+ outline:2px solid var(--accent);outline-offset:-2px
+}
+[data-editor-finish] #planning-tree .draft .name {
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:.35em;min-width:0
+}
+[data-editor-finish] #planning-tree .draft-label {
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:400
+}
+[data-editor-finish] .part-separator {display:none}
+[data-editor-finish] :is(.draft-version,.capture-time,.capture-size) {font-size:.8em;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+[data-editor-finish] .capture-strip button,
+[data-editor-finish] #gallery .capture-caption {
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:5px;text-align:start
+}
+[data-editor-finish] .capture-name {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+[data-editor-finish] .tree-search input {min-width:0;width:100%}
+[data-editor-finish] .property-section :is(input,textarea,select) {color:var(--text);font-variant-numeric:tabular-nums}
+[data-editor-finish] :is(.gallery-toolbar,.property-actions,.panel-title) button:not(:disabled):hover {background:var(--panel-hover);color:var(--heading)}
+.properties-panel[data-editor-finish] {container:inspector-layout / inline-size}
+[data-editor-finish] #gallery button {background:var(--field);color:var(--text);border:1px solid var(--panel-edge)}
+[data-editor-finish] #gallery img {background:var(--background)}
+[data-editor-finish] #gallery .capture-caption {color:var(--text)}
+[data-editor-finish] .property-section button:disabled {opacity:.55}
+
+/* Compact tree, inline parameters and thumbnails. */
+[data-editor-finish=drafting] #planning-tree :is(.planning-layer,.planning-object) {min-height:max(24px,1.65rem);border-radius:2px;margin-inline:3px}
+[data-editor-finish=drafting] #planning-tree .planning-layer {border-bottom:1px solid var(--panel-edge);color:var(--heading)}
+[data-editor-finish=drafting] #planning-tree .planning-object.draft {margin-inline-start:15px;padding-inline-start:10px;border-inline-start:1px solid var(--panel-edge)}
+[data-editor-finish=drafting] .tree-search input {border-radius:2px;background:var(--field)}
+[data-editor-finish=drafting] #inspector .property-section {padding:9px 12px;border-bottom:1px solid var(--panel-edge)}
+[data-editor-finish=drafting] #inspector .property-section h3 button {color:var(--accent);letter-spacing:.02em}
+[data-editor-finish=drafting] .property-section :is(input,textarea,select) {border-radius:2px;border-color:var(--line)}
+@container inspector-layout (min-width:13.5rem) {
+ [data-editor-finish=drafting] #inspector .property-section:not(.section-folded)>label:has(>input:not([type=checkbox])) {
+  display:grid;grid-template-columns:minmax(5em,.9fr) minmax(0,1.4fr);gap:8px;align-items:center
+ }
+ [data-editor-finish=drafting] #inspector .property-section>label>input:not([type=checkbox]) {margin:0}
+}
+@container inspector-layout (min-width:212px){
+ :is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=drafting] #inspector .camera-pose .camera-position-fields {grid-template-columns:repeat(3,minmax(0,1fr))}
+ :is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=drafting] #inspector .camera-pose .camera-position-fields label+label {
+  border-top:0;border-inline-start:1px solid var(--surface-rule)
+ }
+}
+.bottom-dock[data-editor-finish=drafting] .dock-bar button.active {background:var(--selected);color:var(--accent);border-radius:2px}
+[data-editor-finish=drafting] .capture-strip button {padding:5px 7px;border-radius:2px;border-bottom:1px solid var(--panel-edge)}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=drafting] #gallery .capture-caption {display:block;padding:3px 5px}
+[data-editor-finish=drafting] #gallery .capture-size {display:block;line-height:1.25}
+[data-editor-finish=drafting] #inspector .property-actions {justify-content:flex-end}
+[data-editor-finish=drafting] #inspector .property-actions button {flex:0 1 auto;border-radius:2px}
+.bottom-dock[data-editor-finish=drafting] .gallery-toolbar button {border-radius:2px;border:1px solid var(--panel-edge)}
+
+/* Section index, stacked parameters and image list. */
+[data-editor-finish=folio] #planning-tree .planning-layer {margin:5px 0 2px;padding-inline:9px;border-radius:0;background:var(--chrome);border-block:1px solid var(--line)}
+[data-editor-finish=folio] #planning-tree .planning-object {border-radius:0;border-bottom:1px solid var(--panel-edge)}
+[data-editor-finish=folio] #planning-tree .draft-version {color:var(--accent)}
+.editor-shell [data-editor-finish=folio] .tree-search input {background:var(--field);border:1px solid var(--line);border-radius:3px}
+[data-editor-finish=folio] #inspector .property-section {padding:0 12px 10px}
+[data-editor-finish=folio] #inspector .property-section h3 {margin:0 -12px 8px;padding:4px 12px;background:var(--chrome);border-bottom:1px solid var(--line)}
+[data-editor-finish=folio] #inspector .section-folded {padding-bottom:0}
+[data-editor-finish=folio] #inspector .section-folded h3 {margin-bottom:0}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #inspector .camera-pose .coords {grid-template-columns:minmax(0,1fr)}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #inspector .camera-pose .coords label {padding-inline:9px}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #inspector .camera-pose .coords label+label {border-inline-start:0;border-top:1px solid var(--surface-rule)}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #inspector .camera-position-fields input {text-align:end}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #inspector .camera-angle-fields .angle-value {margin-inline-start:auto}
+[data-editor-finish=folio] .property-section :is(input,select,textarea) {border-radius:2px}
+.bottom-dock[data-editor-finish=folio] .dock-bar button.active {background:var(--accent);color:var(--on-accent);border-radius:3px}
+[data-editor-finish=folio] .capture-strip button {padding:6px;border-bottom:1px solid var(--line);border-radius:0}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=folio] #gallery .capture-caption {grid-template-columns:1fr;gap:0;padding:3px 6px}
+[data-editor-finish=folio] #inspector .property-actions {padding-top:6px;border-top:1px solid var(--panel-edge);justify-content:flex-start}
+[data-editor-finish=folio] #inspector .property-actions button {flex:0 1 auto;border:1px solid var(--line);background:var(--field);border-radius:2px}
+.bottom-dock[data-editor-finish=folio] .gallery-toolbar {border-bottom:1px solid var(--line)}
+.bottom-dock[data-editor-finish=folio] #gallery {display:grid;align-content:start;gap:2px;overflow:auto}
+.bottom-dock[data-editor-finish=folio] #gallery button {
+ grid-template-columns:64px minmax(0,1fr);grid-template-rows:auto;align-items:center;gap:9px;
+ width:100%;min-height:40px;padding:3px 7px;border:0;border-bottom:1px solid var(--panel-edge);border-radius:0
+}
+.bottom-dock[data-editor-finish=folio] #gallery img {height:34px;object-fit:cover}
+
+/* Two-line tree items, grouped form fields and an image grid. */
+[data-editor-finish=screening] #planning-tree .planning-layer {color:var(--heading);margin:6px 5px 2px;background:var(--field);border-radius:5px}
+[data-editor-finish=screening] #planning-tree .draft-version {padding:0 .35em;background:var(--field);border-radius:4px}
+[data-editor-finish=screening] :is(.draft-locate,.eye,.panel-title button) {border-radius:5px}
+.editor-shell [data-editor-finish=screening] .tree-search input {border-radius:6px;background:var(--field)}
+.properties-panel[data-editor-finish=screening] {background:var(--background)}
+[data-editor-finish=screening] #inspector .property-section,[data-editor-finish=screening] #map-inspector .property-section {margin:5px 6px;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:7px}
+[data-editor-finish=screening] #inspector .property-section h3 {margin-bottom:4px}
+[data-editor-finish=screening] .property-section :is(input,textarea,select,button:not(h3 button)) {border-radius:5px}
+.bottom-dock[data-editor-finish=screening] .dock-bar button.active {background:var(--selected);color:var(--accent);border-radius:5px}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] .capture-strip button {grid-template-columns:1fr;gap:0;padding:5px 8px;border-radius:5px}
+[data-editor-finish=screening] #gallery button {border-radius:6px;width:max(10rem,135px)}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #gallery .capture-caption {grid-template-columns:1fr;gap:0;padding:3px 6px}
+/* Give a long draft name the entire first line. Its revision and actions
+   share a separate baseline; the existing treeitem still owns selection. */
+[data-editor-finish=screening] #planning-tree .planning-object.draft {
+ display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto;
+ gap:1px 4px;padding-block:3px;border-bottom:1px solid var(--panel-edge)
+}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #planning-tree .planning-object.draft .name {
+ grid-area:1/1/3/4;display:grid;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);padding:0;min-width:0
+}
+[data-editor-finish=screening] #planning-tree .draft-version {justify-self:start;align-self:center}
+[data-editor-finish=screening] #planning-tree .draft .draft-locate {grid-area:2/2;z-index:1}
+[data-editor-finish=screening] #planning-tree .draft .eye {grid-area:2/3;z-index:1}
+.bottom-dock[data-editor-finish=screening] .gallery-toolbar button {border:1px solid var(--panel-edge);border-radius:5px}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector .camera-navigation {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector .camera-navigation label {display:flex;align-items:stretch;flex-direction:column;gap:3px}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector .camera-navigation input {text-align:start}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector .camera-pose .coords {gap:5px;background:none;border:0;overflow:visible}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector .camera-pose .coords label {
+ background:var(--entry-face);border:1px solid var(--entry-edge);border-radius:5px
+}
+:is(.project-panel,.properties-panel,.bottom-dock)[data-editor-finish=screening] #inspector #set-camera-angle {justify-self:stretch}
+.bottom-dock[data-editor-finish=screening] #gallery {
+ display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));
+ grid-auto-rows:auto;align-content:start;gap:8px;overflow:auto
+}
+.bottom-dock[data-editor-finish=screening] #gallery button {width:100%;grid-template-rows:auto auto}
+.bottom-dock[data-editor-finish=screening] #gallery img {height:auto;aspect-ratio:16/9;object-fit:contain}

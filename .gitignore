@@ -1,4 +1,3 @@
-/.agents/
 workbench/node_modules/
 workbench/dist/
 workbench/native-build/
@@ -17,3 +16,4 @@ test-server/
 /织境工坊.exe
 __pycache__/
 *.log
+*.jar

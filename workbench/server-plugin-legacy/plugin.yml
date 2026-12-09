@@ -1,0 +1,4 @@
+name: TerraWeaveLegacy
+version: 1.0.0
+main: terraweave.legacy.TerraWeaveLegacy
+description: Reversible TerraWeave block edits for Bukkit-compatible Minecraft 1.12.2 servers.

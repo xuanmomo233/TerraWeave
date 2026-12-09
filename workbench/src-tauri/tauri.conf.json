@@ -1,6 +1,6 @@
 {
   "productName": "织境工坊",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "identifier": "io.terraweave.workbench",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "main",
+        "dragDropEnabled": false,
         "decorations": false,
         "maximized": true,
         "title": "织境工坊",
@@ -22,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'"
+      "csp": "default-src 'self'; script-src 'self' twrender: http://twrender.localhost https://twrender.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; frame-src twpanel: http://twpanel.localhost https://twpanel.localhost; object-src 'none'"
     }
   },
   "bundle": {

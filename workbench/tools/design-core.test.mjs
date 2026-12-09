@@ -18,6 +18,24 @@ function testStorage(t){
   atomic:(file,data)=>fs.writeFileSync(file,JSON.stringify(data))
  };
 }
+test('draft list reuses diffs and follows visibility, replaced files and deleted drafts',async t=>{
+ const storage=testStorage(t),filename=path.join(storage.folder('drafts'),'roof.json');
+ const layer={id:'layer',visible:true},plans={layers:[layer],objects:[{id:'plan',layer_id:'layer'}]};
+ let reads=0;
+ const service=designService({...storage,planning:{read:()=>plans},readRegionMetadata:()=>({bounds:base.bounds}),
+  read:file=>{reads++;return storage.read(file);}});
+ const draft={schema:2,id:'roof',plan_id:'plan',base_region_id:'base',base_cells:base.blocks,
+  changes:{'0,0,0':'minecraft:glass'},created_at:'2026-01-01',revision:1,label:'屋顶'};
+ storage.atomic(filename,draft);
+ const list=()=>service.execute('list_drafts',{});
+ assert.equal((await list())[0].changed_positions,1);
+ layer.visible=false;
+ assert.equal((await list())[0].design_visible,false);assert.equal(reads,1);
+ storage.atomic(filename+'.new',{...draft,label:'新屋顶',revision:2,changes:{}});
+ fs.renameSync(filename+'.new',filename);
+ const [updated]=await list();assert.equal(updated.label,'新屋顶');assert.equal(updated.changed_positions,0);assert.equal(reads,2);
+ fs.unlinkSync(filename);assert.deepEqual(await list(),[]);
+});
 test('draft junction review distinguishes a false slab support from an intentional half step',async t=>{
  const storage=testStorage(t),top='minecraft:stone_slab[type=top,waterlogged=false]',bottom='minecraft:stone_slab[type=bottom,waterlogged=false]';
  const file=path.join(storage.folder('drafts'),'roof.json');

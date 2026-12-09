@@ -6,6 +6,7 @@
 .render-pack-heading strong{font-weight:550}
 .render-pack-heading button{display:inline-flex;align-items:center;gap:6px;background:#303b4b}
 .render-pack-heading button:hover{background:#3c4b60}
+#scene-lighting [data-shader-extension][hidden],#render-settings-dialog [data-shader-settings][hidden],#template-open[hidden]{display:none!important}
 #render-shader{max-width:100%;border:1px solid #475365;border-radius:3px;background:#303b4b;padding:5px;color:#d7e1ef}
 #render-pack-list{padding:0;margin:12px 0;max-height:240px;overflow:auto}
 #render-pack-list li{display:grid;gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
@@ -25,6 +26,7 @@
 #draft-action-submit.danger{background:#913f49;color:white}
 .offline-iris-view{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none}
 #view.iris-active:has(.offline-iris-view:not([hidden]))>canvas:first-child{opacity:0}
+#view.iris-active.model-gizmo-over-shader:has(.offline-iris-view:not([hidden]))>canvas:first-child{opacity:1;z-index:3}
 #planning-preview,#map-planning-preview{position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}
 #map-height.chosen{color:#b7dcff;background:#215481}
 #view:has(#map-host:not([hidden])) #planning-preview{display:none}
@@ -41,6 +43,26 @@
 #new-world-error:empty{display:none}
 #view:has(#map-host:not([hidden])) :is(.offline-iris-view,.offline-iris-error){display:none}
 #detail-loading,#tab-loading{position:absolute;inset:0;z-index:7;display:grid;place-items:center;background:#141a23}
+#tab-recovery{position:absolute;z-index:8;inset:12px auto auto 12px;width:min(470px,calc(100% - 24px));padding:12px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 20px #0003}
+#tab-recovery p{margin:5px 0 10px;overflow-wrap:anywhere;color:var(--muted)}
+#tab-recovery-actions{display:flex;flex-wrap:wrap;gap:6px}
+#camera-move-hint{position:absolute;z-index:6;top:52px;right:12px;max-width:calc(100% - 24px);display:flex;align-items:center;gap:10px;padding:6px 6px 6px 10px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 16px #0004}
+#camera-move-switch{background:var(--selected);color:var(--heading);border:1px solid var(--accent);border-radius:4px;padding:4px 8px}
+#camera-move-switch:hover{background:var(--accent);color:var(--on-accent)}
+#view:has(#map-host:not([hidden])) #camera-move-hint{display:none}
+#model-transform-panel{position:absolute;z-index:8;left:12px;bottom:12px;width:min(420px,calc(100% - 24px));padding:10px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:7px;box-shadow:0 6px 20px #0004}
+.model-transform-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.model-transform-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--heading)}
+#model-transform-state{color:var(--muted);font-size:.85rem;white-space:nowrap}
+.model-transform-actions,.model-transform-modes,.model-transform-save{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.model-transform-actions{justify-content:space-between;gap:8px}
+#model-transform-panel button{min-height:28px;padding-inline:9px;border:1px solid var(--line);border-radius:4px;background:var(--field);color:var(--text)}
+#model-transform-panel button[aria-pressed=true]{border-color:var(--accent);background:var(--selected);color:var(--heading)}
+#model-transform-panel button.accent:not(:disabled){background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+#model-transform-panel #model-transform-delete {border-color:color-mix(in srgb,var(--line),#c76d75 45%);}
+#model-transform-panel #model-transform-delete:hover:not(:disabled){background:#913f49;color:#fff;}
+#model-transform-panel button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#model-transform-error{margin:8px 0 0;color:var(--text);overflow-wrap:anywhere}
 .detail-loading-card{display:grid;gap:12px;justify-items:center;color:#99aec8}
 .detail-loading-card strong{color:#d8e7fa;font-size:1.25rem;font-weight:550}
 #cancel-detail{background:#27374b;color:#d4e4f7;padding:6px 12px}

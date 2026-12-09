@@ -9,14 +9,37 @@ import {PLANNING_TOOLS,planningService} from './planning-service.mjs';
 import {mapService} from './map-service.mjs';
 import {snapshotBytes} from './project-store.mjs';
 import {snapshotDelta} from '../snapshot-delta.js';
-import {savedRenderContext} from './render-context.mjs';
+import {savedDetailSnapshot,savedRenderContext} from './render-context.mjs';
+import {sampleSurface,worldIndex} from './world-surface.mjs';
 import {reviewDraft} from './draft-review.mjs';
+import {withPanelContext} from './panel-context-script.mjs';
 const snapshotHash=snapshot=>createHash('sha256').update(snapshotBytes(snapshot)).digest('hex');
 
 const {chromium}=await import(pathToFileURL(process.env.TERRAWEAVE_PLAYWRIGHT??'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
 const out=process.env.TERRAWEAVE_UI_QA_OUTPUT??'D:/IDEA/project/.codex-tmp/terraweave-map-qa';fs.mkdirSync(out,{recursive:true});
 const original=await callTool('planning_state'),fixture=path.join(out,'planning-fixture');fs.mkdirSync(fixture,{recursive:true});fs.writeFileSync(path.join(fixture,'planning.json'),JSON.stringify({...original,undo:[],redo:[]}));
-const planner=planningService(fixture,()=>[],()=>original.world_uuid),rr=await callTool('list_regions'),local=loadRegionData(rr.find(r=>r.label==='客栈规划区域')?.id??rr[0].id);
+const planner=planningService(fixture,()=>[],()=>original.world_uuid),rr=await callTool('list_regions');
+const savedRegion=rr.find(r=>r.label==='客栈规划区域')??rr[0];
+const constructionAnalysisOnly=process.argv.includes('--construction-analysis');
+const contextMenusOnly=process.argv.includes('--context-menus');
+const contextPanel={id:'editor',title:'右键测试面板',plugin:'qa_context',revision:'fixture'};
+function analysisPreviewFixture(){
+ const index=worldIndex();
+ for(const [cx,cz] of index.chunks){
+  const x=cx*16+4,z=cz*16+4;
+  let y;
+  try{y=sampleSurface(x,z,false,index)?.y;}
+  catch(error){if(error.message==='Unsupported or incomplete Anvil chunk')continue;throw error;}
+  if(!Number.isInteger(y))continue;
+  const bounds=[x,Math.max(index.min_y,y-4),z,x+7,Math.min(index.max_y,y+8),z+7];
+  const snapshot=savedDetailSnapshot(bounds,index),hash=snapshotHash(snapshot);
+  return {snapshot,region:{id:'qa-analysis-base',label:'建造设计验收',bounds,loaded_bounds:bounds,world_uuid:index.world_uuid,
+   minecraft:index.minecraft,source:snapshot.source,snapshot_id:hash,snapshot_hash:hash}};
+ }
+ throw Error('建造设计界面验收需要至少一块可读取的已生成地形');
+}
+if(!savedRegion&&!constructionAnalysisOnly&&!contextMenusOnly)throw Error('界面验收需要已有的保留区域');
+const local=savedRegion?loadRegionData(savedRegion.id):analysisPreviewFixture();
 if(!local.snapshot.context_blocks){
  local.snapshot.context_blocks=savedRenderContext(local.snapshot.bounds);
  local.region.snapshot_hash=snapshotHash(local.snapshot);
@@ -73,6 +96,7 @@ async function bridge(command,args){
   return {decorated:false,maximized:true,fullscreen};
  }
  if(command==='workbench_clipboard'){if(args.text!==undefined){clipboardText=args.text;return '';}return clipboardText;}
+ if(command==='open_reference_link'&&contextMenusOnly){openedProjectFolders.push({url:args.url});return null;}
  if(command==='open_pack_folder'){assert.ok(['resourcepacks','shaderpacks'].includes(args.kind));openedPackFolders.push(args.kind);return null;}
  if(command==='open_project_folder'){openedProjectFolders.push(args);return null;}
  if(command==='read_asset'){
@@ -97,6 +121,12 @@ async function bridge(command,args){
  }
  if(command!=='workbench_call')throw Error('Unsupported fixture command '+command);
  const {tool,args:input={}}=args;
+ if(tool==='read_navigation_preferences')return {};
+ if(tool==='save_navigation_preference')return input.value;
+ if(tool==='model_library')return {revision:0,assets:[],placements:[]};
+ if(tool==='list_workbench_plugins'&&contextMenusOnly)return {plugins:[{id:'qa_context',title:'右键测试插件',
+  description:'用于核对面板与剪贴板的右键操作。',version:'1.0.0',kind:'code',enabled:true,panels:[contextPanel]}],
+  extensions:{},panels:[contextPanel],template_formats:[]};
  if(tool==='read_editor_state')return {key:'qa-editor',state:editorState};
  if(tool==='save_editor_state'){
   if(editorState&&editorState.updated_at>input.state.updated_at)return {saved:false};
@@ -118,7 +148,9 @@ async function bridge(command,args){
  }
  if(tool==='ui_snapshot'){
   panelReads++;const data=await callTool(tool,input);
-  const snapshot={...data,drafts:[...draftFixture.values(),...data.drafts],planning:planner.execute('planning_state',{}),captures:[...captures,...data.captures]};
+  const snapshot={...data,extensions:{...data.extensions,build_design:constructionAnalysisOnly},
+   ...(contextMenusOnly?{panels:[contextPanel]}:{}),
+   drafts:[...draftFixture.values(),...data.drafts],planning:planner.execute('planning_state',{}),captures:[...captures,...data.captures]};
   if(snapshotHold){const hold=snapshotHold;snapshotHold=null;hold.started.resolve();await hold.release.promise;}
   return snapshot;
  }
@@ -286,8 +318,13 @@ async function checkDraftDeletionDuringOpen(page,localRegion){
 }
 const server=http.createServer(async(req,res)=>{
  try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/__bridge'){let body='';for await(const b of req)body+=b;const q=JSON.parse(body);let result;try{result={result:await bridge(q.command,q.args??{})};}catch(e){result={error:e.message};}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;}
+ if(contextMenusOnly&&/^\/\d+\/qa_context\/editor\/fixture$/.test(url.pathname)){
+  res.setHeader('Content-Type','text/html; charset=utf-8');
+  res.end(withPanelContext('<!doctype html><meta charset="utf-8"><textarea aria-label="测试正文">复制测试</textarea><p><a href="#" data-context-link="https://example.com/guide">测试引用</a></p>'));
+  return;
+ }
  const file=path.resolve(PROJECT,'dist','.'+(url.pathname==='/'?'/index.html':url.pathname));if(!file.startsWith(path.join(PROJECT,'dist')+path.sep))throw Error('Invalid route');let bytes=fs.readFileSync(file);
- if(file.endsWith('index.html'))bytes=Buffer.from(bytes.toString('utf8').replace('<meta charset=',`<script>window.__TAURI_INTERNALS__={invoke:async(command,args)=>{const r=await fetch('/__bridge',{method:'POST',body:JSON.stringify({command,args})}).then(r=>r.json());if(r.error)throw Error(r.error);if(command==='workbench_complete')window.__qaComplete=(window.__qaComplete||0)+1;return r.result;}};</script><meta charset=`));
+ if(file.endsWith('index.html'))bytes=Buffer.from(bytes.toString('utf8').replace('<meta charset=',`<script>window.__TAURI_INTERNALS__={convertFileSrc:()=>location.origin+'/__panel',invoke:async(command,args)=>{const r=await fetch('/__bridge',{method:'POST',body:JSON.stringify({command,args})}).then(r=>r.json());if(r.error)throw Error(r.error);if(command==='workbench_complete')window.__qaComplete=(window.__qaComplete||0)+1;return r.result;}};</script><meta charset=`));
  res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css':'text/javascript');res.end(bytes);
  }catch(e){res.statusCode=404;res.end(e.message);}
 });
@@ -315,6 +352,48 @@ workflow:try{
   throw Error('地图加载未结束 · '+loading+' · '+JSON.stringify(tileReads)+' · 浏览器错误 '+JSON.stringify(errors),{cause:error});
  }
  assert.equal(tileReads.failed,0,'The opening map should load all requested terrain tiles');
+ if(contextMenusOnly){
+  const menu=page.locator('#menu-popup'),map=page.locator('#map-canvas');
+  const anchor=page.locator('.planning-object[role="treeitem"]').filter({hasText:anchorName}).first();
+  await anchor.focus();await anchor.press('Shift+F10');
+  await menu.getByRole('menuitem',{name:'聚焦规划'}).waitFor();
+  assert.equal(await menu.getByRole('menuitem',{name:'聚焦规划'}).evaluate(node=>node===document.activeElement),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await anchor.evaluate(node=>node===document.activeElement),true);
+  const box=await map.boundingBox();
+  await map.click({button:'right',position:{x:box.width*.62,y:box.height*.52}});
+  await menu.getByRole('menuitem',{name:'复制 X / Z 坐标'}).click();
+  for(let tries=0;!clipboardText&&tries<20;tries++)await page.waitForTimeout(50);
+  assert.match(clipboardText,/^-?\d+, -?\d+$/,await page.locator('#status').textContent());
+  const angle=await page.locator('#map-angle').inputValue();
+  await page.mouse.move(box.x+box.width*.62,box.y+box.height*.52);
+  await page.mouse.down({button:'right'});await page.mouse.move(box.x+box.width*.62+70,box.y+box.height*.52,{steps:5});await page.mouse.up({button:'right'});
+  assert.equal(await menu.isHidden(),true);
+  assert.notEqual(await page.locator('#map-angle').inputValue(),angle);
+  await page.locator('[data-menu="tools"]').click();
+  await page.getByRole('menuitem',{name:'插件',exact:true}).click();
+  const row=page.locator('.plugin-row').filter({hasText:'右键测试插件'});
+  await row.click({button:'right'});
+  await menu.getByRole('menuitem',{name:'复制插件 ID'}).click();
+  await page.waitForTimeout(100);
+  assert.equal(clipboardText,'qa_context');
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  const tab=page.locator('.properties-panel .panel-view-tabs').getByRole('button',{name:contextPanel.title});
+  await tab.click({button:'right'});
+  await menu.getByRole('menuitem',{name:'移动到左栏'}).click();
+  const iframe=page.locator('.project-panel iframe[title="右键测试面板"]');
+  await iframe.waitFor();
+  const panel=iframe.contentFrame(),field=panel.getByRole('textbox',{name:'测试正文'});
+  await field.evaluate(node=>{node.focus();node.setSelectionRange(0,2);node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:21,clientY:22}));});
+  await menu.getByRole('menuitem',{name:/复制/}).click();
+  await page.waitForTimeout(100);assert.equal(clipboardText,'复制');
+  await panel.getByRole('link',{name:'测试引用'}).click();
+  await menu.getByRole('menuitem',{name:'打开网页'}).click();
+  await page.waitForTimeout(100);assert.equal(openedProjectFolders.at(-1)?.url,'https://example.com/guide');
+  assert.deepEqual(errors,[]);
+  console.log('右键验收通过 · 键盘焦点、地图点按与拖动、插件管理、面板移动和插件内复制、引用');
+  break workflow;
+ }
  if(process.argv.includes('--camera-residency')){
   const scene=await callTool('world_scene_info');
   residencyFixture={...scene,revision:scene.revision+'-camera-residency',progressive_loading:true,
@@ -342,7 +421,7 @@ workflow:try{
   }
   assert.deepEqual(errors,[]);break workflow;
  }
- if(process.argv.includes('--construction-analysis')){
+ if(constructionAnalysisOnly){
   const anchor=page.locator('.planning-object .name').filter({hasText:anchorName}).first();
   await anchor.click();await page.locator('#plan-sites').click();
   await page.locator('#site-width').fill('2');await page.locator('#site-depth').fill('2');
@@ -642,6 +721,7 @@ workflow:try{
  await page.locator('[data-plan-id="'+rectangle.id+'"]').waitFor({state:'detached'});
  await page.keyboard.press('Control+y');
  await page.locator('[data-plan-id="'+rectangle.id+'"]').waitFor({state:'visible'});
+
  await page.locator('[data-tool="plan-polygon"]').click();
  await page.locator('#planning-snap').uncheck();
  for(const [x,z] of [[41.25,7.25],[57.75,8.25],[57.75,22.75],[48.25,22.75]])await page.mouse.click(...waterPoint(x,z));
@@ -712,7 +792,8 @@ workflow:try{
   sceneAckHold=null;
   releaseSceneAck();
  }
- await page.waitForFunction(()=>document.querySelector('#source-state').textContent==='实机三维',{},{timeout:30000});
+ const localSourceLabel=local.region.source==='saved_anvil_detail'?'存档三维':'实机三维';
+ await page.waitForFunction(label=>document.querySelector('#source-state').textContent===label,localSourceLabel,{timeout:30000});
  await page.locator('#world-map-tab').click();await page.waitForFunction(()=>!document.querySelector('#map-host').hidden);
  await locateWater();
  const mapPin=(await send({kind:'scene_view'})).view;
@@ -721,7 +802,9 @@ workflow:try{
  await page.locator('#map-fit').click();
  const searchTop=(await page.locator('.tree-search').boundingBox()).y;
  const canvasBeforeGesture=await page.locator('#map-canvas').boundingBox();
+
  await page.locator('[data-map-tool="area"]').click();
+
  const sidebarGesture=page.locator('.project-panel #planning-gesture');
  await sidebarGesture.waitFor();
  assert.ok((await page.locator('.tree-search').boundingBox()).y>searchTop,'Planning controls should move the search and tree down');
@@ -835,7 +918,7 @@ workflow:try{
  assert.equal(reply.result?.cancelled,true,'The late detail response must be ignored');
  assert.equal(await page.locator('#map-host').isVisible(),true);
  await page.locator('#plan-detail').click();
- await page.waitForFunction(()=>document.querySelector('#detail-loading').hidden&&document.querySelector('#source-state').textContent==='实机三维',{},{timeout:30000});
+ await page.waitForFunction(label=>document.querySelector('#detail-loading').hidden&&document.querySelector('#source-state').textContent===label,localSourceLabel,{timeout:30000});
  await boundsCheck();
  await page.screenshot({path:path.join(out,'world-3d-scene.png')});
  const localRegion={...local.region,id:'qa-world-detail',transient:true};
@@ -908,6 +991,14 @@ workflow:try{
  const hiddenBarrier=await send({...barrierRequest,show_invisible:false}),shownBarrier=await send({...barrierRequest,show_invisible:true});assert.equal(reply.ok,true);assert.ok(!shownBarrier.unsupported_states.includes('minecraft:barrier'));assert.notDeepEqual(fs.readFileSync(hiddenBarrier.images[0].path),fs.readFileSync(shownBarrier.images[0].path));fs.copyFileSync(shownBarrier.images[0].path,path.join(out,'barrier-helper.png'));assert.deepEqual(errors,[]);
  const {obsoleteDraft,staleTab,displayFixture}=await checkStaleDraftTab(page,localRegion);
  const independent=page.locator('[data-draft-id="qa-independent"]'),attached=page.locator('[data-draft-id="qa-attached"]');
+ const parentRow=page.locator('[data-plan-id="'+draftFixture.get('qa-attached').plan_id+'"]');
+ await parentRow.focus();await parentRow.press('ArrowLeft');
+ assert.equal(await parentRow.getAttribute('aria-expanded'),'false');
+ assert.equal(await attached.count(),0);assert.ok(await independent.isVisible());
+ await page.locator('#tree-search').fill('关联方案验收');
+ await attached.waitFor();assert.ok(await parentRow.locator('.tree-fold').isDisabled());
+ await page.locator('#tree-search').press('Escape');assert.equal(await attached.count(),0);
+ await parentRow.press('ArrowRight');await attached.waitFor();
  const draftMenu=name=>page.getByRole('menuitem',{name,exact:true});
  await attached.click({button:'right'});
  await draftMenu('重命名').waitFor({state:'visible'});

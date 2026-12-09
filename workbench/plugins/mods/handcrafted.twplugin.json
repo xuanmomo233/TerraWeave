@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "mod_handcrafted",
+  "title": "Handcrafted · 模组适配",
+  "description": "从用户提供的 JAR 读取 Handcrafted 的方块资源。",
+  "version": "1.0.0",
+  "kind": "mod_render",
+  "namespaces": [
+    "handcrafted"
+  ]
+}

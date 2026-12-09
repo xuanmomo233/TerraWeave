@@ -32,10 +32,14 @@ input[type=checkbox],input[type=range] {accent-color:var(--accent);}
 #appearance-dialog {width:min(550px,90vw);padding:22px;overflow:auto;}
 #appearance-dialog h2 {margin:0 0 16px;font-size:1.5rem;}
 #appearance-dialog h3 {font-weight:550;font-size:1rem;color:var(--muted);margin:16px 0 8px;}
-#appearance-presets {display:grid;grid-template-columns:repeat(4,1fr);gap:8px;}
+#appearance-presets {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
+@media(max-width:480px) {#appearance-presets {grid-template-columns:repeat(2,minmax(0,1fr));}}
 #appearance-presets button {display:grid;gap:6px;padding:7px;text-align:left;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:7px;}
 #appearance-presets button[aria-pressed=true] {border-color:var(--accent);}
 .theme-sample {display:block;border-radius:3px;height:33px;background:linear-gradient(to right,var(--sample-accent) 0 30%,transparent 30%) 6px 7px / 55% 3px no-repeat,linear-gradient(to right,var(--sample-field) 30%,var(--sample-border) 30% 32%,var(--sample-panel) 32% 78%,var(--sample-field) 78%);border:1px solid var(--sample-border);}
+.appearance-layouts {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,11rem);align-items:center;column-gap:12px;border-top:1px solid var(--line);}
+.appearance-layouts label {margin:0;padding-block:8px;color:var(--text);}
+#appearance-dialog .appearance-layouts select {width:100%;min-width:0;margin-block:4px;}
 .theme-type,.theme-surfaces {margin-block:16px;padding-top:12px;border-top:1px solid var(--line);}
 #appearance-dialog .theme-type h3 {margin:0 0 10px;}
 .theme-size {display:grid;grid-template-columns:auto minmax(80px,1fr) 5ch;align-items:center;gap:14px;}

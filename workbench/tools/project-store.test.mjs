@@ -6,10 +6,32 @@ import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {projectStore,snapshotBytes} from './project-store.mjs';
 
+test('storage summary counts completed cache entries that still exist at stat time',t=>fixture((root,store)=>{
+ const dir=path.join(root,'model-cache');
+ fs.mkdirSync(dir,{recursive:true});
+ const evicted=path.join(dir,'models-old.json'),stat=fs.statSync;
+ for(const name of ['models-ready.json','models-new.json.pending-123','models-old.json'])fs.writeFileSync(path.join(dir,name),'abc');
+ t.mock.method(fs,'statSync',(file,...args)=>{
+  if(file===evicted&&fs.existsSync(file))fs.unlinkSync(file);
+  return stat(file,...args);
+ });
+ assert.deepEqual(store.summary().files['model-cache'],{count:1,bytes:3});
+}));
+
 function fixture(run){const root=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-store-'));try{return run(root,projectStore(root));}finally{const actual=fs.realpathSync(root);if(path.dirname(actual)!==fs.realpathSync(os.tmpdir())||!path.basename(actual).startsWith('terraweave-store-'))throw Error('Unexpected fixture path');fs.rmSync(actual,{recursive:true,force:true});}}
 const snapshot=(state='minecraft:air',extra={})=>({schema:1,minecraft:'1.20.1',world:'world',uuid:'world-test',bounds:[0,0,0,0,0,0],blocks:{'0,0,0':state},...extra});
 const record=(id,pins,extra={})=>({id,label:'客栈',bounds:[0,0,0,0,0,0],loaded_bounds:[0,0,0,0,0,0],world:'world',world_uuid:'world-test',source:'live_paper_main_thread',captured_at:'2026-11-17T00:00:00Z',...pins,...extra});
 function write(root,group,id,value){fs.mkdirSync(path.join(root,group),{recursive:true});fs.writeFileSync(path.join(root,group,id+'.json'),JSON.stringify(value));}
+test('repairing a corrupt snapshot keeps its content address and saves the damaged bytes',()=>fixture((root,store)=>{
+ const original=snapshot('minecraft:stone'),pins=store.saveSnapshot(original);
+ const file=path.join(root,'snapshots',pins.snapshot_id+'.json');
+ fs.writeFileSync(file,'incomplete');
+ assert.deepEqual(store.saveSnapshot(original,{repair:true}),pins);
+ assert.equal(fs.readFileSync(file,'utf8'),snapshotBytes(original));
+ const backups=fs.readdirSync(path.join(root,'recovery'));
+ assert.equal(backups.length,1);
+ assert.equal(fs.readFileSync(path.join(root,'recovery',backups[0]),'utf8'),'incomplete');
+}));
 test('canonical snapshot bytes are identical for ordered and unsorted negative coordinates',()=>{
  const blocks={'-2,-1,-3':'minecraft:air','1,-1,-3':'minecraft:water','-2,-1,0':'minecraft:stone','-2,0,-3':'minecraft:glass'};
  const context_blocks={'-3,-1,-4':'minecraft:air','-2,-1,-4':'minecraft:stone','-3,0,-4':'minecraft:water'};

@@ -4,15 +4,19 @@
 
 桌面和 Codex 在启动时默认恢复最近使用的前台工程。需要固定 Codex 的工作目标时设置 `TERRAWEAVE_STATE`。后台截图保留桌面的工程选择。
 
-在「文件 → 世界存档来源」选择含 `level.dat` 的 Java 版存档根目录。首次进入三维会从本机资源或 Mojang 获取对应存档版本的原版模型和纹理。规划和预览写入本地 `project-state/workbench`，可用 `TERRAWEAVE_STATE` 指定独立工程目录。
+在「文件 → 世界存档来源」选择 Java 版存档根目录或含 `.mca` 的目录，再选主世界、下界或末地。首次进入三维会从本机资源或 Mojang 获取对应存档版本的原版模型和纹理。规划和预览写入本地 `project-state/workbench`，可用 `TERRAWEAVE_STATE` 指定独立工程目录。
 
 ## 插件与 MCP 使用指南
+
+推荐将大部分已启用的工具和插件交由 AI 通过 MCP 调用。提供工程、规划或草稿目标，让 AI 读取现状、执行任务并返回可验收的预览。[插件清单和操作示例](../docs/releases/v1.2.0.md#插件清单)
 
 打开草稿后，在「草稿修改 → 导入建筑模板」选择 WorldEdit 的 `.schem`（Sponge v1–v3）、旧版 Alpha `.schematic` 或 Litematica 的 `.litematic`（v4–v7）。输入模板原点的世界坐标，多区域模板会保留相对位置。默认跳过空气，可勾选用空气清除方块。整次导入可在草稿内撤销。
 
 MCP 调用 `import_building_template`，传入已有的 `draft_id`、文件 `path`、`origin: [x, y, z]`，可选 `include_air` 和 `preview`。草稿和导出方案保留盔甲架的姿势、装备、箱子物品和告示牌文字。结果的 `template` 字段记录导入数量和跳过的其它实体或方块实体数量。应用此类方案需要新版 Paper 桥接，目标游戏版本也需要能读取模板物品数据。
 
-在「渲染设置 → 打开模组文件夹」打开 `assets/mods`，放入自己的模组 `.jar`，然后点击「扫描并加载模组」。加载顺序保存在当前工程。工坊读取方块状态、JSON 模型和贴图，材质包可覆盖模组贴图。由模组代码生成的模型和自定义实体动画需要专门的渲染支持。MCP 可用 `render_settings` 查询模组目录，用 `load_mod_assets` 重新扫描并应用。
+先安装并启用与模组 ID 对应的工坊插件，再通过「视图 → 渲染设置 → 打开模组文件夹」把模组及依赖 JAR 放入 `assets/mods`。扫描后在列表启用所需资源并保存。插件安装和启用状态全局共享，资源加载顺序保存在当前工程。MCP 可用 `render_settings` 查询模组目录和启用的适配，用 `load_mod_assets` 扫描并刷新已启用的资源，传入 `scan_only: true` 可只检查文件。用 `set_resource_packs` 应用新的资源顺序。
+
+适配包的 `kind` 是 `mod_render`。`namespaces` 只填一个模组命名空间，插件 `id` 为 `mod_` 加该命名空间。标准 JSON 模型可只用清单注册。专用适配可提供打包为 ESM 的 `renderer` 和 `server` 模块，分别导出 `hooks` 对象用于预览和存档解析。可参考 `plugins-src/mods` 中的适配。用 `npm run build:plugins` 生成独立包，安装包和便携程序都无需内置这些适配。
 
 Macaw’s Windows、Macaw’s Roofs、Twigs、Beautify!、Decorative Blocks 和 Create Deco 的 1.20.1 方块资源可由工坊读取。Create Deco 的标牌使用 Create 模型。Beautify! 吊盆和画框按保存的植物、图案与朝向属性选择模型。
 
@@ -49,6 +53,18 @@ Supplementaries 的静态预览也覆盖风箱、泡泡、加农炮、末影人�
 工作台制作和导出草稿只写入工程目录里的方案文件。提交后由目标 Paper 服务端按其当前 Minecraft 版本写方块和保存区块。Minecraft 或 Paper 升级存档时，由游戏服务端负责迁移。
 
 新版在 `plugins/TerraWeave` 下建立独立的写入记录。已有的 `world_writer` 配置需把 `TERRAWEAVE_WRITE_BRIDGE` 和显式设置的 `TERRAWEAVE_WRITER_STATE` 改为下文的新路径，再在新聊天中确认 MCP 已加载。先前的操作记录可留存备查，新版从新目录读取回执。
+
+### 安装 1.12.2 桥接
+
+1. 把 `TerraWeave-1.12.2.jar` 放入 1.12.2 服务端的 `plugins` 目录。该 JAR 以 Spigot 1.12.2 API 编译，字节码目标为 Java 8。也可在 PowerShell 7 运行 `workbench/tools/build-server-legacy.ps1` 自行构建。[下载 1.12.2 桥接](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar)
+2. 启动服务端。默认绑定第一个已加载的世界。可在 `plugins/TerraWeaveLegacy/config.yml` 中用 `world` 指定 Bukkit 世界名称，重启后核对 `heartbeat.json` 中的世界名称和 UUID。
+3. 把当前源码的 `world_writer` MCP 的 `TERRAWEAVE_WRITE_BRIDGE` 指向服务端的 `plugins/TerraWeaveLegacy`，并用工坊打开该世界的存档。保留服务器存档的 `uid.dat`。从该工程导出方案后，使用 `apply_exported_design` 写入，使用 `undo_world_write` 或 `redo_world_write` 撤销和重做。
+
+桥接把工坊的 1.20.1 格式状态映射到旧服可表示的数字 ID 和元数据，只写入已生成区块。回执记录原始数字 ID 和元数据，供撤销精确恢复。首版覆盖普通原版方块，箱子、告示牌、其他需恢复 NBT 的方块实体和模板盔甲架会被拒绝或列为冲突。旧模组方块和新版专属状态须单独适配。已使用写入 MCP 和隔离模拟世界验证协议、失败续接及撤销，尚无 1.12.2 实服验收记录。
+
+### 第三方写入接口
+
+纯 Forge、Fabric 或其他自行维护的服务端桥接可读取导出的方案 JSON，或对接 `world_writer` 的文件协议。将 `TERRAWEAVE_WRITE_BRIDGE` 指向桥接目录，通过 `heartbeat.json` 公告目标世界，在 `requests/<UUID>.json` 接收请求，并在 `receipts/<UUID>.json` 返回回执。执行前核对世界 UUID、Minecraft 版本与原方块状态。自制桥接的支持范围及验证由维护者负责。[文件协议实现](tools/world-writer.mjs)
 
 ### Paper 版本兼容
 
@@ -134,6 +150,22 @@ TERRAWEAVE_WRITER_STATE = 'D:\Paper\plugins\TerraWeave\writer-state'
 - `TERRAWEAVE_WRITE_BRIDGE` 填插件生成 `heartbeat.json` 的目录。写入 MCP 的运行账号需要读取心跳和回执，并能在插件数据目录中创建请求文件。连接后可调用 `world_writer.list_world_writes`，首次返回空列表属于正常情况。该调用只查历史，服务端是否在线仍由心跳确认。
 - `TERRAWEAVE_WRITER_STATE` 存放写入与撤销记录。省略时默认为插件数据目录下的 `writer-state`。同一目标世界复用同一个记录目录，测试服和生产服使用各自的记录目录。
 
+### 配置 Claude Code 和 Antigravity
+
+首次接入时，将以下 `mcpServers` 条目合并到 Claude Code 工程的 `.mcp.json`，或 Antigravity 本地客户端的 MCP 配置。将示例中的便携包和工程路径替换为实际路径。连通后，客户端可以直接调用 `get_working_context` 查看绑定的工程和当前规划。
+
+```json
+{
+  "mcpServers": {
+    "map_workbench": {
+      "command": "D:/TerraWeave/runtime/node.exe",
+      "args": ["D:/TerraWeave/tools/creative-workbench.mjs", "--stdio"],
+      "env": {"TERRAWEAVE_STATE": "D:/TerraWeave/project-state/workbench"}
+    }
+  }
+}
+```
+
 ### 远程 Paper 服务端
 
 远程服务器上准备 Node.js，以及同版本的织境工坊文件。可以将便携开发包解压后把 `tools/`、`minecraft-version.js` 和 `package.json` 传到服务端，保留它们的目录结构。Windows 便携包中的 `node.exe` 用于 Windows 主机。
@@ -150,7 +182,28 @@ tool_timeout_sec = 180
 default_tools_approval_mode = 'prompt'
 ```
 
+### ArcartX 静态摆件
+
+1. 在工坊模型库将要投放的摆件设成「静态姿态」，点击「导出 ArcartX 摆件」。导出包 `.twax.zip` 位于工程的 `exports`。通过 `export_arcartx_decorations` 可传 `plan_id` 或 `placement_ids`，只导出选定的静态摆件。
+2. 在 Paper 服务器的 `plugins/` 安装 ArcartX 服务端和独立的 `TerraWeaveArcartX.jar`。MCP 接口需要附属插件 1.1.0 或更新版本。从源码构建时，用 PowerShell 7 在 `workbench` 执行 `./tools/build-arcartx-addon.ps1`。[下载 TerraWeaveArcartX.jar](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar)
+3. 打开外层包可以取得 `arcartx-resources.zip`。将里面的 `model/` 内容部署到客户端游戏目录下的 `resourcepacks/ArcartX/resource/model/`，或者通过服主现有的 ArcartX 资源分发流程部署。贴图已嵌入导出的 `.bbmodel`，玩家需要安装匹配的 ArcartX 客户端。
+
+#### 通过 MCP 部署
+
+在 `world_writer` 的环境变量中设置 `TERRAWEAVE_ARCARTX_BRIDGE`，指向目标服的 `plugins/TerraWeaveArcartX`。这一连接独立于普通草稿施工。MCP 所在主机需要能读取导出包，并访问附属插件的数据目录。
+
+1. 用 `list_arcartx_worlds` 查询目标服已加载的世界名和 UUID。
+2. 调用 `deploy_arcartx_decorations`，传入导出包的 `export_path` 和目标 `world_uuid`。成功时记录 `operation_id`。同包重导会返回已放置的数量，同一摆件移动后会移走原锚点。遇到占位冲突时，本批整批不写入，回执会带冲突坐标和实际方块。
+3. 用 `undo_arcartx_deployment` 传目标 `world_uuid` 和原导入的 `original_operation_id`。如果现场有后续改动，本批撤销会停止并报告冲突。
+4. 超时可用 `arcartx_write_status` 查询。需要重试时传同一个 `operation_id` 和相同参数，已完成的操作会返回原回执。
+
+手动操作时，把外层 `.twax.zip` 放入 `plugins/TerraWeaveArcartX/imports/`，用 `/twarcartx import 文件.twax.zip world` 导入。用 `/twarcartx list` 查操作 ID，再用 `/twarcartx undo <操作ID>` 撤销。
+
+摆件使用 ArcartX 的头颅方块载体，占一个真实方块。导出会把 X/Z 对齐到方块中心、Y 对齐到整数标高、朝向对齐到 22.5° 档位，并报告有调整的摆件数量。缩放随模型资源变体发布。使用动画的摆件会跳过。单批最多 2048 个静态摆件，服务端一次写入最多涉及 128 个已生成区块。施工记录和资源分发各自保存。
+
 ### AI 施工前的规划归属
+
+地图、建筑和景观建造先阅读[建造设计插件的规则](plugins-src/build-design/SKILL.md)。按任务单记录场地、结构、材质与验收视角，在实际地形上验收代表性试段后，再扩展到整片工程。
 
 对含半砖的草稿试段，可用只读工具 `review_draft_junctions`，传入草稿编号、修订号和接缝两侧的世界坐标。用 `level` 检查连续平台，用 `half_step` 检查设计中的半格过渡，用 `support` 检查承托接触，承托坐标按下、上的顺序输入。工具读取当前存档并叠加指定草稿，返回方块状态、实际标高和结论。未知区块或无法确认形状的方块会单独标注。
 
@@ -280,6 +333,8 @@ Windows 开发构建需要 Visual Studio C++ 工具和 Windows SDK。macOS 开�
 
 ## 草稿验收与建筑选址
 
+启用「建造设计」插件后，可以直接使用本节的编辑器入口。内置 Agent 在输入框选择所需工作流后，会为当前请求加载选中的规则、Skill 和工具。外部 MCP 可用 `read_build_design_guide` 读取指南。要让工程默认采用自定规则，可以配置工程的 `AGENTS.md` 和 Skill 目录。
+
 右键工程树中的设计方案，选择「草稿验收」。`review_draft` 接收 `draft_id` 和 `draft_revision`，检查该修订改动及紧邻的存档方块。报告包含错误、待核实项和提示的总数，优先返回错误，最多列出 500 个坐标。点击问题可在三维预览中定位。相邻道路、围栏等尚未应用的其他草稿可单独验收。
 
 独立栏柱还会检查上下接触面。四侧连接均关闭时，若上下两端都有明确空隙，报告标出栏柱坐标。例如下半砖托住上方栏柱时，柱脚与砖面相隔半格。可在柱脚这一格把台阶补成双半砖，让柱础与栏柱接实。
@@ -295,7 +350,7 @@ Windows 开发构建需要 Visual Studio C++ 工具和 Windows SDK。macOS 开�
 
 在 `create_draft` 或 `update_draft` 中保存 `bridge_axis`。以后每次从桌面或 MCP 验收这份草稿，都会用当前修订和存档重测。可以引用 `route_plan_id`，验收时按该路线当前的 X/Z 控点顺序分段。也可以在草稿中固定设计控点 `points`。两个控点定义直桥，三个及以上控点定义折线。坐标以方块中心的格索引计，偶数宽的直桥可用半格中心。
 
-直桥的草稿验收可用下例。每个横断面在指定 Y 范围内找到所列材料的最高一排，量两端的中点。桥面用铺装标高，屋脊用覆盖高低屋盖的高度带。半径按横断面格数设置，给实际边缘留出空隙。
+云梁直桥的草稿验收参数如下。每个横断面在指定 Y 范围内找到所列材料的最高一排，量两端的中点。桥面用铺装标高，屋脊用覆盖高低屋盖的高度带。半径按横断面格数设置，给实际边缘留出空隙。
 
 ```json
 {

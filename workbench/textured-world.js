@@ -4,6 +4,12 @@ import {updateAnimatedTexture} from './texture-animation.js';
 import {DEFAULT_RENDER_CAPACITY} from './render-capacity.js';
 import {compactBlockLookup,compactModelBytes,compactWorldMesh,coordinateOf,indexCount,vertexCount} from './compact-world-mesh.js';
 import {animatedDecorationMesh,placeDecoration} from './decoration-motion.js';
+import {modelPartsCache} from './model-parts-cache.js';
+import {atlasFootprint} from './tools/atlas-footprint.mjs';
+
+// Prepared groups travel with cached or resident tiles, including frozen captures.
+const groupParts=new WeakMap();
+export const preparedModelParts=group=>groupParts.get(group)??[];
 
 export function createTextureAtlas(materials,previous,maxDimension=Infinity){
   const maps=[...new Set([...materials].map(m=>m.map).filter(Boolean))];
@@ -67,11 +73,17 @@ function atlasMipSampling(shader,atlas){
  // Power-of-two cells stay independent down to one texel per material.
  shader.fragmentShader=`
 uniform float atlasDimension;
+uniform float atlasTileSize;
 uniform float atlasLastTileMip;
 vec4 sampleAtlas(sampler2D image, vec2 uv) {
- float footprint = max(length(dFdx(uv)), length(dFdy(uv))) * atlasDimension;
- float mip = min(log2(max(footprint, 1.0)), atlasLastTileMip);
- return textureLod(image, uv, mip);
+ float atlasSize = atlasDimension, tileSize = atlasTileSize;
+ ${atlasFootprint}
+ if(major <= max(1.5, tapWidth * 1.5)) return textureLod(image, uv, min(log2(major), atlasLastTileMip));
+ float mip = min(log2(tapWidth), atlasLastTileMip);
+ vec2 delta = longAxis / (4.0 * atlasSize);
+ vec4 color = vec4(0.0);
+ for(int n=0;n<4;n++) color += textureLod(image, clamp(uv + (float(n) - 1.5)*delta, lo, hi), mip);
+ return color * 0.25;
 }
 `+shader.fragmentShader;
  shader.fragmentShader=shader.fragmentShader
@@ -95,9 +107,12 @@ export class TexturedWorld{
  loadedCost=0;
  coverageKey='';
  pendingTiles=new Map();
- pendingParts=new Map();
  preparedTiles=new WeakMap();
- constructor(scene,call,parts,progress=()=>{},chooseVariants){this.scene=scene;this.call=call;this.parts=parts;this.progress=progress;this.chooseVariants=chooseVariants;this.meshes=new Map();this.cache=new Map();this.prepared=new Map();this.lookups=new Map();this.enabled=false;this.showInvisible=false;this.info=null;this.signature='';this.generation=0;this.bakedTiles=0;this.tileReads=0;this.loading=null;this.atlas=null;this.materials=new Map();this.markerMaterial=new THREE.PointsMaterial({size:1.1,transparent:true,alphaTest:.1,depthWrite:false});this.uniforms={active:{value:false},min:{value:new THREE.Vector3()},max:{value:new THREE.Vector3()}};}
+ tileCacheGeneration=0;
+ tileReadMs=0;
+ tilePrepareMs=0;
+ tilePrepares=0;
+ constructor(scene,call,parts,progress=()=>{},chooseVariants){this.scene=scene;this.call=call;this.parts=typeof parts==='function'?modelPartsCache(parts):parts;this.progress=progress;this.chooseVariants=chooseVariants;this.meshes=new Map();this.cache=new Map();this.lookups=new Map();this.enabled=false;this.showInvisible=false;this.info=null;this.signature='';this.generation=0;this.bakedTiles=0;this.tileReads=0;this.loading=null;this.atlas=null;this.materials=new Map();this.markerMaterial=new THREE.PointsMaterial({size:1.1,transparent:true,alphaTest:.1,depthWrite:false});this.uniforms={active:{value:false},min:{value:new THREE.Vector3()},max:{value:new THREE.Vector3()}};}
  async initialize(info){
   const generation=this.generation;
   if(!info){
@@ -106,7 +121,7 @@ export class TexturedWorld{
    if(generation!==this.generation&&this.info)return this.info;
   }
   if(this.info?.revision!==info.revision){
-   this.cancelUpdate();this.cache.clear();this.signature='';
+   this.cancelUpdate();this.clearTileCache();this.signature='';
   }else if(this.info?.visibility_revision!==info.visibility_revision||this.info?.preview_index&&!info.preview_index)this.cancelUpdate();
   this.info=info;this.tiles=this.indexTiles(info);this.completeResidency=undefined;return this.info;
  }
@@ -129,7 +144,22 @@ export class TexturedWorld{
  trimTileCache(){while(this.cache.size>this.capacity.cpuTiles)this.cache.delete(this.cache.keys().next().value);}
  setShowInvisible(value,map){this.showInvisible=value;if(map&&this.markerMaterial.map!==map){this.markerMaterial.map=map;this.markerMaterial.needsUpdate=true;}for(const group of this.meshes.values())for(const child of group.children)if(child.isPoints)child.visible=value;}
  dispose(group){for(const child of group.children)if(!child.userData.motion)child.geometry.dispose();}
- clear(){this.cancelUpdate();for(const group of this.meshes.values()){this.scene.remove(group);this.dispose(group);}this.meshes.clear();this.lookups.clear();for(const mat of this.materials.values())mat.dispose();this.materials.clear();this.atlas?.texture.dispose();this.atlas=null;this.signature='';this.coverageKey='';this.residentRevision=undefined;this.completeResidency=undefined;this.loadedVertices=0;this.loadedCost=0;this.omittedTiles=0;this.lastUpdate=undefined;}
+ clearTileCache(){
+  this.tileCacheGeneration++;
+  this.cache.clear();
+  this.pendingTiles.clear();
+  this.preparedTiles=new WeakMap();
+ }
+ clear(){
+  this.cancelUpdate();
+  this.clearTileCache();
+  for(const group of this.meshes.values()){this.scene.remove(group);this.dispose(group);}
+  this.meshes.clear();this.lookups.clear();
+  for(const material of this.materials.values())material.dispose();
+  this.materials.clear();this.atlas?.texture.dispose();this.atlas=null;
+  this.signature='';this.coverageKey='';this.residentRevision=undefined;this.completeResidency=undefined;
+  this.loadedVertices=0;this.loadedCost=0;this.omittedTiles=0;this.lastUpdate=undefined;
+ }
  rebase(origin,bounds){
   const changed=JSON.stringify(bounds)!==JSON.stringify(this.cutBounds);
   this.origin=[...origin];this.cutBounds=bounds;
@@ -185,7 +215,7 @@ export class TexturedWorld{
   const materials=new Set();
   for(const group of tile.groups){
    bytes+=group.positions.length*(group.state==='minecraft:barrier'?16:4);
-   for(const part of this.prepared.get(keyFor(group,tile.minecraft))??[]){
+   for(const part of preparedModelParts(group)){
     vertices+=group.positions.length*indexCount(part.geometry);
     bytes+=group.positions.length*compactModelBytes(part.geometry);
     materials.add(part.material);
@@ -199,16 +229,19 @@ export class TexturedWorld{
   if(this.pendingTiles.has(key))return this.pendingTiles.get(key);
   onRead?.();
   this.tileReads++;
+  const started=performance.now();
+  const generation=this.tileCacheGeneration;
   const pending=this.call('world_model_tile',{x:t.x,z:t.z,world_revision:revision,...(visibility_revision!==undefined?{visibility_key:visible}:{})});
   this.pendingTiles.set(key,pending);
   try{
    const data=await pending;
-   if(this.info?.revision===revision&&this.visibilityKey(t.key)===visible){
+   if(generation===this.tileCacheGeneration&&this.info?.revision===revision&&this.visibilityKey(t.key)===visible){
     this.cache.set(key,data);this.trimTileCache();
    }
    return data;
   }finally{
-   this.pendingTiles.delete(key);
+   this.tileReadMs+=performance.now()-started;
+   if(this.pendingTiles.get(key)===pending)this.pendingTiles.delete(key);
   }
  }
  async prepare(data,current=()=>true){
@@ -220,30 +253,40 @@ export class TexturedWorld{
    const choices=this.chooseVariants?await this.chooseVariants(modelState,g.positions,position,data.minecraft):[{items:g.positions}];
    for(const {indices,items} of choices){
     if(!current())return;
-    const chosen=indices?{...g,positions:items,variantIndices:indices}:g,key=keyFor(chosen,data.minecraft);
-    if(!this.prepared.has(key)){
-     let pending=this.pendingParts.get(key);
-     if(!pending){
-      pending=Promise.resolve(this.parts(modelState,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices,neighbors:g.neighbors}))
-       .then(parts=>this.prepared.set(key,parts)).finally(()=>this.pendingParts.delete(key));
-      this.pendingParts.set(key,pending);
-     }
-     await pending;
-    }
+    const chosen=indices?{...g,positions:items,variantIndices:indices}:{...g};
+    const parts=await this.parts.get(modelState,{minecraft:data.minecraft,occlusionMask:g.mask,fluidMask:g.fluid_mask,fluidCorners:g.fluid_corners,blockEntity:g.block_entity,variantIndices:indices,neighbors:g.neighbors,showInvisible:false});
+    if(!current())return;
+    groupParts.set(chosen,parts);
     groups.push(chosen);
    }
   }
   return {...data,groups};
  }
  async prepareTile(raw,current){
-  let result=this.preparedTiles.get(raw);
+  const prepared=this.preparedTiles;
+  let result=prepared.get(raw);
   if(!result){
+   const started=performance.now();
    const tile=await this.prepare(raw,current);
+   this.tilePrepareMs+=performance.now()-started;
+   this.tilePrepares++;
    if(!tile)return;
    result={tile,profile:this.tileResources(tile)};
-   this.preparedTiles.set(raw,result);
+   if(this.preparedTiles===prepared)prepared.set(raw,result);
   }
   return result;
+ }
+ reuseCaptureTiles(source,revision){
+  if(source.info?.revision!==revision)return;
+  this.info=source.info;
+  this.cache=new Map(source.cache);
+  for(const [key,group] of source.meshes){
+   if(!source.hasCurrentTile(key))continue;
+   const {tile,profile,visibility_key}=group.userData;
+   const visible=visibility_key?':'+visibility_key:'';
+   this.cache.set(revision+':'+key+visible,tile);
+   this.preparedTiles.set(tile,{tile,profile});
+  }
  }
  async prepareCapture(origin,frusta,maxAtlasDimension=Infinity){
   const box=new THREE.Box3();
@@ -338,7 +381,7 @@ export class TexturedWorld{
     if(pass!=='opaque'&&g.state==='minecraft:barrier')for(const p of g.positions)markers.push(...coordinateOf(p).map(n=>n+.5));
     continue;
    }
-   for(const part of this.prepared.get(keyFor(g,tile.minecraft))??[]){
+   for(const part of preparedModelParts(g)){
     if(pass&&!!part.material.transparent!==(pass==='transparent'))continue;
     if(part.motion){
      for(const encoded of g.positions){
@@ -382,7 +425,7 @@ export class TexturedWorld{
   if(!this.enabled)return;
   this.rebase(origin,bounds);
   const {revision,preview_index:preview}=this.info,totalTiles=this.tiles.length;
-  budget=Math.min(budget,this.capacity.maxVertices);
+  if(Number.isFinite(budget))budget=Math.min(budget,this.capacity.maxVertices);
   const stream=preview||totalTiles>this.capacity.residentTiles;
   const limit=tileLimit??(stream?this.capacity.streamTiles:this.capacity.residentTiles);
   const wanted=this.wanted(eye,[x,0,z],frustum,origin,limit,keepResidents),keys=wanted.map(t=>t.key);
@@ -529,5 +572,21 @@ export class TexturedWorld{
   const [x,y,z]=coordinateOf(encoded),coordinate=[x+tile.bounds[0],y,z+tile.bounds[2]];
   return {coordinate,state:this.stateAt(...coordinate),appearance:tile.block_entities?.[coordinate.join()],normal:hit.face.normal.toArray()};
  }
- evidence(geometry=true,tiles=[...this.meshes.values()].map(g=>g.userData.tile)){if(!geometry)return {tiles};const keys=new Set(tiles.flatMap(t=>t.groups.filter(g=>!helper(g.state)).map(group=>keyFor(group,t.minecraft)))),models={};for(const key of keys)models[key]=(this.prepared.get(key)??[]).map(p=>({position:Array.from(p.geometry.getAttribute('position').array),normal:Array.from(p.geometry.getAttribute('normal')?.array??[]),uv:Array.from(p.geometry.getAttribute('uv')?.array??[]),index:p.geometry.index?Array.from(p.geometry.index.array):undefined,color:p.material.color?.getHex(),style:this.style(p.material),atlas_rect:this.atlas.rects.get(p.material.map)??this.atlas.white}));return {world_revision:this.info.revision,tiles,models,atlas_png:this.atlas.canvas.toDataURL('image/png'),representation:'minecraft_block_models',source:'saved_anvil_exact_models'};}
+ evidence(geometry=true,tiles=[...this.meshes.values()].map(g=>g.userData.tile)){
+  if(!geometry)return {tiles};
+  const models={};
+  for(const tile of tiles)for(const group of tile.groups){
+   if(helper(group.state))continue;
+   const key=keyFor(group,tile.minecraft);
+   if(Object.hasOwn(models,key))continue;
+   models[key]=preparedModelParts(group).map(({geometry,material})=>({
+    position:Array.from(geometry.getAttribute('position').array),
+    normal:Array.from(geometry.getAttribute('normal')?.array??[]),
+    uv:Array.from(geometry.getAttribute('uv')?.array??[]),
+    index:geometry.index?Array.from(geometry.index.array):undefined,
+    color:material.color?.getHex(),style:this.style(material),atlas_rect:this.atlas.rects.get(material.map)??this.atlas.white,
+   }));
+  }
+  return {world_revision:this.info.revision,tiles,models,atlas_png:this.atlas.canvas.toDataURL('image/png'),representation:'minecraft_block_models',source:'saved_anvil_exact_models'};
+ }
 }

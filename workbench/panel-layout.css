@@ -39,6 +39,10 @@ dialog .coords {gap:var(--panel-action-gap);}
 #model-library {width:min(760px,calc(100vw - 48px));}
 .model-library-layout {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;}
 .model-library-layout label {display:grid;gap:5px;margin-bottom:10px;}
+.model-placement-row {display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:5px 8px;align-items:stretch;margin-bottom:10px;}
+.model-placement-row > label {grid-column:1/-1;margin:0;}
+#model-locate {display:inline-flex;align-items:center;justify-content:center;gap:5px;margin:0;padding:4px 9px;border:1px solid var(--accent);border-radius:5px;background:var(--selected);color:var(--heading);}
+#model-locate:hover:not(:disabled) {background:var(--accent);color:var(--on-accent);}
 .model-coordinates,.model-transform {display:grid;gap:8px;margin-top:8px;}
 .model-coordinates {grid-template-columns:repeat(3,minmax(0,1fr));}
 .model-transform {grid-template-columns:repeat(2,minmax(0,1fr));}
@@ -76,6 +80,9 @@ dialog .dialog-actions > button {width:auto;min-inline-size:70px;flex:0 1 auto;m
 .document-tab .close {flex:none;}
 .menu-popup button {gap:12px;}
 .menu-popup kbd {margin-left:0;flex:none;}
+#menu-popup {min-width:min(188px,calc(100vw - 12px));max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);overflow:auto;}
+#menu-popup button {white-space:normal;overflow-wrap:anywhere;min-width:0;}
+#menu-popup button[role=menuitem]:disabled {opacity:.55;}
 #render-settings-dialog,#appearance-dialog {width:min(560px,calc(100vw - 48px));}
 #render-pack-list {min-height:0;overflow:auto;max-height:260px;}
 #shader-compatibility {margin-top:8px;color:var(--muted);font-size:0.9167rem;}

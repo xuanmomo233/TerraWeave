@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "layout_example",
+  "title": "布局导入示例插件",
+  "description": "注册 .twlayout 格式及一个可从 MCP 调用的示例命令。",
+  "version": "1.0.0",
+  "kind": "code",
+  "source": "// plugins-src/layout-example.mjs\nimport fs from \"node:fs\";\nfunction activate(api) {\n  api.registerTool({\n    name: \"layout_example_formats\",\n    title: \"\\u67E5\\u770B\\u5E03\\u5C40\\u5BFC\\u5165\\u683C\\u5F0F\",\n    description: \"Return the file format registered by the example extension.\",\n    inputSchema: { type: \"object\" }\n  }, () => ({ formats: [\".twlayout\"], api_version: api.version }));\n  api.registerImporter([\".twlayout\"], ({ path, origin }) => {\n    const size = fs.statSync(path);\n    if (!size.isFile() || size.size > 64 * 1024) throw Error(\"\\u8BF7\\u9009\\u62E9\\u4E0D\\u8D85\\u8FC7 64 KiB \\u7684\\u5E03\\u5C40\\u6587\\u4EF6\");\n    const { blocks: layout } = JSON.parse(fs.readFileSync(path, \"utf8\"));\n    if (!Array.isArray(layout) || !layout.length || layout.length > 1024) throw Error(\"\\u5E03\\u5C40\\u5FC5\\u987B\\u5305\\u542B 1\\u20131024 \\u4E2A\\u65B9\\u5757\");\n    const blocks = layout.map((cell) => {\n      if (!cell || ![cell.x, cell.y, cell.z].every(Number.isSafeInteger) || typeof cell.state !== \"string\")\n        throw Error(\"\\u5E03\\u5C40\\u65B9\\u5757\\u9700\\u8981\\u6574\\u6570\\u5750\\u6807\\u548C\\u65B9\\u5757\\u72B6\\u6001\");\n      return { x: origin[0] + cell.x, y: origin[1] + cell.y, z: origin[2] + cell.z, state: cell.state };\n    });\n    return { blocks, blockDetails: {}, stands: [], summary: {\n      format: \"twlayout\",\n      placed_cells: blocks.length,\n      block_entities: 0,\n      armor_stands: 0,\n      skipped_entities: 0,\n      skipped_block_entities: 0\n    } };\n  });\n}\nexport {\n  activate\n};\n"
+}

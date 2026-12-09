@@ -2,6 +2,54 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openDocument,closeDocument,documentKey,editorShortcut} from '../editor-state.js';
 import {callWorkbench,readWorkbenchSnapshot} from '../workbench-api.js';
+import {fields,parseTheme,presetTheme} from '../theme-model.js';
+import {PlanningSketch,planningPoint} from '../planning-sketch.js';
+
+test('a short click beside a planning handle adds a vertex while a drag moves the handle',()=>{
+ for(const mode of ['route','polygon']){
+  const sketch=new PlanningSketch(),first=planningPoint(13,20),second=planningPoint(14,20),moved=planningPoint(13,19);
+  sketch.setMode(mode);
+  sketch.start(first,[20,20],null);
+  assert.equal(sketch.start(second,[24,20],0),true);
+  sketch.finish(second,[24,20]);
+  assert.deepEqual(sketch.points,[first,second]);
+  sketch.start(first,[20,20],0);
+  sketch.finish(moved,[20,8]);
+  assert.deepEqual(sketch.points,[moved,second]);
+  assert.equal(sketch.undo(),true);
+  assert.deepEqual(sketch.points,[first,second]);
+ }
+});
+
+test('appearance settings preserve independent panel layouts and migrate older presets',()=>{
+ const legacy={...presetTheme('drafting',16),version:2};
+ delete legacy.layout;
+ legacy.colors.accent='#123456';
+ const theme=parseTheme(legacy);
+ assert.deepEqual(theme.layout,{planning:'drafting',inspector:'drafting',dock:'drafting'});
+ assert.equal(theme.colors.accent,'#123456');
+ assert.equal(theme.fontSize,16);
+ theme.layout={planning:'screening',inspector:'folio',dock:'standard'};
+ assert.deepEqual(parseTheme(JSON.parse(JSON.stringify(theme))),theme);
+ assert.throws(()=>parseTheme({...theme,layout:{...theme.layout,dock:'invalid'}}),/无效的编辑器排版/);
+ const oldPaper={...presetTheme('paper'),version:2};
+ assert.deepEqual(parseTheme(oldPaper).layout,{planning:'standard',inspector:'standard',dock:'standard'});
+});
+
+test('old light defaults adopt the new palettes while customized colors are preserved',()=>{
+ const oldColors={
+  paper:['#eceeea','#f5f6f2','#fcfcf9','#f1f2ed','#30382f','#536052','#18271c','#286748','#dceade','#c6cec3'],
+  folio:['#e1e7ea','#e8eef1','#f8fafb','#ffffff','#23323f','#4e6270','#152633','#285882','#dce9f3','#bccbd5']
+ };
+ for(const [id,colors] of Object.entries(oldColors)){
+  const theme=presetTheme(id,17);
+  theme.layout={planning:'folio',inspector:'drafting',dock:'screening'};
+  const old={...theme,colors:Object.fromEntries(Object.keys(fields).map((key,i)=>[key,colors[i]]))};
+  assert.deepEqual(parseTheme(old),theme);
+  old.colors.accent='#123456';
+  assert.deepEqual(parseTheme(old),old);
+ }
+});
 
 test('a callback retained by the old page keeps its original project generation across navigation',async t=>{
  const oldWindow=globalThis.window,oldLocation=globalThis.location;

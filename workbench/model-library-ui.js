@@ -16,7 +16,6 @@ function createPreview(panel,report){
  sun.position.set(-4,8,6);scene.add(sun);
  panel.replaceChildren(renderer.domElement);
  const controls=new OrbitControls(camera,renderer.domElement);
- controls.enableDamping=true;
  let asset,instance,ticket=0,selected;
  const resize=new ResizeObserver(()=>{
   const {clientWidth:w,clientHeight:h}=panel;
@@ -26,7 +25,7 @@ function createPreview(panel,report){
  resize.observe(panel);
  renderer.setAnimationLoop(time=>{
   if(instance)poseModel(instance,time);
-  controls.update();renderer.render(scene,camera);
+  renderer.render(scene,camera);
  });
  function show(clipId,fit){
   instance?.group.removeFromParent();instance=null;
@@ -63,7 +62,7 @@ function createPreview(panel,report){
  };
 }
 
-export function mountModelLibrary({picked,changed}){
+export function mountModelLibrary({picked,changed,locate}){
  const dialog=$('model-library'),model=$('model-asset'),placement=$('model-placement');
  const plan=$('model-plan'),clip=$('model-clip'),message=$('model-message');
  const xyz=['model-x','model-y','model-z'].map($),angle=$('model-yaw'),scale=$('model-scale');
@@ -83,6 +82,8 @@ export function mountModelLibrary({picked,changed}){
   removeAsset.disabled=busy||!asset||using;
   removeAsset.title=using?'先移除使用此模型的摆件':'';
   $('model-import').disabled=busy;
+  $('model-export-arcartx').disabled=busy||!planning?.world_uuid||
+   !library.placements.some(p=>p.world_uuid===planning.world_uuid&&!p.clip_id);
  }
  function updateAsset(selectedClip){
   const asset=currentAsset();
@@ -140,6 +141,12 @@ export function mountModelLibrary({picked,changed}){
   const asset=await callWorkbench('import_bbmodel',{path});
   await refresh({asset:asset.id,item:''});await changed();
  });
+ $('model-export-arcartx').onclick=()=>action(async()=>{
+  const result=await callWorkbench('export_arcartx_decorations',{});
+  const notes=[result.adjusted?result.adjusted+' 个摆件已对齐头颅锚点':null,
+   result.skipped_animated?'跳过 '+result.skipped_animated+' 个动画摆件':null].filter(Boolean);
+  report(['已导出 '+result.placements+' 个静态摆件','工程导出目录 · '+result.path.split(/[\\/]/).at(-1),...notes].join(' · '));
+ });
  $('model-form').onsubmit=event=>{
   event.preventDefault();
   action(async()=>{
@@ -154,9 +161,7 @@ export function mountModelLibrary({picked,changed}){
   await refresh({item:''});await changed();
  });
  $('model-locate').onclick=()=>action(async()=>{
-  const [x,y,z]=currentPlacement().position.map(Math.floor);
-  await callWorkbench('browse_world',{x,y,z,allow_saved:true});
-  dialog.close();
+  if(await locate(currentPlacement()))dialog.close();
  });
  removeAsset.onclick=()=>action(async()=>{
   await callWorkbench('delete_bbmodel',{model_id:model.value});

@@ -1,5 +1,7 @@
+import {modAdapter} from '../mod-render-adapters.js';
+
 export function usesConnectingNeighbors(state){
- return /^(?:rechiseled|rechiseledcreate):[^[]+_connecting(?:\[|$)/.test(state??'');
+ return modAdapter(state)?.connectingNeighbors?.(state)??false;
 }
 
 // Layout is x-fastest, then z, then y. Include the center for predicates with offsets.

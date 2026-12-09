@@ -18,16 +18,15 @@ const toggle={type:'boolean'},sceneOptions={display_mode:{type:'string',enum:['s
  show_plans:toggle,show_invisible:toggle,show_grid:toggle,show_selection:toggle};
 export const desktopCaptureTimeout=420000;
 export const MAP_TOOLS=[
- {name:'recommend_build_sites',description:'在区域规划内按挖填量、植被和涉水情况推荐最多五处不重叠的建筑占地。exclude_plan_ids 指定禁占区域。',inputSchema:schema({plan_id:id,width:i,depth:i,rotate:{type:'boolean'},allow_water:{type:'boolean'},exclude_plan_ids:{type:'array',items:id}},['plan_id','width','depth']),annotations:{readOnlyHint:true}},
- {name:'world_map_info',description:'Read generated world extent and terrain source for the whole map, independent of local block windows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'world_map_info',agent:true,description:'Read generated world extent and terrain source for the whole map, independent of local block windows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'world_map_tile',description:'Read a saved-world surface tile or horizontal Y slice. Pass its visibility_key from world_map_info to include construction visibility. A whole-view visibility_revision is also supported.',inputSchema:schema({x:i,z:i,level:i,slice_y:i,world_revision:id,visibility_revision:id,visibility_key:id},['x','z','level']),annotations:{readOnlyHint:true}},
- {name:'world_surface_at',description:'Read the actual saved top block and height at a world X/Z coordinate.',inputSchema:schema({x:i,z:i},['x','z']),annotations:{readOnlyHint:true}},
- {name:'world_visuals',description:'Read saved armor stand poses, particle emitters and captured Supplementaries creatures from selected Anvil chunks.',inputSchema:schema({chunk_positions:{type:'array',items:{type:'array',items:i,minItems:2,maxItems:2},maxItems:256},world_revision:id},['chunk_positions']),annotations:{readOnlyHint:true}},
+ {name:'world_surface_at',agent:true,description:'Read the actual saved top block and height at a world X/Z coordinate.',inputSchema:schema({x:i,z:i},['x','z']),annotations:{readOnlyHint:true}},
+ {name:'world_visuals',description:'Read saved armor stand poses, particle emitters and supported captured creatures from selected Anvil chunks.',inputSchema:schema({chunk_positions:{type:'array',items:{type:'array',items:i,minItems:2,maxItems:2},maxItems:256},world_revision:id},['chunk_positions']),annotations:{readOnlyHint:true}},
  {name:'world_scene_info',description:'Read the whole-world volumetric extent and source revision. render_view includes the current construction visibility.',inputSchema:schema({preview:{type:'boolean'},render_view:{type:'boolean'}}),annotations:{readOnlyHint:true}},
- {name:'get_scene_view',description:'Read the live camera, current display options and render statistics, or the current map view.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'get_scene_view',agent:true,description:'Read the live camera, current display options and render statistics, or the current map view.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'set_scene_camera',description:'Move the camera in the current 3D document using world coordinates. Optionally require the current view ID to match.',inputSchema:schema({position:xyz,target:xyz,mode:{type:'string',enum:['free','orbit']},expected_view_id:id},['position','target'])},
- {name:'get_scene_lighting',description:'Read preview time, night vision and whether the viewport is showing an Iris frame, still drawing or reporting an error.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
- {name:'set_scene_lighting',description:'Change only the supplied lighting settings. Use day_time:null to follow the save, pack:true for the selected shader pack, and low_power:true to reduce shader preview resolution during camera motion. Screenshots use their requested size.',inputSchema:schema({day_time:{type:['integer','null'],minimum:0,maximum:23999},pack:{type:'boolean'},night_vision:{type:'boolean'},low_power:{type:'boolean'}})},
+ {name:'get_scene_lighting',description:'Read time, night vision, the current renderer, and progress or errors for real-time and baked shadows.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'set_scene_lighting',description:'Change the lighting settings. Use day_time:null to follow the save. Use low_power:true to bake and reuse shadows from the selected shader pack. Use pack:true alone for real-time shader rendering. Screenshots use their requested size.',inputSchema:schema({day_time:{type:['integer','null'],minimum:0,maximum:23999},pack:{type:'boolean'},night_vision:{type:'boolean'},low_power:{type:'boolean'}})},
  {name:'set_scene_options',description:'Set 3D display mode, planning and barrier visibility, or the height range, grid and selection outline in a local view. Omitted options are retained.',inputSchema:schema({...sceneOptions,expected_view_id:id})},
  {name:'world_model_tile',description:'Read complete block states and exposed faces using their actual models and textures. visibility_key selects the current construction display.',inputSchema:schema({x:i,z:i,world_revision:id,visibility_key:id},['x','z']),annotations:{readOnlyHint:true}},
  {name:'world_volume_tile',description:'Read a bounded 3D voxel LOD mesh containing exterior, side and underside faces, without generating world chunks.',inputSchema:schema({x:i,z:i,level:i,world_revision:id},['x','z','level']),annotations:{readOnlyHint:true}},
@@ -38,10 +37,25 @@ export const MAP_TOOLS=[
  {name:'set_map_view',description:'Open the live map at the given world center, blocks per pixel and rotation in degrees. Set slice_y to a height for a horizontal slice or null for the surface.',inputSchema:schema({view:camera},['view'])},
  {name:'browse_world',description:'Read a local 3D window at a world position from the configured save.',inputSchema:schema({x:i,z:i,y:n,plan_id:id,keep_camera:{type:'boolean'},allow_saved:{type:'boolean'},navigation_id:id,expected_region_id:id,view_id:id,label:id},['x','z'])},
  {name:'open_plan_detail',description:'Enter saved-world 3D at a selected planning object.',inputSchema:schema({plan_id:id,allow_saved:{type:'boolean'},navigation_id:id,view_id:id,y:n},['plan_id'])},
- {name:'capture_map',description:'Save a PNG of the world overview and visible planning layers. Pass include_image:false to return only paths and metadata.',inputSchema:schema({view:camera,plan_id:id,width:i,height:i,include_image:{type:'boolean'}})},
+ {name:'capture_map',agent:true,description:'Save a PNG of the world overview and visible planning layers. Pass include_image:false to return only paths and metadata.',inputSchema:schema({view:camera,plan_id:id,width:i,height:i,include_image:{type:'boolean'}})},
  {name:'inspect_captured_plans',description:'Read the exact saved planning geometry associated with a map image, even after subsequent planning edits.',inputSchema:schema({capture_id:id,plan_id:id},['capture_id']),annotations:{readOnlyHint:true}},
  {name:'inspect_captured_scene',description:'Verify a panoramic PNG capture\'s frozen volumetric geometry and list its exact tile bounds, LODs and revisions.',inputSchema:schema({capture_id:id},['capture_id']),annotations:{readOnlyHint:true}},
 ];
+
+function terrainChunks(index){
+ const chunks=new Map();
+ return (x,z)=>{
+  const cx=Math.floor(x/16),cz=Math.floor(z/16),key=cx+','+cz;
+  if(!chunks.has(key)){
+   if(chunks.size>=128)chunks.delete(chunks.keys().next().value);
+   let chunk=null;
+   try{chunk=readSurfaceChunk(cx,cz,index);}catch{}
+   chunks.set(key,chunk);
+  }
+  return chunks.get(key);
+ };
+}
+
 export function mapService(ctx){
  const {root,planning,desktopRequest,snapshotPins,saveSnapshot,savePreview,displayRegion}=ctx;
  const viewFile=path.join(root,'map-view.json');
@@ -192,24 +206,29 @@ export function mapService(ctx){
    return surfaceTile(args.x,args.z,args.level,path.join(root,'map-cache'),index,args.slice_y??null,key?view:null);
   }
   if(name==='recommend_build_sites'){
-   const {plan,state}=planning.object(args.plan_id),index=worldIndex(),chunks=new Map();
+   const {plan,state}=planning.object(args.plan_id),index=worldIndex(),chunkAt=terrainChunks(index);
    if(state.world_uuid!==index.world_uuid)throw Error('规划与当前存档不匹配');
    const exclusions=(args.exclude_plan_ids??[]).map(id=>{
     const p=state.objects.find(o=>o.id===id&&o.type==='area'&&id!==plan.id);
     if(!p)throw Error('禁占范围需为其他区域规划');
     return p;
    });
-   function column(x,z){
-    const cx=Math.floor(x/16),cz=Math.floor(z/16),key=cx+','+cz;
-    if(!chunks.has(key)){
-     if(chunks.size>=128)chunks.delete(chunks.keys().next().value);
-     let chunk=null;
-     try{chunk=readSurfaceChunk(cx,cz,index);}catch{}
-     chunks.set(key,chunk);
-    }
-    return terrainColumn(chunks.get(key),x&15,z&15);
-   }
-   return {plan_id:plan.id,planning_revision:state.revision,world_revision:index.revision,source:'saved_anvil_surface',...recommendSites(plan,args,column,exclusions)};
+   const sites=recommendSites(plan,args,(x,z)=>terrainColumn(chunkAt(x,z),x&15,z&15),exclusions);
+   return {plan_id:plan.id,planning_revision:state.revision,world_revision:index.revision,source:'saved_anvil_surface',
+    ...sites,measurement:'ground_y_range 是完整占地的地面最低和最高 Y，surveyed_columns 是完整占地实查列数。候选外围的坡度和地基承托尚未检查。'};
+  }
+  if(name==='sample_world_surface'){
+   const {points,world_revision}=args;
+   if(!Array.isArray(points)||!points.length||points.length>24||points.some(point=>!Array.isArray(point)||point.length!==2||
+    point.some(value=>!Number.isSafeInteger(value)||Math.abs(value)>30000000)))throw Error('请提供 1–24 个有效的 [X,Z] 坐标');
+   const index=worldIndex(),chunkAt=terrainChunks(index);
+   if(world_revision!==undefined&&index.revision!==world_revision)throw Error('世界存档已变化，请刷新后重新采样');
+   return {world_revision:index.revision,source:'saved_anvil_surface',measurement:'仅补查指定点的地面与覆盖物，不替代完整占地的高程范围和实查列数。',samples:points.map(([x,z])=>{
+    const chunk=chunkAt(x,z),lx=x&15,lz=z&15;
+    const surface=chunk?.surface(lx,lz),ground=terrainColumn(chunk,lx,lz);
+    return {x,z,ground_y:ground?.y??null,surface_state:surface?.state??null,water:ground?.water??null,tree:ground?.tree??null,
+     ground_status:ground?.blocked?'blocked':ground?.empty?'empty':ground?'known':'unknown'};
+   })};
   }
   if(name==='world_surface_at')return {x:args.x,z:args.z,surface:sampleSurface(args.x,args.z),source:'saved_anvil_surface'};
   if(name==='save_map_view')return saveView(validateView(args.view));

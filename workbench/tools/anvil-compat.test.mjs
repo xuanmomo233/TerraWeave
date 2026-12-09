@@ -7,7 +7,7 @@ import {test} from 'node:test';
 import {deflateSync,gzipSync} from 'node:zlib';
 import {decodeAnvilLz4} from './anvil-lz4.mjs';
 import {identifyWorld,saveWorldSource,worldSource} from './world-source.mjs';
-import {decodeSurfaceChunk,readWorldChunk,sampleSurface,surfaceTile,worldIndex} from './world-surface.mjs';
+import {decodeSurfaceChunk,materialColor,readWorldChunk,sampleSurface,surfaceTile,worldIndex} from './world-surface.mjs';
 import {javaReleases} from '../minecraft-version.js';
 import {blockEntityAppearance} from './block-entity-appearance.mjs';
 import {normalizeAnvilPalette} from './anvil-block-palette.mjs';
@@ -18,8 +18,12 @@ import {snapshotBytes} from './project-store.mjs';
 import {constructionView,registerConstructionSource} from './construction-view.mjs';
 import {blockConverter} from './design-conversion.mjs';
 import {validateDesignPacket} from './world-writer.mjs';
-import {readBuildingTemplate,templateStateForTarget} from './building-template.mjs';
+import {readBuildingTemplate,templateStateForTarget} from '../plugins-src/building-template.mjs';
 import {readWorldVisuals} from './world-visuals.mjs';
+import {replaceModAdapters} from '../mod-render-adapters.js';
+import {hooks as supplementaries} from '../plugins-src/mods/supplementaries-server.mjs';
+
+replaceModAdapters([{namespaces:['supplementaries'],hooks:supplementaries}]);
 
 const short=n=>Buffer.from([n>>>8,n&255]);
 const int=n=>{const b=Buffer.alloc(4);b.writeInt32BE(n);return b;};
@@ -190,6 +194,21 @@ test('bare Anvil region directories infer a Java release and preserve the chosen
  assert.deepEqual(sampleSurface(0,0,false,index),{y:63,state:'minecraft:netherrack'});
  assert.deepEqual(fs.readdirSync(input),['r.0.0.mca']);
  assert.deepEqual(fs.readFileSync(file),before);
+});
+
+test('zoomed-out map texels integrate alternating blocks across their footprint',t=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'terraweave-map-filter-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ flatRegion(folder,javaReleases['1.20.1'],4,'minecraft:stone',-64);
+ const index=worldIndex(identifyWorld(folder)),cache=path.join(folder,'cache');
+ const white='minecraft:white_wool',dark='minecraft:deepslate';
+ const construction={block:(x,y,z)=>x<8?((Math.floor(x/2)+Math.floor(z/2))%2?white:dark):'minecraft:air'};
+ const near=surfaceTile(0,0,0,cache,index,79,construction),far=surfaceTile(0,0,2,cache,index,79,construction);
+ const avg=[16,8,0].reduce((color,k)=>color|(Math.round(((materialColor(white)>>k&255)+(materialColor(dark)>>k&255))/2)<<k),0);
+ assert.deepEqual(near.colors.slice(0,4),[materialColor(dark),materialColor(dark),materialColor(white),materialColor(white)]);
+ assert.deepEqual(far.colors.slice(0,2),[avg,avg]);
+ assert.deepEqual(far.availability.slice(0,5),[2,2,1,1,0]);
+ assert.deepEqual(far.coverage.slice(0,5),[255,255,255,255,0]);
 });
 
 for(const [version,layout] of [

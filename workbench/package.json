@@ -1,11 +1,13 @@
 {
   "name": "terraweave-workbench",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build:icons": "python tools/build-icons.py",
     "build:sdk": "python tools/release-windows.py",
+    "build:plugins": "node tools/build-extensions.mjs",
+    "build:extensions": "npm run build:plugins",
     "build:mac": "node tools/build-macos.mjs",
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
@@ -14,7 +16,7 @@
     "mcp": "node tools/creative-workbench.mjs --stdio",
     "mcp:writer": "node tools/writer-mcp.mjs --stdio",
     "terrain": "node tools/terrain-generator.mjs",
-    "test": "node --test tools/creative-workbench.test.mjs tools/tab-view-service.test.mjs tools/construction-view.test.mjs tools/design-core.test.mjs tools/project-store.test.mjs tools/workspace-ui.test.mjs tools/planning.test.mjs tools/anvil-compat.test.mjs tools/volume.test.mjs tools/fluid.test.mjs tools/textured-world.test.mjs tools/special-materials.test.mjs tools/copper-statues.test.mjs tools/bbmodel.test.mjs tools/render-context.test.mjs tools/void-world.test.mjs tools/project-catalog.test.mjs tools/world-writer.test.mjs tools/terrain-generator.test.mjs",
+    "test": "node --test tools/chat-providers.test.mjs tools/creative-workbench.test.mjs tools/tab-view-service.test.mjs tools/construction-view.test.mjs tools/design-core.test.mjs tools/project-store.test.mjs tools/workspace-ui.test.mjs tools/planning.test.mjs tools/anvil-compat.test.mjs tools/volume.test.mjs tools/fluid.test.mjs tools/textured-world.test.mjs tools/special-materials.test.mjs tools/copper-statues.test.mjs tools/bbmodel.test.mjs tools/render-context.test.mjs tools/void-world.test.mjs tools/project-catalog.test.mjs tools/world-writer.test.mjs tools/terrain-generator.test.mjs tools/workbench-plugins.test.mjs",
     "test:integration": "npm run test:ui",
     "test:design": "node --test tools/design-core.test.mjs tools/world-writer.test.mjs",
     "test:storage": "node --test tools/project-store.test.mjs",
@@ -31,7 +33,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "vite": "^7",
-    "typescript": "^5"
+    "marked": "18.4.1",
+    "typescript": "^5",
+    "vite": "^7"
   }
 }

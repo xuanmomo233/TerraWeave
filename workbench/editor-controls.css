@@ -1,0 +1,140 @@
+/* Surface colors inherit the user's preset and custom colors. A well is for
+   data entry; a raised face triggers a command; a tinted face tracks a mode. */
+:root {
+ --entry-face:color-mix(in srgb,var(--background) 72%,var(--field));
+ --entry-edge:color-mix(in srgb,var(--muted) 54%,var(--panel));
+ --command-face:color-mix(in srgb,var(--panel) 79%,var(--heading));
+ --command-edge:color-mix(in srgb,var(--muted) 55%,var(--panel));
+ --command-hover:color-mix(in srgb,var(--command-face) 78%,var(--accent));
+ --surface-rule:color-mix(in srgb,var(--line) 72%,var(--panel));
+ --lift:inset 0 1px 0 color-mix(in srgb,var(--heading) 18%,transparent),0 1px 1px #0003;
+}
+
+/* Property forms, project dialogs, import and plugin settings. */
+body :is(.editor-shell .property-section,dialog,.tree-search)
+ :is(input:not([type]),input[type=text],input[type=number],input[type=search],input[type=password],textarea) {
+ border:1px solid transparent;border-bottom-color:var(--entry-edge);border-radius:3px 3px 1px 1px;
+ background:var(--entry-face);color:var(--text);box-shadow:inset 0 1px 2px #0002;
+}
+body :is(.editor-shell .property-section,dialog,.tree-search)
+ :is(input:not([type]),input[type=text],input[type=number],input[type=search],input[type=password],textarea):focus {
+ outline:2px solid var(--accent);outline-offset:-2px;border-color:transparent;
+}
+body :is(.property-section,dialog) select {
+ background-color:var(--command-face);color:var(--text);border-color:var(--command-edge);border-radius:4px;
+}
+.editor-shell .property-section > button,
+.editor-shell .property-actions button,
+.bottom-dock :is(.history-actions,.gallery-toolbar,.dock-actions) button,
+dialog :is(.dialog-actions,.folder-picker,.render-pack-actions,.project-entry-actions,.theme-actions) button,
+#workbench-plugins :is(.plugin-actions,.plugin-editor,.dialog-actions) button {
+ background:var(--command-face);color:var(--heading);border:1px solid var(--command-edge);
+ border-radius:5px;box-shadow:var(--lift);font-weight:550;
+}
+:is(.property-section,.property-actions,.history-actions,.gallery-toolbar,.dialog-actions,.plugin-actions,.folder-picker) button:not(:disabled):hover {
+ background-color:var(--command-hover);color:var(--heading);
+}
+.editor-shell .property-actions #save-plan:not(:disabled),.editor-shell #apply-draft:not(:disabled),
+.editor-shell .property-actions #save-notes:not(:disabled),dialog .dialog-actions button.accent:not(:disabled),
+.editor-shell #set-camera-angle {
+ background:var(--accent);border:1px solid transparent;color:var(--on-accent);font-weight:650;box-shadow:var(--lift);
+}
+.editor-shell #set-camera-angle:hover:not(:disabled),dialog .dialog-actions button.accent:hover:not(:disabled){
+ filter:brightness(1.08)
+}
+:is(dialog,.editor-shell) :is(button,summary,select):focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+:is(.property-actions,.dialog-actions,.gallery-toolbar,.plugin-actions,.camera-inspector) button:active:not(:disabled){
+ box-shadow:inset 0 1px 2px #0004;
+}
+
+/* Flat navigation and segmented modes stay visually separate from commands. */
+
+.editor-shell .tool-rail button:not(.active):not(:hover),.editor-shell .view-buttons button:not(.active):not(:hover){
+ background:transparent;border-color:transparent;box-shadow:none
+}
+.editor-shell :is(.tool-rail,.view-buttons,.mode-switch) button.active {
+ background:var(--selected);color:var(--heading);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 65%,var(--line));border-radius:4px
+}
+.panel-view-tabs button,.editor-shell .bottom-dock .dock-bar button {box-shadow:none}
+.panel-view-tabs button[aria-pressed=true],.editor-shell .bottom-dock .dock-bar button.active {
+ color:var(--heading);box-shadow:inset 0 -2px var(--accent);
+}
+.project-panel .panel-title button:not(:disabled):hover,#planning-tree :is(.eye,.draft-locate,.tree-fold):not(:disabled):hover {
+ background:var(--selected);color:var(--heading);border-radius:4px
+}
+#planning-tree .tree-fold {min-height:22px}
+#planning-tree .tree-fold:disabled {opacity:.55}
+#planning-tree .planning-object[data-plan-id]>.eye {margin-inline-start:auto}
+#planning-tree .planning-object.draft .draft-version {color:var(--muted);font-size:.82em;font-variant-numeric:tabular-nums}
+#planning-tree .planning-object:not(.selected):hover {background:var(--panel-hover,var(--selected))}
+.project-panel .panel-title,.properties-panel .panel-title {letter-spacing:.015em}
+.project-panel .tree-search .icon {color:var(--muted)}
+.bottom-dock .capture-caption .capture-size,.bottom-dock .capture-time {color:var(--muted);font-variant-numeric:tabular-nums}
+.editor-shell .project-storage,.editor-shell .viewport-footer {border-top:1px solid var(--surface-rule)}
+.editor-shell .tree-search {gap:6px}
+.editor-shell .tree-search input {min-height:2rem;padding-inline:8px}
+.bottom-dock .gallery-toolbar {gap:6px;padding-block:4px}
+.bottom-dock .gallery-toolbar button {padding:3px 8px}
+.bottom-dock #capture-multi[aria-pressed=true] {color:var(--heading);background:var(--selected);border-color:var(--accent)}
+.bottom-dock #gallery button {border-radius:4px;border:1px solid var(--surface-rule);background:var(--field)}
+.bottom-dock #gallery button:hover {border-color:var(--accent)}
+.bottom-dock #gallery .capture-caption {color:var(--text)}
+.bottom-dock .capture-strip button.active {color:var(--heading);background:var(--selected)}
+dialog .dialog-actions {border-top:1px solid var(--surface-rule)}
+.menu-popup button[role=menuitem]:focus-visible {background:var(--selected);color:var(--heading)}
+dialog .plugin-list section {gap:8px 16px}
+dialog .plugin-actions {gap:6px}
+
+/* Camera values share an instrument well. The commit action has its own
+   baseline; navigation preferences take effect directly below the divider. */
+.camera-pose,.camera-navigation {display:grid;min-width:0}
+.camera-pose {gap:5px}
+.field-heading {font-size:.84rem;font-weight:600;color:var(--muted)}
+.camera-pose .field-heading:not(:first-child){margin-top:5px}
+#inspector .camera-pose .coords {
+ display:grid;gap:0;margin:0;background:var(--entry-face);
+ border:1px solid var(--surface-rule);border-bottom-color:var(--entry-edge);border-radius:4px;overflow:hidden;
+}
+#inspector .camera-pose .camera-position-fields {grid-template-columns:repeat(3,minmax(0,1fr))}
+#inspector .camera-pose .camera-angle-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+#inspector .camera-pose .coords label{
+ display:flex;align-items:center;min-width:0;gap:3px;margin:0;padding-inline:5px;
+ color:var(--muted);font-size:.84rem;line-height:1.2;
+}
+#inspector .camera-pose .coords label+label {border-inline-start:1px solid var(--surface-rule)}
+#inspector .camera-pose .coords label:focus-within {outline:2px solid var(--accent);outline-offset:-2px}
+#inspector .camera-pose .coords input {
+ min-width:0;width:100%;min-height:2.15rem;padding:2px 1px;margin:0;border:0;border-radius:0;
+ background:transparent;box-shadow:none;font:inherit;font-size:.95rem;font-variant-numeric:tabular-nums;color:var(--heading);outline:0;
+}
+.camera-pose label span {flex:none}
+#inspector .camera-pose .camera-angle-fields label {gap:0}
+#inspector .camera-angle-fields label>span:first-child {margin-inline-end:.4em}
+.camera-pose .camera-angle-fields .angle-value {
+ display:inline-flex;position:relative;align-items:center;flex:0 1 auto;
+ min-width:1ch;min-height:2.15rem;overflow:hidden;font-size:.95rem;font-variant-numeric:tabular-nums;
+}
+.angle-value::before {content:attr(data-value);visibility:hidden;white-space:pre;padding-inline-end:1px}
+#inspector .camera-pose .angle-value input {position:absolute;inset:0;font:inherit;padding-inline:0}
+#inspector .camera-angle-fields label>span:last-child {margin-inline-start:1px;color:var(--heading)}
+.camera-pose .axis-key {
+ min-width:1.2em;text-align:center;color:var(--muted);
+ font-weight:600;font-family:"Segoe UI",sans-serif;
+}
+.camera-inspector #set-camera-angle {
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;justify-self:end;
+ width:auto;min-height:2.05rem;padding:4px 12px;margin:5px 0 0;border-radius:5px;
+}
+#set-camera-angle .icon{width:15px;height:15px}
+.camera-navigation {border-top:1px solid var(--surface-rule);margin-top:12px;padding-top:10px;gap:6px}
+#inspector .camera-navigation label {display:grid;grid-template-columns:minmax(0,1fr) minmax(4rem,36%);align-items:center;gap:6px;margin:0}
+#inspector .camera-navigation input {margin:0;min-width:0;width:100%;text-align:end;font-variant-numeric:tabular-nums}
+@container (max-width:17rem){
+ #inspector .camera-pose .camera-position-fields {grid-template-columns:minmax(0,1fr)}
+ #inspector .camera-pose .camera-position-fields label+label {border-inline-start:0;border-top:1px solid var(--surface-rule)}
+ #inspector .camera-pose .camera-position-fields input {text-align:end}
+}
+@container (max-width:13rem){
+ #inspector .camera-pose .camera-angle-fields {grid-template-columns:1fr}
+ #inspector .camera-pose .camera-angle-fields label+label {border-inline-start:0;border-top:1px solid var(--surface-rule)}
+}

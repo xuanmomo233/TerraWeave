@@ -93,12 +93,19 @@ export function disposeBBModel({group,materials}){
  for(const material of materials.values()){material.map?.dispose();material.dispose();}
 }
 
-export function modelInstance(asset,placement,origin,started=0){
- const group=asset.group.clone(true),targets=new Map();
+function setModelTransform(group,placement,origin){
  group.position.fromArray(placement.position.map((v,i)=>v-origin[i]));
  group.rotation.y=-placement.yaw*rad;
  group.scale.setScalar(placement.scale);
- group.traverse(node=>{if(node.userData.node)targets.set(node.userData.node.id,node);});
+}
+
+export function modelInstance(asset,placement,origin,started=0){
+ const group=asset.group.clone(true),targets=new Map();
+ setModelTransform(group,placement,origin);
+ group.traverse(node=>{
+  if(node.userData.node)targets.set(node.userData.node.id,node);
+  if(node.isMesh)node.userData.workbenchPlacement=true;
+ });
  return {group,clip:asset.animations.find(clip=>clip.id===placement.clip_id),targets,started,finished:false,variables:new Map(),lastElapsed:0};
 }
 
@@ -141,7 +148,7 @@ export function modelLayer(scene,load,onChange,onError){
  const group=new THREE.Group(),cache=new Map(),instances=new Map();
  const beginnings=new Map();
  scene.add(group);
- let library,plans,criteria,revision=0;
+ let library,plans,criteria,preview,revision=0;
  function changed(){revision++;onChange();}
  function asset(id){
   if(!cache.has(id)){
@@ -161,7 +168,7 @@ export function modelLayer(scene,load,onChange,onError){
   }
   for(const placement of shown){
    if(instances.has(placement.id))continue;
-   const next={key:desired.get(placement.id)};
+   const next={key:desired.get(placement.id),placement};
    let beginning=beginnings.get(placement.id);
    if(!beginning||beginning.clip!==placement.clip_id||beginning.asset!==placement.model_id){
     beginning={when:performance.now(),clip:placement.clip_id,asset:placement.model_id};
@@ -170,7 +177,7 @@ export function modelLayer(scene,load,onChange,onError){
    instances.set(placement.id,next);
    asset(placement.model_id).then(loaded=>{
     if(instances.get(placement.id)!==next)return;
-    next.value=modelInstance(loaded,placement,origin,beginning.when);
+    next.value=modelInstance(loaded,preview?.id===placement.id?preview:placement,origin,beginning.when);
     poseModel(next.value,performance.now());
     group.add(next.value.group);changed();
    }).catch(error=>{
@@ -202,6 +209,42 @@ export function modelLayer(scene,load,onChange,onError){
   },
   get group(){return group;},
   get revision(){return revision;},
+  pickPlacement(ray,limit=Infinity){
+   if(!group.visible)return undefined;
+   const far=ray.far;
+   let nearest;
+   try{
+    ray.far=Math.min(far,limit);
+    for(const {placement,value} of instances.values()){
+     if(!value)continue;
+     const meshes=[];
+     value.group.traverseVisible(node=>{if(node.isMesh)meshes.push(node);});
+     value.group.updateWorldMatrix(true,true);
+     const hit=ray.intersectObjects(meshes,false)[0];
+     if(hit&&hit.distance<ray.far){ray.far=hit.distance;nearest=placement;}
+    }
+    return nearest;
+   }finally{ray.far=far;}
+  },
+  previewPlacement(next){
+   const previous=preview;
+   preview=next;
+   for(const id of new Set([previous?.id,next?.id])){
+    const entry=instances.get(id);
+    if(entry?.value)setModelTransform(entry.value.group,next?.id===id?next:entry.placement,criteria.origin);
+   }
+   onChange();
+  },
+  async placementBounds(placement){
+   const cached=await asset(placement.model_id);
+   const entry=instances.get(placement.id),origin=criteria?.origin;
+   const live=origin&&entry?.key===JSON.stringify([placement,origin])?entry.value:null;
+   if(live)return new THREE.Box3().setFromObject(live.group,true).translate(new THREE.Vector3(...origin));
+   const now=performance.now(),start=beginnings.get(placement.id);
+   const preview=modelInstance(cached,placement,[0,0,0],start&&start.clip===placement.clip_id&&start.asset===placement.model_id?start.when:now);
+   poseModel(preview,now);
+   return new THREE.Box3().setFromObject(preview.group,true);
+  },
   showLive(visible){group.visible=visible;},
   async capture(target,placements,origin,now){
    const capture=new THREE.Group();

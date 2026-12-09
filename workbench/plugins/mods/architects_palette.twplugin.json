@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "api_version": 1,
+  "id": "mod_architects_palette",
+  "title": "Architects Palette · 模组适配",
+  "description": "从用户提供的 JAR 读取 Architects Palette 的方块资源。",
+  "version": "1.0.0",
+  "kind": "mod_render",
+  "namespaces": [
+    "architects_palette"
+  ],
+  "renderer": "var p={unwrap:e=>e.loader===\"architects_palette:wrapped\"?e.wrapped_model:void 0};export{p as hooks};\n"
+}

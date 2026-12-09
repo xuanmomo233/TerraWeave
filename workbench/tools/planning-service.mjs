@@ -5,14 +5,14 @@ import {planBounds,planningHeight,validatePlan} from './planning-core.mjs';
 
 const id={type:'string'},point={type:'array',items:{type:'number'},minItems:2,maxItems:2},schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 export const PLANNING_TOOLS=[
- {name:'planning_state',description:'Read the world-scale planning layers, areas, routes, markers, visibility and selected object.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
+ {name:'planning_state',agent:true,description:'Read the world-scale planning layers, areas, routes, markers, visibility and selected object.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'create_layer',description:'Create a map planning layer. It is independent of Minecraft chunk size.',inputSchema:schema({name:id,color:id},['name'])},
  {name:'update_layer',description:'Rename or show/hide a planning layer.',inputSchema:schema({layer_id:id,name:id,visible:{type:'boolean'},color:id},['layer_id'])},
  {name:'delete_layer',description:'Remove a layer and its owned blocks from the workbench view. Optional forget_history removes undo references.',inputSchema:schema({layer_id:id,forget_history:{type:'boolean'}},['layer_id'])},
- {name:'save_plan',description:'Create/update a world-scale area polygon, road polyline or point marker. No block-volume or chunk-size restriction.',inputSchema:schema({plan_id:id,layer_id:id,type:{type:'string',enum:['area','route','marker']},name:id,notes:id,points:{type:'array',items:point},color:id,width:{type:'number'},visible:{type:'boolean'},preserve_selection:{type:'boolean'},min_y:{type:['integer','null']},max_y:{type:['integer','null']}},[])},
+ {name:'save_plan',agent:true,description:'Create/update a world-scale area polygon, road polyline or point marker. No block-volume or chunk-size restriction.',inputSchema:schema({plan_id:id,layer_id:id,type:{type:'string',enum:['area','route','marker']},name:id,notes:id,points:{type:'array',items:point},color:id,width:{type:'number'},visible:{type:'boolean'},preserve_selection:{type:'boolean'},min_y:{type:['integer','null']},max_y:{type:['integer','null']}},[])},
  {name:'delete_plan',description:'Remove a planning object and its owned blocks from the workbench view. Planning undo restores both.',inputSchema:schema({plan_id:id},['plan_id'])},
  {name:'select_plan',description:'Select a planning object for the user/Codex discussion context.',inputSchema:schema({plan_id:id})},
- {name:'inspect_plan',description:'Read exact planning geometry, bounds, purpose, layer and associated local designs.',inputSchema:schema({plan_id:id}),annotations:{readOnlyHint:true}},
+ {name:'inspect_plan',agent:true,description:'Read exact planning geometry, bounds, purpose, layer and associated local designs.',inputSchema:schema({plan_id:id}),annotations:{readOnlyHint:true}},
  {name:'undo_plan',description:'Undo a map planning change without changing the world.',inputSchema:schema({})},
  {name:'redo_plan',description:'Redo a map planning change without changing the world.',inputSchema:schema({})},
 ];

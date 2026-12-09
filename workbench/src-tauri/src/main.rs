@@ -146,6 +146,22 @@ fn open_local_directory(directory:&Path)->Result<(),String>{
   .map(|_|()).map_err(|e|format!("无法打开目录：{e}"))
 }
 #[tauri::command]
+fn open_reference_link(url:String)->Result<(),String>{
+ if url.len()>4096{return Err("链接过长".into())}
+ let url=tauri::Url::parse(&url).map_err(|_|"无效的网页链接".to_string())?;
+ if !matches!(url.scheme(),"http"|"https")||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some(){
+  return Err("请选择有效的 HTTP 或 HTTPS 链接".into())
+ }
+ #[cfg(target_os="windows")]
+ let program="explorer.exe";
+ #[cfg(target_os="macos")]
+ let program="open";
+ #[cfg(not(any(target_os="windows",target_os="macos")))]
+ let program="xdg-open";
+ std::process::Command::new(program).arg(url.as_str()).spawn()
+  .map(|_|()).map_err(|e|format!("无法打开网页：{e}"))
+}
+#[tauri::command]
 async fn open_project_folder(id:String,kind:String,capture_id:Option<String>,project_epoch:u64)->Result<(),String>{
  let details=workbench::workbench_call("project_locations".into(),serde_json::json!({"id":id}),project_epoch,None).await?;
  let root=Path::new(details["project_directory"].as_str().ok_or("工程目录不可读取")?);
@@ -181,10 +197,15 @@ fn center_view_cursor(window:tauri::Window,x:i32,y:i32)->Result<(),String>{
  Ok(())
 }
 #[tauri::command]
-async fn pick_design_export(window:tauri::Window,template:Option<bool>)->Result<Option<String>,String>{
+async fn pick_design_export(window:tauri::Window,template:Option<bool>,formats:Option<Vec<String>>)->Result<Option<String>,String>{
  let dialog=window.dialog().file().set_parent(&window);
  let dialog=if template.unwrap_or(false) {
-  dialog.set_title("导入建筑模板").add_filter("WorldEdit / Litematica", &["schem","schematic","litematic"])
+  let defaults=[".schem",".schematic",".litematic"].map(str::to_owned);
+  let extensions=formats.as_deref().unwrap_or(&defaults).iter().filter_map(|format|format.strip_prefix('.'))
+   .filter(|format|!format.is_empty()&&format.len()<=24&&format.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()))
+   .collect::<Vec<_>>();
+  if extensions.is_empty(){return Err("当前工程没有启用可用的模板格式".into());}
+  dialog.set_title("导入建筑模板").add_filter("已启用的模板格式",&extensions)
  }else{dialog.set_title("选择原建筑导出文件").add_filter("工坊建筑文件", &["json"])};
  let picked=tauri::async_runtime::spawn_blocking(move||dialog.blocking_pick_file()).await.map_err(|e|e.to_string())?;
  picked.map(|entry|entry.into_path().map_err(|e|e.to_string()).and_then(|path|
@@ -222,10 +243,44 @@ fn main(){
  workbench::recover_requests().expect("Recover pending desktop requests");
  let mut context=tauri::generate_context!();
  if std::env::var("MAP_WORKBENCH_TEST_HIDDEN").as_deref()==Ok("1"){for window in &mut context.config_mut().app.windows{window.visible=false;}}
- tauri::Builder::default().plugin(tauri_plugin_dialog::init()).setup(|app|{
+ tauri::Builder::default().register_asynchronous_uri_scheme_protocol("twpanel", |_ctx,request,responder|{
+  let route=request.uri().path().to_owned();
+  std::thread::spawn(move||{
+   let load=||->Result<String,String>{
+    let parts:Vec<_>=route.trim_start_matches('/').split('/').collect();
+    if parts.len()!=4||parts[1..].iter().any(|s|s.len()>80||!s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')){
+     return Err("无效的面板地址".into());
+    }
+    let state=workbench::page_root(parts[0].parse().map_err(|_|"无效的工程标识")?)?;
+    let args=serde_json::json!({"plugin":parts[1],"panel":parts[2],"revision":parts[3],"event":{"action":"view"}});
+    let result=ui_worker::request("workbench_panel_event",args,&state)?;
+    result.as_str().map(str::to_owned).ok_or_else(||"无效的面板内容".into())
+   };
+   let (status,mime,body)=match load(){Ok(html)=>(200,"text/html; charset=utf-8",html),Err(error)=>(404,"text/plain; charset=utf-8",error)};
+   responder.respond(tauri::http::Response::builder().status(status).header("Content-Type",mime)
+    .header("Cache-Control","no-store").header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none'; base-uri 'none'")
+    .body(body.into_bytes()).unwrap());
+  });
+ }).register_asynchronous_uri_scheme_protocol("twrender", |_ctx,request,responder|{
+  let route=request.uri().path().to_owned();
+  std::thread::spawn(move||{
+   let load=||->Result<String,String>{
+    let parts:Vec<_>=route.trim_start_matches('/').split('/').collect();
+    if parts.len()!=3||!parts[1].starts_with("mod_")||parts[1].len()>40||!parts[1].bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')||parts[2].len()!=64||!parts[2].bytes().all(|b|b.is_ascii_hexdigit()){
+     return Err("无效的渲染插件地址".into());
+    }
+    let state=workbench::page_root(parts[0].parse().map_err(|_|"无效的工程标识")?)?;
+    let source=ui_worker::request("workbench_renderer_source",serde_json::json!({"plugin":parts[1],"revision":parts[2]}),&state)?;
+    source.as_str().map(str::to_owned).ok_or_else(||"无效的渲染插件入口".into())
+   };
+   let (status,mime,body)=match load(){Ok(source)=>(200,"text/javascript; charset=utf-8",source),Err(error)=>(404,"text/plain; charset=utf-8",error)};
+   responder.respond(tauri::http::Response::builder().status(status).header("Content-Type",mime)
+    .header("Access-Control-Allow-Origin","*").header("Cache-Control","no-store").header("X-Content-Type-Options","nosniff").body(body.into_bytes()).unwrap());
+  });
+ }).plugin(tauri_plugin_dialog::init()).setup(|app|{
   if let Some(window)=app.get_webview_window("main"){workbench::monitor_window(window);}
   Ok(())
- }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_capture_batch,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
+ }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_capture_batch,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,open_reference_link,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
 }
 #[cfg(test)]mod tests{
  use super::*;

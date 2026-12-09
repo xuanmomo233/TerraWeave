@@ -6,8 +6,42 @@ import {makeIndex,cellsInChunk,patchLocalIndex} from '../chunk-index.js';
 import {snapshotDelta,applySnapshotDelta,affectedChunkColumns} from '../snapshot-delta.js';
 import {ChunkRenderer} from '../chunk-renderer.js';
 import {snapshotBytes} from './project-store.mjs';
-import {TexturedWorld,modelGroupKey} from '../textured-world.js';
+import {TexturedWorld} from '../textured-world.js';
+import {modelPartsCache} from '../model-parts-cache.js';
 import {buildState} from '../model-terrain.js';
+import {shadowMatrices} from '../offline-iris-view.js';
+import {filterTerrainAtlas} from './iris-runtime.mjs';
+
+test('baked Iris shadows retain the pack projection and sample the same world position from a moved camera',()=>{
+ const camera=new THREE.PerspectiveCamera(),anchor=new THREE.Vector3(20,40,-30);
+ const inputs={pack:{shadow_distance:100,sun_path_rotation:30}};
+ const world=new THREE.Vector3(12,45,19);
+ camera.position.copy(anchor);
+ const baked=shadowMatrices(camera,inputs,3500,anchor);
+ camera.position.add(new THREE.Vector3(13,0,-19));
+ const moved=shadowMatrices(camera,inputs,3500,anchor);
+ const live=shadowMatrices(camera,inputs,3500);
+ assert.ok(moved.shadowView.equals(baked.shadowView));
+ assert.ok(moved.shadowProjection.equals(live.shadowProjection));
+ assert.ok(!live.shadowView.equals(baked.shadowView));
+ const bakedSample=world.clone().applyMatrix4(baked.shadowView).applyMatrix4(baked.shadowProjection);
+ const relativeSample=world.clone().sub(camera.position).applyMatrix4(moved.shadowRotation).applyMatrix4(moved.shadowProjection);
+ assert.ok(bakedSample.distanceTo(relativeSample)<1e-9);
+ assert.ok(!shadowMatrices(camera,inputs,10000,anchor).shadowView.equals(baked.shadowView));
+});
+
+test('terrain filtering wraps implicit atlas reads and preserves pack-defined sampling',()=>{
+ const source='#version 120\nvoid main(){texture2D(texture, uv);texture2D(gtexture, uv);texture2D(noisetex, uv);texture2DLod(texture,uv,0.0);}';
+ const result=filterTerrainAtlas(source,['gtexture']);
+ assert.match(result,/main\(\)\{twSampleTerrainAtlas\(texture, uv\)/);
+ assert.match(result,/texture2D\(gtexture, uv\)/);
+ assert.match(result,/texture2D\(noisetex, uv\)/);
+ assert.match(result,/texture2DLod\(texture,uv,0\.0\)/);
+ assert.match(result,/clamp\(uv +/);
+});
+
+
+
 test('a conduit supplies shaded geometry and keeps its water geometry when submerged',async()=>{
  const options={makeMaterial:(name,id)=>{const material=new THREE.MeshLambertMaterial();material.name=name;material.userData.water=id==='water';return material;}};
  const [conduit]=await buildState('minecraft:conduit[waterlogged=false]',options);
@@ -91,6 +125,6 @@ test('grass at a preview boundary does not acquire artificial vertical walls',()
 test('context is bounded to legal coordinates and participates in immutable snapshot identity',()=>{
  const positions=contextPositions([0,-64,0,47,-1,47]);assert.ok(positions.every(p=>p[1]>=-64&&p[1]<=319));assert.equal(new Set(positions.map(p=>p.join(','))).size,positions.length);const base={minecraft:'1.20.1',world:'world',uuid:'test',bounds:[0,59,0,0,59,0],blocks:{'0,59,0':water}},a={...base,context_blocks:{'-1,59,0':water}},b={...base,context_blocks:{'-1,59,0':air}};assert.notEqual(snapshotBytes(a),snapshotBytes(b));assert.equal(snapshotBytes(a),snapshotBytes({...a,captured_at:'later'}));assert.deepEqual(draftContext(a.context_blocks,{'-1,59,0':water},{'-1,59,0':grass},true),{'-1,59,0':grass});
 });
-test('overhanging geometry is excluded by its owning block rather than cut through its visible shape',()=>{
- const world=new TexturedWorld(new THREE.Scene(),()=>{},()=>{}),state='minecraft:test',source=new THREE.BoxGeometry(2,1,1).translate(.5,.5,.5),material=new THREE.MeshLambertMaterial();world.prepared.set(modelGroupKey({state,mask:0,fluid_mask:0}),[{geometry:source,material}]);world.atlas={texture:new THREE.Texture(),rects:new Map(),white:{x:0,y:0,w:1,h:1},dimension:16};const encoded=(59+64)*1024+31,tile={x:-1,z:0,bounds:[-32,-64,0,0,320,32],groups:[{state,mask:0,fluid_mask:0,positions:[encoded]}]},group=world.bake(tile,[-32,-64,0]),mesh=group.children[0],p=mesh.geometry.getAttribute('position'),owners=mesh.geometry.getAttribute('blockOwner');assert.ok(Array.from(p.array).some((n,i)=>i%3===0&&n>32));for(let i=0;i<owners.count;i++)assert.equal(owners.getX(i),encoded);assert.equal(mesh.geometry.index.count,source.index.count);assert.equal(p.count,source.getAttribute('position').count);assert.deepEqual(world.hitBlock({object:mesh,face:{a:0,normal:new THREE.Vector3(1,0,0)}}).coordinate,[-1,59,0]);const shader={uniforms:{},vertexShader:'#include <worldpos_vertex>',fragmentShader:'#include <dithering_fragment>'};mesh.material.onBeforeCompile(shader);assert.ok(shader.fragmentShader.includes('lessThan(owner,previewMax)'));assert.ok(!shader.fragmentShader.includes('vPreviewPosition'));world.dispose(group);for(const m of world.materials.values())m.dispose();world.atlas.texture.dispose();source.dispose();material.dispose();
+test('overhanging geometry is excluded by its owning block rather than cut through its visible shape',async()=>{
+ const state='minecraft:test',source=new THREE.BoxGeometry(2,1,1).translate(.5,.5,.5),material=new THREE.MeshLambertMaterial();const world=new TexturedWorld(new THREE.Scene(),()=>{},modelPartsCache(async()=>[{geometry:source,material}]));world.atlas={texture:new THREE.Texture(),rects:new Map(),white:{x:0,y:0,w:1,h:1},dimension:16};const encoded=(59+64)*1024+31,tile={x:-1,z:0,bounds:[-32,-64,0,0,320,32],groups:[{state,mask:0,fluid_mask:0,positions:[encoded]}]},group=world.bake(await world.prepare(tile),[-32,-64,0]),mesh=group.children[0],p=mesh.geometry.getAttribute('position'),owners=mesh.geometry.getAttribute('blockOwner');assert.ok(Array.from(p.array).some((n,i)=>i%3===0&&n>32));for(let i=0;i<owners.count;i++)assert.equal(owners.getX(i),encoded);assert.equal(mesh.geometry.index.count,source.index.count);assert.equal(p.count,source.getAttribute('position').count);assert.deepEqual(world.hitBlock({object:mesh,face:{a:0,normal:new THREE.Vector3(1,0,0)}}).coordinate,[-1,59,0]);const shader={uniforms:{},vertexShader:'#include <worldpos_vertex>',fragmentShader:'#include <dithering_fragment>'};mesh.material.onBeforeCompile(shader);assert.ok(shader.fragmentShader.includes('lessThan(owner,previewMax)'));assert.ok(!shader.fragmentShader.includes('vPreviewPosition'));world.dispose(group);for(const m of world.materials.values())m.dispose();world.atlas.texture.dispose();source.dispose();material.dispose();
 });

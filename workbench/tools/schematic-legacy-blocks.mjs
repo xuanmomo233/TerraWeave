@@ -1,4 +1,4 @@
-// Block ID and metadata table from PrismarineJS/minecraft-data, data/pc/common/legacy.json.
+// Legacy block ID and metadata table from PrismarineJS/minecraft-data, data/pc/common/legacy.json.
 // Revision 0a9bada15dbbdf34f0d11f2a77b0586df02760f4.
 // Copyright (c) PrismarineJS contributors. MIT License.
 //

@@ -13,6 +13,12 @@ const dimensions={
 
 export function validDayTime(time){return Number.isInteger(time)&&time>=0&&time<hours;}
 export function effectiveDayTime(saved,manual){return validDayTime(manual)?manual:validDayTime(saved)?saved:noon;}
+export function previewLightingMode({low_power,pack}){
+ return low_power?'baked':pack?'pack':'workbench';
+}
+export function changePreviewLighting(previous,changes){
+ return {...previous,...changes,low_power:changes.low_power??(Object.hasOwn(changes,'pack')?false:previous.low_power)};
+}
 export function readPreviewLighting(storage,projectKey){
  try{
   const scoped=projectKey?storage.getItem(lightKey+'.'+projectKey):null;

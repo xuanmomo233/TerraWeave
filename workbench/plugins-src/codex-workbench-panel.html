@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex</title>
+<style>
+:root {
+  color-scheme:dark;
+  --background:#16181d; --chrome:#1b1e24; --panel:#23262d; --field:#2b2f38; --text:#e2e4ea;
+  --muted:#b0b5c2; --heading:#f4f5f8; --accent:#aab9fa; --selected:#363e56; --line:#424751; --on-accent:#17213a;
+  font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;
+}
+* { box-sizing:border-box; }
+[hidden] { display:none!important; }
+body { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100dvh; margin:0; color:var(--text); background:var(--panel); }
+button,select,input,textarea { font:inherit; color:inherit; }
+button { cursor:pointer; padding:.26rem .46rem; border:1px solid transparent; border-radius:5px; background:transparent; }
+button:hover:not(:disabled) { background:var(--field); }
+:is(button,summary,select,input,textarea):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+button:disabled,select:disabled { opacity:.5; cursor:default; }
+svg { width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;flex:none }
+header { background:var(--chrome); border-bottom:1px solid var(--line); }
+.topbar { display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);gap:.12rem;align-items:center;padding:.34rem .52rem; }
+.icon-button { display:inline-grid;place-items:center;min-width:1.85rem;height:1.85rem;padding:0;color:var(--muted); }
+#browse { display:flex;align-items:center;gap:.43rem;min-width:0;text-align:left;color:var(--heading);font-size:.92rem; }
+#browse span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+#settings-panel { padding:.48rem .7rem .58rem;border-top:1px solid var(--line);font-size:.81rem; }
+.account-line { display:flex;flex-wrap:wrap;align-items:center;gap:.18rem .35rem; }
+#account-status { flex:1;min-width:7rem;overflow-wrap:anywhere; }
+#limits { display:block;color:var(--muted);overflow-wrap:anywhere; }
+#limits:empty { display:none; }
+main { min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:.64rem .72rem; }
+h2 { color:var(--heading);margin:.1rem 0 .45rem;font-size:.88rem;font-weight:600; }
+#sessions { max-width:64ch;margin:0 auto; }
+#history-scopes { display:flex;align-items:center;flex-wrap:wrap;gap:.18rem;margin:0 0 .4rem; }
+#history-scopes button { font-size:.8rem;color:var(--muted); }
+#history-scopes button[aria-pressed="true"] { color:var(--heading);background:var(--selected); }
+#archived-history { margin-inline-start:auto; }
+#session-list { display:grid;gap:.06rem; }
+.session-row { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-radius:6px; }
+.session-row:is(:hover,:focus-within) { background:var(--field); }
+.session-row:has([aria-current="true"]) { background:var(--selected); }
+.thread { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.38rem;min-height:2rem;text-align:left;padding:.3rem .34rem; }
+.thread-label { min-width:0;display:flex;align-items:center;gap:.3rem; }
+.thread-title { min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden; }
+.thread-pin { color:var(--muted);width:.8rem;height:.8rem; }
+.thread-meta,#more-history,#next-history,#empty-history { font-size:.8rem;color:var(--muted); }
+.thread-meta { white-space:nowrap; }
+.thread-meta[data-status="running"] { color:var(--accent); }
+.session-more { opacity:.65; }
+.session-row:is(:hover,:focus-within) .session-more { opacity:1; }
+#session-search { width:100%;margin-bottom:.28rem;padding:.34rem .45rem;background:var(--background);border:1px solid var(--line);border-radius:5px; }
+#session-search::placeholder,#prompt::placeholder { color:var(--muted);opacity:1; }
+#more-history { margin-top:.26rem;padding-left:.34rem; }
+#next-history { margin-top:.26rem; }
+#empty-history { margin:.4rem 0;overflow-wrap:anywhere; }
+#quick { display:flex;flex-wrap:wrap;gap:.22rem;margin-top:.54rem; }
+#quick button { font-size:.8rem;color:var(--muted); }
+#conversation { max-width:68ch;margin:0 auto; }
+#earlier { display:block;margin:0 auto .55rem;color:var(--accent);font-size:.81rem; }
+article { margin:0 0 .72rem;min-width:0;overflow-wrap:anywhere; }
+article.user { position:relative;width:fit-content;max-width:94%;margin-left:auto;background:var(--selected);padding:.43rem .62rem;border-radius:9px 9px 2px 9px;white-space:pre-wrap; }
+article.user:has(.message-actions:not([hidden])) { padding-inline-end:2.06rem; }
+article.user small { display:block;color:var(--muted);font-size:.78rem; }
+.message-actions { position:absolute;inset-block-start:.34rem;inset-inline-end:.28rem; }
+.message-actions .icon-button { min-width:1.55rem;height:1.4rem; }
+.message-actions svg { width:.86rem;height:.86rem; }
+article.assistant { color:var(--text); }
+article .text p, article .text :is(ul,ol) { margin:.18rem 0 .48rem; }
+article .text :is(ul,ol) { padding-inline-start:1.35rem; }
+article .text :is(h1,h2,h3,h4,h5,h6) { margin:.68rem 0 .23rem;font-size:1.03rem;color:var(--heading); }
+article .text code { padding:.05em .24em;border-radius:3px;background:var(--field);font:.9em Consolas,monospace; }
+article .text pre,.markdown-table { overflow:auto;margin:.4rem 0; }
+article .text pre { padding:.48rem;background:var(--field); }
+article .text pre code { padding:0; }
+article .text table { border-collapse:collapse; }
+article .text :is(th,td) { border:1px solid var(--line);padding:.15rem .4rem; }
+.activity { margin:.22rem 0 .74rem;font-size:.83rem;color:var(--muted); }
+.activity summary { list-style:none;display:flex;align-items:baseline;gap:.38rem;min-width:0;padding:.24rem .35rem;cursor:pointer;border-radius:5px; }
+.activity summary::-webkit-details-marker { display:none; }
+.activity summary:hover { background:var(--field);color:var(--text); }
+.activity .disclosure { width:.8rem;height:.8rem;align-self:center; }
+.activity details[open] > summary .disclosure,.activity[open] > summary .disclosure { transform:rotate(90deg); }
+.activity-title { flex:1;min-width:0;overflow-wrap:anywhere; }
+.activity-meta { flex:none;font-variant-numeric:tabular-nums; }
+.activity > summary .activity-title { font-weight:600; }
+.activity > summary[data-running="true"] .activity-meta { color:var(--accent); }
+.activity-body { margin:.2rem 0 .12rem .72rem;padding:.16rem 0 .16rem .35rem;border-inline-start:1px solid var(--line); }
+.record > summary { color:var(--text); }
+.record > summary .activity-meta { color:var(--muted); }
+.record-path .activity-title { font-family:Consolas,monospace; }
+.record-content { min-width:0;margin:.12rem 0 .36rem 1.48rem;overflow-wrap:anywhere; }
+.record-content :is(p,ol,ul) { margin:.25rem 0; }
+.record-content pre { margin:.26rem 0 .48rem;padding:.45rem .55rem;max-height:14rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--background);border-radius:5px;font:.91em/1.5 Consolas,monospace; }
+.record-caption { display:block;color:var(--muted); }
+.record-step[data-status="inProgress"] { color:var(--accent); }
+.record-step[data-status="completed"] { color:var(--text); }
+.diff-added { color:var(--text);background:color-mix(in srgb,var(--accent),transparent 82%); }
+.diff-removed { color:var(--text);background:color-mix(in srgb,var(--muted),transparent 83%); }
+footer { min-width:0;padding:.38rem .55rem .57rem; }
+#feedback:not(:empty) { display:block;margin:0 .2rem .28rem;color:var(--muted);font-size:.8rem;overflow-wrap:anywhere; }
+#archive-banner,#edit-banner:not([hidden]) { display:flex;align-items:center;justify-content:space-between;gap:.38rem;font-size:.8rem;color:var(--muted); }
+#archive-banner button { color:var(--accent); }
+#edit-banner { padding:0 .18rem .22rem;border-bottom:1px solid var(--line);margin-bottom:.22rem; }
+.composer { padding:.42rem .43rem .38rem;border:1px solid var(--line);border-radius:9px;background:var(--background); }
+.composer:focus-within { border-color:color-mix(in srgb,var(--accent),var(--line) 32%); }
+.composer.dragging { border-color:var(--accent); }
+#selection { display:block;color:var(--muted);font-size:.76rem;padding:.03rem .22rem .18rem;overflow-wrap:anywhere; }
+#attachments { display:flex;flex-wrap:wrap;gap:.24rem;margin:.13rem .15rem; }
+#attachments:empty { display:none; }
+.attachment { display:flex;align-items:center;gap:.28rem;padding:.12rem .2rem .12rem .28rem;border:1px solid var(--line);border-radius:5px;max-width:100%;font-size:.78rem; }
+.attachment span { min-width:0;max-width:13rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.attachment img { width:1.32rem;height:1.32rem;object-fit:cover;border-radius:3px; }
+.attachment button { min-width:1.4rem;height:1.4rem;padding:0; }
+.attachment svg { width:.76rem;height:.76rem; }
+#prompt { display:block;width:100%;min-height:min(6rem, 25dvh);max-height:min(17rem, 44dvh);field-sizing:content;resize:none;border:0;border-radius:4px;background:transparent;padding:.18rem .22rem .38rem;caret-color:var(--accent);overflow-y:auto;scrollbar-width:thin; }
+@supports not (field-sizing:content){#prompt{resize:vertical;}}
+#prompt:focus { outline:none; }
+.toolbar { display:flex;flex-wrap:wrap;gap:.2rem;align-items:center; }
+.compose-options { display:flex;flex:1;justify-content:flex-end;align-items:center;gap:.14rem;min-width:0; }
+.compose-options select { min-width:0;max-width:min(100%,12em);padding:.23rem .12rem;border:1px solid transparent;border-radius:4px;background:var(--background);font-size:.82rem;text-overflow:ellipsis; }
+.compose-options select:hover:not(:disabled) { border-color:var(--line);background:var(--field); }
+#model { flex:0 1 auto; }
+#effort { flex:0 0 auto;max-width:4.7em; }
+#send { display:grid;place-items:center;flex:none;width:1.9rem;height:1.9rem;padding:0;border-radius:6px;background:var(--accent);color:var(--on-accent); }
+#send:hover:not(:disabled) { background:color-mix(in srgb,var(--accent) 84%,var(--heading)); }
+#stop { background:var(--selected);border-color:var(--line);color:var(--heading); }
+#send[data-steer="true"] { background:var(--selected);border-color:var(--line);color:var(--heading); }
+.menu { position:fixed;inset:auto;margin:0;width:max-content;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);overflow:auto;padding:.22rem;min-width:9.2rem;background:var(--chrome);color:var(--text);border:1px solid var(--line);border-radius:7px; }
+.menu button { display:block;text-align:start;width:100%;padding:.32rem .55rem; }
+.menu hr { height:1px;border:0;background:var(--line);margin:.15rem .26rem; }
+dialog { width:min(24rem,calc(100% - 1.2rem));padding:.85rem;border:1px solid var(--line);border-radius:9px;color:var(--text);background:var(--panel); }
+dialog::backdrop { background:color-mix(in srgb,var(--background),transparent 30%); }
+dialog p { color:var(--muted);overflow-wrap:anywhere;margin:.36rem 0 .66rem; }
+dialog input { width:100%;border:1px solid var(--line);border-radius:5px;background:var(--background);padding:.34rem .48rem; }
+.dialog-actions { display:flex;justify-content:flex-end;gap:.3rem;margin-top:.66rem; }
+.dialog-actions button { background:var(--field); }
+#dialog-submit { background:var(--accent);color:var(--on-accent); }
+@media(max-width:18rem){.compose-options select { font-size:.77rem; } .activity { font-size:.8rem; } }
+</style>
+</head>
+<body>
+<header>
+ <div class="topbar">
+  <button id="browse" type="button" aria-label="会话历史" title="会话历史"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h7"/></svg><span id="thread-title">Codex 会话</span></button>
+  <button id="thread-menu" class="icon-button" type="button" hidden aria-label="当前会话操作" title="当前会话操作" aria-haspopup="menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.6"/></svg></button>
+  <button id="account-toggle" class="icon-button" type="button" aria-label="账户与用量" aria-controls="settings-panel" aria-expanded="false" title="账户与用量"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.1" r="2.15"/><path d="M3.3 13v-.8a3.1 3.1 0 0 1 3.1-3.1h3.2a3.1 3.1 0 0 1 3.1 3.1v.8"/></svg></button>
+  <button id="new" class="icon-button" type="button" aria-label="新会话" title="新会话"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+ </div>
+ <section id="settings-panel" hidden>
+  <div class="account-line"><span id="account-status">正在连接本机 Codex…</span><button id="account" type="button" hidden>刷新用量</button><button id="reconnect" type="button">重连</button></div>
+  <small id="limits" role="status"></small>
+ </section>
+</header>
+<main id="history" aria-label="Codex 面板">
+ <section id="sessions" aria-label="会话列表">
+  <h2>最近会话</h2>
+  <div id="history-scopes" role="group" aria-label="会话范围">
+   <button id="project-history" type="button" aria-pressed="true">当前工程</button>
+   <button id="workspace-history" type="button" aria-pressed="false">TerraWeave 工作区</button>
+   <button id="archived-history" type="button" aria-pressed="false">归档</button>
+  </div>
+  <input id="session-search" type="search" aria-label="搜索会话" placeholder="搜索会话" hidden>
+  <div id="session-list"></div>
+  <p id="empty-history" hidden></p>
+  <button id="more-history" type="button" hidden></button>
+  <button id="next-history" type="button" hidden>加载更早的会话</button>
+  <div id="quick"><button type="button" data-task="请读取当前选区，梳理已有规划。">梳理选区</button><button type="button" data-task="请先检查当前选区与地形，提出一个草稿方案。">设计草稿</button></div>
+ </section>
+ <section id="conversation" aria-label="Codex 对话" hidden>
+  <button id="earlier" type="button" hidden>加载更早的消息</button>
+  <div id="rows"></div>
+ </section>
+</main>
+<footer>
+ <small id="feedback" role="status"></small>
+ <div id="archive-banner" hidden><span>会话已归档</span><button id="restore-current" type="button">恢复会话</button></div>
+ <div id="composer" class="composer">
+  <div id="edit-banner" hidden><span>编辑消息后从此处开启新会话</span><button id="cancel-edit" type="button">取消</button></div>
+  <span id="selection">当前工程</span>
+  <div id="attachments"></div>
+  <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+  <textarea id="prompt" rows="4" placeholder="告诉 Codex 要做什么…" aria-label="任务"></textarea>
+  <div class="toolbar">
+   <button id="attach" class="icon-button" type="button" aria-label="添加图片" title="添加、粘贴或拖入图片"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+   <div class="compose-options">
+    <select id="model" aria-label="选择 Codex 模型"><option value="">默认模型</option></select>
+    <select id="effort" aria-label="选择推理档位" hidden></select>
+   </div>
+   <button id="stop" class="icon-button" type="button" aria-label="停止任务" title="停止任务" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg></button>
+   <button id="send" type="button" aria-label="发送" title="Ctrl+Enter 发送" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4"/></svg></button>
+  </div>
+ </div>
+</footer>
+<div id="actions" class="menu" role="menu" popover></div>
+<dialog id="thread-dialog" aria-labelledby="dialog-title">
+ <h2 id="dialog-title"></h2>
+ <p id="dialog-description" hidden></p>
+ <input id="thread-name" aria-label="会话名称" maxlength="100" required>
+ <div class="dialog-actions"><button id="dialog-cancel" type="button">取消</button><button id="dialog-submit" type="button">保存</button></div>
+</dialog>
+<script data-markdown></script>
+<script>
+const $=id=>document.getElementById(id);
+let serial=0,visible=true,revision,state={},busy=false,stopped=false,disposed=false,epoch=0;
+let browsing=false,allThreads=false,files=[],modelKey='',historyTimer,historyRequest=0;
+let editing=null,menuAnchor=null,dialogIntent=null;
+const pending=new Map(),painted=new Map(),sessionRows=new Map(),composers=new Map();
+const efforts={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
+const tools={
+ get_working_context:'读取工程',world_map_info:'读取地图',planning_state:'读取规划',inspect_plan:'检查规划',save_plan:'保存规划',
+ create_draft:'创建草稿',edit_draft:'编辑草稿',preview_draft:'预览草稿',inspect_draft:'检查草稿',
+ save_model_placement:'摆放模型',import_building_template:'导入建筑模板',review_draft:'验收草稿',
+ recommend_build_sites:'检查候选占地',read_build_design_guide:'读取建造指南',export_arcartx_decorations:'导出 ArcartX 摆件',web_search:'搜索网页',
+};
+const fields={revision:'修订',draft_revision:'草稿修订',name:'名称',title:'标题',label:'名称',
+ type:'类型',plan_id:'规划 ID',draft_id:'草稿 ID',selected_id:'当前选择',changed:'改动',
+ changed_positions:'改动方块',placement_count:'摆件数',placements:'摆件数',already:'已存在',
+ operation_id:'操作 ID',conflict_count:'冲突数',world_uuid:'世界 UUID',formats:'格式',path:'路径',message:'说明'};
+function rpc(event){
+ const id=++serial;
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{pending.delete(id);reject(Error('等待工坊响应超时'));},36000);
+  pending.set(id,{resolve,reject,timer});
+  parent.postMessage({type:'tw-panel',id,event},'*');
+ });
+}
+window.addEventListener('message',({source,data})=>{
+ if(source!==parent||!data)return;
+ if(data.type==='tw-visible'){visible=data.visible;return;}
+ if(data.type==='tw-theme'){
+  const root=document.documentElement;
+  for(const name of ['background','chrome','panel','field','text','muted','heading','accent','selected','line','on-accent']){
+   const color=data.colors?.[name];
+   if(typeof color==='string'&&CSS.supports('color',color))root.style.setProperty('--'+name,color);
+  }
+  if(/^\d+(\.\d+)?px$/.test(data.fontSize))root.style.fontSize=data.fontSize;
+  if(['light','dark'].includes(data.colorScheme))root.style.colorScheme=data.colorScheme;
+  return;
+ }
+ if(data.type!=='tw-result')return;
+ const item=pending.get(data.id);
+ if(!item)return;
+ clearTimeout(item.timer);pending.delete(data.id);
+ if(data.error)item.reject(Error(data.error));else item.resolve(data.value);
+});
+const selectedModel=()=>state.models?.find(model=>model.id===state.settings?.model)??state.models?.find(model=>model.default);
+function updateControls(){
+ const auth=state.ready&&(state.account||!state.requiresAuth);
+ const active=!!state.working,blockedImages=files.length&&selectedModel()?.image===false;
+ const canSend=active?state.canSteer&&$('prompt').value.trim():auth&&!blockedImages&&!state.selectedArchived&&($('prompt').value.trim()||!editing&&files.length);
+ $('new').disabled=busy||!state.ready;
+ $('account').hidden=state.account?.type!=='chatgpt';
+ $('account').disabled=busy;
+ $('reconnect').disabled=busy||active||state.hasRunning;
+ $('model').disabled=busy||active||!state.models?.length;
+ $('effort').disabled=$('model').disabled;
+ $('attach').disabled=busy||active||!auth||!!editing||selectedModel()?.image===false;
+ $('thread-menu').hidden=!state.thread||browsing;
+ $('thread-menu').disabled=busy;
+ $('restore-current').disabled=busy||active;
+ $('archive-banner').hidden=!state.selectedArchived||browsing;
+ $('composer').hidden=!!state.selectedArchived&&!browsing;
+ $('edit-banner').hidden=!editing;
+ $('cancel-edit').disabled=busy||active;
+ for(const remove of $('attachments').querySelectorAll('button'))remove.disabled=busy;
+ $('send').disabled=busy||!canSend;
+ $('send').title=active?'补充给当前任务':blockedImages?'当前模型不支持图片，请切换模型或移除图片':editing?'编辑并开启新会话':'Ctrl+Enter 发送';
+ $('send').setAttribute('aria-label',active?'补充':editing?'编辑并开启新会话':'发送');
+ $('send').dataset.steer=String(active);
+ $('stop').hidden=!active;$('stop').disabled=busy||stopped||state.stopping;
+}
+function paintModels(){
+ const model=selectedModel(),key=JSON.stringify([state.models,state.model,state.settings]);
+ if(modelKey===key)return;
+ modelKey=key;
+ const options=state.models??[];
+ const fallback=options.find(item=>item.default)?.label??state.model;
+ $('model').replaceChildren(new Option(fallback?fallback+' · 默认':'默认模型',''),
+  ...options.map(item=>new Option(item.label,item.id)));
+ $('model').value=state.settings?.model??'';
+ $('effort').hidden=!model?.efforts?.length;
+ $('effort').replaceChildren(new Option('默认',''),
+  ...(model?.efforts??[]).map(id=>new Option(efforts[id]??id,id)));
+ $('effort').value=state.settings?.effort??'';
+ $('effort').title=model?.effort?'默认推理档位 · '+(efforts[model.effort]??model.effort):'选择推理档位';
+ $('model').title=model?.label??'选择模型';
+}
+function relativeTime(date){
+ const days=Math.max(0,Math.floor((Date.now()-date)/86400000));
+ return days===0?'今天':days===1?'昨天':days<8?days+' 天前':new Date(date).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'});
+}
+const sessionStatuses={running:'执行中',completed:'已完成',failed:'失败',interrupted:'已停止'};
+function paintSessions(){
+ const landing=browsing||!state.thread&&!state.working;
+ $('sessions').hidden=!landing;$('conversation').hidden=landing;
+ $('thread-title').textContent=landing||!state.threadTitle?'Codex 会话':state.threadTitle;
+ if(!landing)return;
+ const list=state.threads??[],query=$('session-search').value.trim();
+ const featured=list.filter(item=>item.pinned||item.status==='running');
+ const ordinary=list.filter(item=>!item.pinned&&item.status!=='running');
+ const found=allThreads?list:[...featured,...ordinary.slice(0,3)];
+ const scope=state.historyScope??'project';
+ const archived=!!state.historyArchived;
+ $('project-history').setAttribute('aria-pressed',String(scope==='project'));
+ $('workspace-history').setAttribute('aria-pressed',String(scope==='workspace'));
+ $('archived-history').setAttribute('aria-pressed',String(archived));
+ $('project-history').disabled=$('workspace-history').disabled=$('archived-history').disabled=!state.ready||busy;
+ $('session-search').hidden=!allThreads;
+ $('more-history').hidden=ordinary.length<=3&&!allThreads&&!state.hasMoreThreads;
+ $('more-history').textContent=allThreads?'收起会话':'查看全部会话';
+ $('next-history').hidden=!allThreads||!state.hasMoreThreads;
+ $('next-history').disabled=busy||state.loadingThreads;
+ $('empty-history').hidden=!!found.length;
+ $('empty-history').textContent=state.loadingThreads?'正在读取会话…':state.historyError?
+  '读取会话失败 · '+state.historyError:query?'没有匹配的会话。':archived?'没有已归档的会话。':scope==='workspace'?'这个工作区还没有会话。':'当前工程还没有会话。';
+ $('quick').hidden=archived||!!state.thread;
+ const listNode=$('session-list');
+ const key=JSON.stringify([found,state.thread,state.viewKey,scope,archived]);
+ if(listNode.dataset.renderKey===key)return;
+ listNode.dataset.renderKey=key;
+ const ids=new Set(found.map(item=>item.id));
+ const focused=listNode.contains(document.activeElement)?document.activeElement:null;
+ for(const [id,entry] of sessionRows)if(!ids.has(id)){entry.row.remove();sessionRows.delete(id);}
+ let previous=null;
+ for(const item of found){
+  let entry=sessionRows.get(item.id);
+  if(!entry){
+   const row=element('div','session-row'),button=element('button','thread'),label=element('span','thread-label');
+   const title=element('span','thread-title'),meta=element('span','thread-meta'),pin=icon('pin');
+   const more=iconButton('会话操作','dots');more.classList.add('session-more');
+   pin.classList.add('thread-pin');label.append(pin,title);
+   button.type='button';button.append(label,meta);row.append(button,more);
+   entry={row,button,title,meta,pin,more};
+   button.onclick=()=>selectThread(entry.item.id,entry.item.scope,entry.item.archived);
+   const show=event=>threadMenu(event,entry.item,event.type==='click'?more:button);
+   bindMenu(row,show);more.onclick=show;more.setAttribute('aria-haspopup','menu');
+   sessionRows.set(item.id,entry);
+  }
+  entry.item={...item,scope,archived};
+  entry.button.setAttribute('aria-current',String(item.id===(state.thread??state.viewKey)));
+  entry.pin.toggleAttribute('hidden',!item.pinned);
+  entry.title.textContent=item.title;entry.button.title=item.title;
+  entry.more.hidden=!!item.pending;
+  entry.more.setAttribute('aria-label','会话操作 · '+item.title);
+  entry.meta.dataset.status=item.status??'';
+  entry.meta.textContent=sessionStatuses[item.status]??relativeTime(item.updated);
+  entry.button.setAttribute('aria-label',[item.title,item.pinned?'已置顶':'',entry.meta.textContent].filter(Boolean).join(' · '));
+  const expected=previous?previous.nextElementSibling:listNode.firstElementChild;
+  if(entry.row!==expected)listNode.insertBefore(entry.row,expected);
+  previous=entry.row;
+ }
+ if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});
+}
+const paths={dots:'M3 8h.1M8 8h.1M13 8h.1',chevron:'m6 3.5 4 4.5-4 4.5',edit:'m3 11 8.5-8.5 2 2L5 13l-2 .5zM10 4l2 2',
+ pin:'M5 2.5h6M6 2.5v4l-2 2.5v1h8V9l-2-2.5v-4M8 10v3.5'};
+function element(tag,className,text){
+ const node=document.createElement(tag);if(className)node.className=className;
+ if(text!==undefined)node.textContent=text;return node;
+}
+function icon(name){
+ const node=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ node.setAttribute('viewBox','0 0 16 16');node.setAttribute('aria-hidden','true');
+ const path=document.createElementNS(node.namespaceURI,'path');path.setAttribute('d',paths[name]);
+ if(name==='dots')path.setAttribute('stroke-width','2.6');
+ node.append(path);return node;
+}
+function iconButton(label,name){
+ const button=element('button','icon-button');button.type='button';button.title=label;
+ button.setAttribute('aria-label',label);button.append(icon(name));return button;
+}
+function bindMenu(node,open){
+ node.addEventListener('contextmenu',open);
+ node.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')open(event);});
+}
+function hideActions(restore=false){
+ const menu=$('actions'),anchor=menuAnchor;menuAnchor=null;
+ if(menu.matches(':popover-open'))menu.hidePopover();
+ if(restore&&anchor?.isConnected)anchor.focus({preventScroll:true});
+}
+function showActions(event,anchor,items){
+ if(busy||!items.length)return;
+ event.preventDefault();
+ if(event.type==='keydown')event.stopPropagation();
+ const menu=$('actions'),at=anchor.getBoundingClientRect(),pointer=event.type==='contextmenu'&&(event.clientX||event.clientY);
+ hideActions();menuAnchor=anchor;
+ menu.replaceChildren(...items.map(item=>{
+  if(!item){const line=element('hr');line.setAttribute('role','separator');return line;}
+  const button=element('button',null,item[0]);button.type='button';button.setAttribute('role','menuitem');
+  button.onclick=()=>{hideActions(true);item[1]();};return button;
+ }));
+ menu.showPopover();
+ menu.style.left=Math.max(6,Math.min(pointer?event.clientX:at.left,innerWidth-menu.offsetWidth-6))+'px';
+ menu.style.top=Math.max(6,Math.min(pointer?event.clientY:at.bottom,innerHeight-menu.offsetHeight-6))+'px';
+ menu.querySelector('button').focus({preventScroll:true});
+}
+$('actions').onkeydown=event=>{
+ if(event.key==='Escape'){event.preventDefault();hideActions(true);return;}
+ if(event.key==='Tab'){hideActions(true);return;}
+ if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+ event.preventDefault();
+ const entries=[...$('actions').querySelectorAll('button')],index=entries.indexOf(document.activeElement);
+ const target=event.key==='Home'?0:event.key==='End'?entries.length-1:
+  (index+(event.key==='ArrowDown'?1:-1)+entries.length)%entries.length;
+ entries[target]?.focus();
+};
+window.addEventListener('resize',()=>hideActions());
+function currentThread(){
+ return {id:state.thread,title:state.threadTitle??'无标题会话',scope:state.selectedScope??'project',
+  archived:!!state.selectedArchived,pinned:!!state.selectedPinned,status:state.working?'running':undefined};
+}
+function threadMenu(event,item,anchor){
+ if(!item.id||item.pending)return;
+ const pin=[item.pinned?'取消置顶':'置顶',()=>manageThread(item.pinned?'unpin':'pin',item)];
+ const actions=item.status==='running'?[]:[['重命名',()=>askThread('rename',item)],
+  item.archived?['恢复会话',()=>manageThread('restore',item)]:['归档',()=>manageThread('archive',item)],null,
+  ['永久删除…',()=>askThread('delete',item)]];
+ showActions(event,anchor,[pin,...actions]);
+}
+function askThread(operation,item){
+ const deleting=operation==='delete';
+ dialogIntent={operation,item};
+ $('dialog-title').textContent=deleting?'永久删除会话':'重命名会话';
+ $('dialog-description').hidden=!deleting;
+ $('dialog-description').textContent=deleting?'将从本机 Codex 历史永久删除「'+item.title+'」及其派生会话。此操作无法撤销。':'';
+ $('thread-name').hidden=deleting;$('thread-name').disabled=deleting;
+ $('thread-name').value=deleting?'':item.title;
+ $('dialog-submit').textContent=deleting?'永久删除':'保存';
+ $('thread-dialog').showModal();
+ if(deleting)$('dialog-cancel').focus();else $('thread-name').select();
+}
+function manageThread(operation,item,extra={}){
+ return action(async()=>{
+  const next=await rpc({action:'manage',operation,thread:item.id,scope:item.scope,archived:item.archived,...extra});
+  render(next);
+  $('feedback').textContent={pin:'已置顶会话',unpin:'已取消置顶',archive:'已归档会话',restore:'已恢复会话',rename:'已重命名会话',delete:'已删除会话'}[operation];
+ });
+}
+function confirmThread(){
+ if(!dialogIntent)return;
+ const {operation,item}=dialogIntent,input=$('thread-name'),name=input.value.trim();
+ if(operation==='rename'){
+  input.setCustomValidity(name?'':'请输入会话名称');
+  if(!input.reportValidity())return;
+ }
+ dialogIntent=null;
+ $('thread-dialog').close();
+ void manageThread(operation,item,operation==='delete'?{confirmed:true}:{name});
+}
+$('dialog-submit').onclick=confirmThread;
+$('thread-name').oninput=()=>$('thread-name').setCustomValidity('');
+$('thread-name').onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();confirmThread();}};
+$('thread-dialog').onclose=()=>{dialogIntent=null;$('thread-name').setCustomValidity('');};
+$('dialog-cancel').onclick=()=>$('thread-dialog').close();
+$('thread-menu').onclick=event=>threadMenu(event,currentThread(),$('thread-menu'));
+bindMenu($('browse'),event=>threadMenu(event,currentThread(),$('browse')));
+$('restore-current').onclick=()=>manageThread('restore',currentThread());
+function toolStatus(status){return {completed:'完成',failed:'失败',inProgress:'执行中',pending:'待执行',declined:'已拒绝',cancelled:'已取消',interrupted:'已停止'}[status]??'';}
+function traceText(value){
+ if(typeof value==='string')return value;
+ return Object.entries(value??{}).map(([field,text])=>(fields[field]??field)+' · '+text).join('\n');
+}
+function summaryRow(summary,title,meta){
+ summary.replaceChildren(icon('chevron'),element('span','activity-title',title),element('span','activity-meta',meta));
+ summary.firstChild.classList.add('disclosure');
+}
+function disclosure(key,title,meta){
+ const node=element('details','record'),summary=element('summary'),body=element('div','record-content');
+ node.dataset.record=key;body.dataset.contextCopy='section';
+ summaryRow(summary,title,meta);node.append(summary,body);return {node,body};
+}
+function recordText(body,caption,text){
+ if(text)body.append(element('span','record-caption',caption),element('pre',null,text));
+}
+function diffText(diff){
+ const pre=element('pre');
+ for(const line of diff.match(/[^\n]*\n|[^\n]+$/g)??[]){
+  const kind=line.startsWith('+')&&!line.startsWith('+++')?'diff-added':
+   line.startsWith('-')&&!line.startsWith('---')?'diff-removed':'';
+  pre.append(kind?element('span',kind,line):document.createTextNode(line));
+ }
+ return pre;
+}
+function activityRecord(row){
+ const duration=Number.isFinite(row.duration)?(row.duration/1000).toFixed(1)+' 秒':'';
+ const meta=[toolStatus(row.status),duration].filter(Boolean).join(' · ');
+ const command=row.command?.trim();
+ const title=row.type==='files'?row.count+' 个文件改动':row.type==='progress'?row.label??'执行进度':
+  row.type==='command'?'运行命令':tools[row.tool]??row.tool??'插件工具';
+ const {node,body}=disclosure(row.id,title,meta);
+ if(row.type==='files'){
+  for(const [index,change] of row.changes.entries()){
+   const path=change.path.replaceAll('\\','/'),name=path.split('/').pop()||path;
+   const kind={add:'新增',delete:'删除',update:'修改'}[change.kind]??'变更';
+   const file=disclosure(row.id+':'+index,name,kind);
+   file.node.classList.add('record-path');file.node.title=change.path;
+   file.body.append(element('p','record-caption',change.path));
+   file.body.append(change.diff?diffText(change.diff):element('p',null,'无差异正文'));
+   body.append(file.node);
+  }
+  if(row.count>row.changes.length)body.append(element('p',null,'还有 '+(row.count-row.changes.length)+' 个文件'));
+ }else if(row.type==='command'){
+  recordText(body,'命令',command);recordText(body,'输出',row.output);
+  if(Number.isFinite(row.exitCode))body.append(element('p','record-caption','退出状态码 '+row.exitCode));
+ }else if(row.type==='progress'){
+  if(row.text){const text=element('div');chatMarkdown.renderMarkdown(text,row.text);body.append(text);}
+  if(row.steps?.length){
+   const list=element('ol');
+   for(const step of row.steps){
+    const item=element('li','record-step',step.step);
+    item.dataset.status=step.status;item.title=toolStatus(step.status);list.append(item);
+   }
+   body.append(list);
+  }
+ }else{
+  recordText(body,'执行进度',row.progress);
+  recordText(body,'输入',traceText(row.arguments));
+  recordText(body,'返回',traceText(row.result));
+  recordText(body,'错误',row.error);
+  if(!body.childNodes.length&&row.server)body.append(element('p','record-caption',row.server));
+ }
+ if(!body.childNodes.length)body.append(element('p','record-caption',row.status==='inProgress'?'等待结果…':'暂无详情'));
+ return node;
+}
+function activity(entry,rows){
+ const key=JSON.stringify(rows);
+ if(entry.old===key)return;
+ entry.old=key;
+ const calls=rows.filter(row=>row.type==='tool'||row.type==='command').length;
+ const files=new Set(rows.flatMap(row=>row.changes?.map(change=>change.path)??[])).size;
+ const reported=rows.filter(row=>row.type==='files').reduce((count,row)=>Math.max(count,row.count),0);
+ const parts=[calls?calls+' 项调用':'',Math.max(files,reported)?Math.max(files,reported)+' 个文件':''].filter(Boolean);
+ const running=rows.some(row=>row.status==='inProgress'),failed=rows.some(row=>row.status==='failed'||row.status==='declined');
+ summaryRow(entry.summary,parts.join(' · ')||'执行进度',running?'执行中':failed?'有失败':'');
+ entry.summary.dataset.running=String(running);
+ const keep=new Set();
+ for(const row of rows){
+  keep.add(row.id);
+  const value=JSON.stringify(row),previous=entry.records.get(row.id);
+  if(previous?.value===value)continue;
+  const node=activityRecord(row);
+  if(previous){
+   const expanded=new Set([...previous.node.querySelectorAll('details[open]')].map(el=>el.dataset.record));
+   node.open=previous.node.open;
+   for(const detail of node.querySelectorAll('details'))detail.open=expanded.has(detail.dataset.record);
+   const focused=document.activeElement?.closest('summary')?.parentElement;
+   const restore=focused&&previous.node.contains(focused)?focused.dataset.record:null;
+   previous.node.replaceWith(node);
+   if(restore) [node,...node.querySelectorAll('details')].find(el=>el.dataset.record===restore)
+    ?.querySelector('summary')?.focus({preventScroll:true});
+  }
+  entry.records.set(row.id,{node,value});
+ }
+ for(const [id,record] of entry.records)if(!keep.has(id)){record.node.remove();entry.records.delete(id);}
+ let previous=null;
+ for(const row of rows){
+  const node=entry.records.get(row.id).node,expected=previous?previous.nextElementSibling:entry.body.firstElementChild;
+  if(node!==expected)entry.body.insertBefore(node,expected);
+  previous=node;
+ }
+}
+function cancelEdit(restore=true){
+ if(!editing)return;
+ if(restore)$('prompt').value=editing.draft;
+ editing=null;updateControls();
+}
+function beginEdit(row){
+ if(busy||state.working||state.selectedArchived||!row.editable)return;
+ const draft=editing?.draft??$('prompt').value;
+ editing={turnId:row.turnId,itemId:row.id,draft};
+ $('prompt').value=row.text;updateControls();$('prompt').focus();
+}
+$('cancel-edit').onclick=()=>{cancelEdit();$('prompt').focus();};
+function paintHistory(){
+ const history=$('history'),follow=history.scrollHeight-history.scrollTop-history.clientHeight<45;
+ const segments=[];
+ for(const row of state.rows??[]){
+  const previous=segments.at(-1),isActivity=row.type!=='user'&&row.type!=='assistant';
+  if(isActivity&&previous?.activity)previous.activity.push(row);
+  else segments.push(isActivity?{id:row.id,activity:[row]}:row);
+ }
+ const ids=new Set(segments.map(row=>row.id));
+ for(const [id,entry] of painted)if(!ids.has(id)){entry.node.remove();painted.delete(id);}
+ let previous=null;
+ for(const row of segments){
+  let entry=painted.get(row.id);
+  if(entry&&!!entry.records!==!!row.activity){entry.node.remove();entry=null;}
+  if(!entry){
+   if(row.activity){
+    const node=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('div');
+    node.className='activity';body.className='activity-body';node.append(summary,body);entry={node,summary,body,records:new Map()};
+   }else{
+    const node=document.createElement('article'),text=document.createElement('div'),imageNote=document.createElement('small');
+    node.className=row.type;text.className='text';text.dataset.contextCopy='message';node.append(text,imageNote);entry={node,text,imageNote};
+    if(row.type==='user'){
+     const actions=element('div','message-actions'),edit=iconButton('编辑这条消息','edit');
+     actions.append(edit);node.append(actions);entry.actions=actions;entry.edit=edit;
+     edit.onclick=()=>beginEdit(entry.row);
+     bindMenu(node,event=>{
+      if(!entry.row?.editable||state.working||state.selectedArchived||window.getSelection()?.toString())return;
+      showActions(event,edit,[['编辑消息…',()=>beginEdit(entry.row)]]);
+     });
+    }
+   }
+   painted.set(row.id,entry);
+  }
+  if(row.activity)activity(entry,row.activity);
+  else{
+   entry.row=row;
+   if(entry.old!==row.text){
+    if(row.type==='assistant')chatMarkdown.renderMarkdown(entry.text,row.text);else entry.text.textContent=row.text;
+    entry.old=row.text;
+   }
+   entry.imageNote.textContent=row.images?'附图 · '+row.images+' 张':'';
+   entry.imageNote.hidden=!row.images;
+   if(entry.actions)entry.actions.hidden=!row.editable||state.working||state.selectedArchived;
+  }
+  const expected=previous?previous.nextElementSibling:$('rows').firstElementChild;
+  if(entry.node!==expected)$('rows').insertBefore(entry.node,expected);
+  previous=entry.node;
+ }
+ $('earlier').hidden=!state.hasEarlier;
+ if(follow&&!$('conversation').hidden)history.scrollTop=history.scrollHeight;
+}
+function paintAttachments(){
+ $('attachments').replaceChildren(...files.map(item=>{
+  const chip=document.createElement('div'),img=document.createElement('img'),name=document.createElement('span'),remove=document.createElement('button');
+  chip.className='attachment';img.src=item.url;img.alt='';name.textContent=item.file.name;name.title=item.file.name;
+  remove.type='button';remove.setAttribute('aria-label','移除 '+item.file.name);
+  remove.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>';
+  remove.onclick=()=>{URL.revokeObjectURL(item.url);files=files.filter(entry=>entry!==item);paintAttachments();};
+  chip.append(img,name,remove);return chip;
+ }));
+ updateControls();
+}
+function addFiles(incoming){
+ if($('attach').disabled)return;
+ for(const file of incoming)if(file.size&&(file.type.startsWith('image/')||/\.(png|jpe?g|webp|gif)$/i.test(file.name)))
+  files.push({file,url:URL.createObjectURL(file)});
+ paintAttachments();
+}
+function clearFiles(){
+ for(const item of files)URL.revokeObjectURL(item.url);
+ files=[];paintAttachments();
+}
+async function upload(){
+ if(!files.length)return;
+ const batch=await rpc({action:'upload_begin'}),size=384*1024;
+ try{
+  for(const [index,{file}] of files.entries()){
+   const ext=file.name.split('.').at(-1)?.toLowerCase();
+   const mime=file.type||({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'})[ext];
+   for(let offset=0;offset<file.size;offset+=size){
+    const bytes=new Uint8Array(await file.slice(offset,offset+size).arrayBuffer());
+    let chars='';
+    for(let i=0;i<bytes.length;i+=16384)chars+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    await rpc({action:'upload_image',batch,index,offset,data:btoa(chars),
+     ...(offset===0?{name:file.name,mime,size:file.size}:{})});
+   }
+  }
+  return batch;
+ }catch(error){await rpc({action:'upload_cancel',batch}).catch(()=>{});throw error;}
+}
+function render(next){
+ if(Number.isFinite(next.revision)&&Number.isFinite(revision)&&next.revision<revision)return;
+ const switched=!!next.viewKey&&!!state.viewKey&&next.viewKey!==state.viewKey;
+ if(switched){
+  cancelEdit();
+  const text=$('prompt').value;
+  if(text||files.length)composers.set(state.viewKey,{text,files});
+  const draft=composers.get(next.viewKey);
+  composers.delete(next.viewKey);
+  $('prompt').value=draft?.text??'';files=draft?.files??[];
+  stopped=false;
+ }
+ state={...state,...next};
+ if(switched)paintAttachments();
+ if(!state.working)stopped=false;
+ if(!next.unchanged)revision=next.revision;
+ const selection=state.selection??{};
+ $('selection').textContent=selection.draft_label?'草稿 · '+selection.draft_label:
+  selection.plan_name?'规划 · '+selection.plan_name:'工程 · '+(state.project??'当前工程');
+ const plan=state.account?.plan;
+ const plans={free:'Free',plus:'Plus',pro:'Pro',business:'Business',enterprise:'Enterprise',edu:'Edu'};
+ $('account-status').textContent=state.account?.type==='chatgpt'?['ChatGPT',plans[plan]??plan].filter(Boolean).join(' · '):
+  state.account?'已连接本机 Codex':state.ready?(state.requiresAuth?'请在本机 Codex 登录':'已连接本机 Codex'):
+   state.error?'Codex 未连接':'正在连接本机 Codex…';
+ $('feedback').textContent=state.error||state.notice||(state.working?'正在执行':'');
+ paintSessions();paintModels();
+ if(!next.unchanged)paintHistory();
+ updateControls();
+}
+async function action(callback){
+ if(busy)return;
+ busy=true;epoch++;updateControls();
+ try{await callback();}catch(error){$('feedback').textContent=error.message;}
+ finally{busy=false;updateControls();paintSessions();}
+}
+async function selectThread(thread,scope=state.historyScope??'project',archived=!!state.historyArchived){
+ return action(async()=>{
+  const next=await rpc({action:'select',thread,scope,archived});
+  browsing=false;render(next);
+  (archived&&thread?$('restore-current'):$('prompt')).focus();
+ });
+}
+async function loadThreadList(scope=state.historyScope??'project',query=$('session-search').value,more=false,archived=!!state.historyArchived){
+ const token=++historyRequest;
+ try{
+  const next=await rpc({action:'threads',scope,query,more,archived});
+  if(token===historyRequest)render(next);
+ }catch(error){if(token===historyRequest)$('feedback').textContent=error.message;}
+}
+async function poll(){
+ try{
+  if(visible&&!document.hidden&&!busy){
+   const started=epoch,next=await rpc({action:'state',since:revision});
+   if(started===epoch)render(next);
+  }
+ }catch(error){$('feedback').textContent=error.message;}
+ finally{if(!disposed)setTimeout(poll,state.working||state.hasRunning?300:1500);}
+}
+$('new').onclick=()=>selectThread(null);
+$('browse').onclick=()=>{
+ browsing=!!(state.thread||state.working)&&!browsing;paintSessions();
+ updateControls();
+ if(browsing||!state.thread)void loadThreadList();
+};
+$('project-history').onclick=()=>{clearTimeout(historyTimer);$('session-search').value='';void loadThreadList('project','');};
+$('workspace-history').onclick=()=>{clearTimeout(historyTimer);$('session-search').value='';void loadThreadList('workspace','');};
+$('archived-history').onclick=()=>{clearTimeout(historyTimer);allThreads=true;void loadThreadList(undefined,'',false,!state.historyArchived);$('session-search').value='';};
+$('more-history').onclick=()=>{
+ allThreads=!allThreads;clearTimeout(historyTimer);
+ if(!allThreads&&$('session-search').value){$('session-search').value='';void loadThreadList();}
+ paintSessions();if(allThreads)$('session-search').focus();
+};
+$('next-history').onclick=()=>loadThreadList(undefined,undefined,true);
+$('session-search').oninput=()=>{clearTimeout(historyTimer);historyTimer=setTimeout(()=>void loadThreadList(),280);};
+$('quick').onclick=event=>{
+ const button=event.target.closest('button[data-task]');
+ if(button){$('prompt').value=button.dataset.task;updateControls();$('prompt').focus();}
+};
+$('account-toggle').onclick=()=>{
+ $('settings-panel').hidden=!$('settings-panel').hidden;
+ $('account-toggle').setAttribute('aria-expanded',String(!$('settings-panel').hidden));
+};
+$('reconnect').onclick=()=>action(async()=>render(await rpc({action:'reconnect'})));
+$('account').onclick=()=>action(async()=>{
+ const details=await rpc({action:'account'});
+ $('limits').textContent=details.windows?.length?details.windows.map(window=>{
+  const hours=Number.isFinite(window.windowDurationMins)?(window.windowDurationMins/60)+' 小时 · ':'';
+  return hours+'已使用 '+Math.round(window.usedPercent)+'%';
+ }).join(' / '):'暂无 Codex 用量数据';
+});
+$('earlier').onclick=()=>action(async()=>{
+ const history=$('history'),fromBottom=history.scrollHeight-history.scrollTop;
+ render(await rpc({action:'earlier'}));history.scrollTop=history.scrollHeight-fromBottom;
+});
+$('model').onchange=()=>action(async()=>render(await rpc({action:'configure',model:$('model').value||null})));
+$('effort').onchange=()=>action(async()=>render(await rpc({action:'configure',model:$('model').value||null,effort:$('effort').value||null})));
+$('attach').onclick=()=>$('file').click();
+$('file').onchange=()=>{addFiles([...$('file').files]);$('file').value='';};
+$('prompt').onpaste=event=>{const incoming=[...event.clipboardData.files];if(incoming.length&&!$('attach').disabled){event.preventDefault();addFiles(incoming);}};
+const composer=document.querySelector('.composer');
+composer.ondragover=event=>{if(event.dataTransfer.types.includes('Files')){event.preventDefault();if(!$('attach').disabled)composer.classList.add('dragging');}};
+composer.ondragleave=()=>composer.classList.remove('dragging');
+composer.ondrop=event=>{event.preventDefault();composer.classList.remove('dragging');addFiles([...event.dataTransfer.files]);};
+$('prompt').oninput=updateControls;
+$('prompt').onkeydown=event=>{
+ if(event.key==='Escape'&&editing&&!state.working&&!busy){event.preventDefault();cancelEdit();}
+ if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){
+  event.preventDefault();$('send').click();
+ }
+};
+$('stop').onclick=()=>action(async()=>{
+ stopped=true;
+ try{render(await rpc({action:'stop',viewKey:state.viewKey}));}catch(error){stopped=false;throw error;}
+});
+$('send').onclick=()=>action(async()=>{
+ const text=$('prompt').value;
+ if(editing&&!state.working){
+  const next=await rpc({action:'edit',turnId:editing.turnId,itemId:editing.itemId,text,viewKey:state.viewKey});
+  browsing=false;render(next);return;
+ }
+ const batch=state.working?undefined:await upload();
+ try{
+  const result=await rpc({action:state.working?'steer':'send',text,batch,viewKey:state.viewKey});
+  browsing=false;
+  if($('prompt').value===text)$('prompt').value='';
+  if(batch)clearFiles();
+  render(result);$('history').scrollTop=$('history').scrollHeight;
+ }catch(error){if(batch)await rpc({action:'upload_cancel',batch}).catch(()=>{});throw error;}
+});
+window.addEventListener('pagehide',()=>{
+ disposed=true;clearTimeout(historyTimer);
+ for(const item of [...files,...[...composers.values()].flatMap(draft=>draft.files)])URL.revokeObjectURL(item.url);
+});
+poll();
+</script>
+</body>
+</html>

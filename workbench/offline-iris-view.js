@@ -1,12 +1,13 @@
 import {invoke} from '@tauri-apps/api/core';
 import {Matrix4,Vector3} from 'three';
-import {createTextureAtlas,modelGroupKey} from './textured-world.js';
+import {createTextureAtlas,preparedModelParts} from './textured-world.js';
 import {decorationMatrix} from './decoration-motion.js';
 import {awaitTextures} from './model-terrain.js';
 import {callWorkbench,invokeProject} from './workbench-api.js';
 import {cameraMedium} from './tools/fluid-shape.mjs';
 import {celestial,effectiveDayTime} from './scene-lighting.js';
 import {LegacyFluidFog,legacyOverworldAtmosphere,legacyBiomeEffect} from './vanilla-atmosphere.js';
+
 
 const blockEntity=/^minecraft:(?:conduit|chest|trapped_chest|ender_chest|.*_bed|.*_banner|.*_sign|.*_head|.*_skull|.*shulker_box|end_portal)(?:\[|$)/;
 const celestialUp=new Vector3(0,1,0);
@@ -84,7 +85,7 @@ function terrainItems({lod,chunks,snapshot,region},tiles=loadedTiles(lod),includ
  const items=[],missing=new Set();
  for(const tile of tiles){
   for(const g of tile.groups){
-   const parts=lod.prepared.get(modelGroupKey(g,tile.minecraft));if(!parts?.length)continue;
+   const parts=preparedModelParts(g);if(!parts.length)continue;
    const positions=positionsFor(tile,g,region.panorama?null:snapshot.bounds);
    if(!positions.length)continue;
    for(const part of parts){
@@ -148,13 +149,15 @@ const yieldPreparation=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=
 async function collectScene(data,placed,inputs,animationTime,header=false,current,previousAtlas){
  const {lod,snapshot}=data;
  const tiles=header?[]:loadedTiles(lod);
- const {items,missing}=terrainItems(data,current?[]:tiles);
- if(current)for(let i=0;i<tiles.length;i+=8){
-  const batch=terrainItems(data,tiles.slice(i,i+8),false);
-  for(const item of batch.items)items.push(item);
-  for(const state of batch.missing)missing.add(state);
-  await yieldPreparation();
-  if(!current())return null;
+ const {items,missing}=terrainItems(data,[]);
+ for(const [i,tile] of tiles.entries()){
+  const next=terrainItems(data,[tile],false);
+  for(const item of next.items)items.push(item);
+  for(const state of next.missing)missing.add(state);
+  if(i%8===7){
+   await yieldPreparation();
+   if(current&&!current())return null;
+  }
  }
  if(!header&&!items.length&&!placed.length)throw Error(missing.size?'离线光影缺少可渲染方块模型':'离线场景尚未准备好');
  const modelMaterials=placed.map(mesh=>mesh.material);
@@ -169,7 +172,7 @@ async function collectScene(data,placed,inputs,animationTime,header=false,curren
   const {models,batches}=sources;
   let placements,placementAtlas;
   if(placed.length){
-   modelAtlas=createTextureAtlas(modelMaterials,undefined,2048);
+   modelAtlas=createTextureAtlas(modelMaterials);
    const modelIds=new Map();
    placements=placed.map(({geometry,material,userData})=>{
     const stage=userData.irisStage??'gbuffers_block';
@@ -184,8 +187,8 @@ async function collectScene(data,placed,inputs,animationTime,header=false,curren
   }
   const [sun,moon]=await celestialTextures(snapshot.minecraft);
   return {scene:{models,batches,placements,placement_atlas:placementAtlas,atlas:textureAtlas.canvas.toDataURL('image/png'),
-   sun,moon,light:inputs.world.chunks,origin:snapshot.bounds.slice(0,3)},missing:[...missing],atlas:textureAtlas,
-   atlasVersion:textureAtlas.texture.version,ownsAtlas:!shared};
+   atlas_mip:Math.floor(Math.log2(textureAtlas.tileSize)),placement_atlas_mip:Math.floor(Math.log2(modelAtlas?.tileSize??1)),sun,moon,light:inputs.world.chunks,origin:snapshot.bounds.slice(0,3)},missing:[...missing],atlas:textureAtlas,
+   atlasVersion:textureAtlas.texture.version,ownsAtlas:!shared,placed};
  }catch(error){if(!shared)textureAtlas.texture.dispose();throw error;}
  finally{modelAtlas?.texture.dispose();}
 }
@@ -217,15 +220,23 @@ function biomeAt(world,p){
  const section=chunk?.sections.find(s=>s.y===Math.floor(y/16));
  return section?.biomes[(y&15)>>2<<4|(z&15)>>2<<2|(x&15)>>2]??'minecraft:plains';
 }
-function frameData(camera,region,snapshot,lod,inputs,width,height,start,dayTime,capturedState,nightVision=false,fluidFog,animationTime=performance.now()){
- camera.updateMatrixWorld();
- const rotation=camera.matrixWorldInverse.clone().setPosition(0,0,0);
+export function shadowMatrices(camera,inputs,dayTime,anchor=camera.position){
  const sun=celestial(dayTime,inputs.pack.sun_path_rotation);
  const light=sun.y>=0?sun.clone():sun.clone().negate();
- const shadowRotation=new Matrix4().lookAt(light,new Vector3(),Math.abs(light.y)>.985?new Vector3(0,0,1):celestialUp).invert();
- const shadowView=shadowRotation.clone().multiply(new Matrix4().makeTranslation(-camera.position.x,-camera.position.y,-camera.position.z));
+ const rotation=new Matrix4().lookAt(light,new Vector3(),Math.abs(light.y)>.985?new Vector3(0,0,1):celestialUp).invert();
+ const shadowView=rotation.clone().multiply(new Matrix4().makeTranslation(-anchor.x,-anchor.y,-anchor.z));
+ // The pack samples shadows with camera-relative positions. Compensate
+ // for the offset between the live camera and the fixed shadow camera.
+ const offset=camera.position.clone().sub(anchor);
+ const shadowRotation=rotation.multiply(new Matrix4().makeTranslation(offset.x,offset.y,offset.z));
  const d=inputs.pack.shadow_distance;
  const shadowProjection=new Matrix4().makeOrthographic(-d,d,d,-d,-100.05,156);
+ return {shadowView,shadowProjection,shadowRotation,sun,light};
+}
+function frameData(camera,region,snapshot,lod,inputs,width,height,start,dayTime,capturedState,nightVision=false,fluidFog,animationTime=performance.now(),shadowAnchor){
+ camera.updateMatrixWorld();
+ const rotation=camera.matrixWorldInverse.clone().setPosition(0,0,0);
+ const {shadowView,shadowProjection,shadowRotation,sun,light}=shadowMatrices(camera,inputs,dayTime,shadowAnchor);
  const p=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]);
  const get=(x,y,z)=>{const key=[x,y,z].join(',');return snapshot.blocks[key]??snapshot.context_blocks?.[key]??capturedState?.(x,y,z)??(lod.enabled?lod.stateAt(x,y,z):undefined);};
  const legacy=(snapshot.minecraft??region.minecraft)==='1.20.1';
@@ -244,6 +255,8 @@ function frameData(camera,region,snapshot,lod,inputs,width,height,start,dayTime,
   rotation:rotation.toArray(),inverse_rotation:rotation.clone().invert().toArray(),
   projection:camera.projectionMatrix.toArray(),inverse_projection:camera.projectionMatrixInverse.toArray(),
   shadow_view:shadowView.toArray(),shadow_rotation:shadowRotation.toArray(),shadow_projection:shadowProjection.toArray(),
+  shadow_rotation_inverse:shadowRotation.clone().invert().toArray(),shadow_projection_inverse:shadowProjection.clone().invert().toArray(),
+  baked_shadow:!!shadowAnchor,
   camera:p,sun:sun.clone().multiplyScalar(100).applyMatrix4(rotation).toArray(),up:celestialUp.clone().multiplyScalar(100).applyMatrix4(rotation).toArray(),
   shadow_light:light.multiplyScalar(100).applyMatrix4(rotation).toArray(),sun_world:sun.toArray(),
   fog_color:fog??atmosphere?.fog??[.753,.847,1],sky_color:atmosphere?.sky,
@@ -258,9 +271,8 @@ export function* irisTerrainBatches({models,batches},limit=nativeTerrainLimit){
  for(const batch of batches){
   const source=models[batch.model],count=source.indices?.length??source.positions.length/3;
   if(!count)continue;
-  if(count>limit)throw Error('单个方块模型超出全景光影顶点限制');
   for(let start=0;start<batch.positions.length;){
-   const available=Math.floor((limit-vertices)/count);
+   const available=vertices===0?Math.max(1,Math.floor(limit/count)):Math.floor((limit-vertices)/count);
    if(!available||current.batches.length>=100000||(!indexes.has(batch.model)&&current.models.length>=20000)){
     yield current;
     vertices=0;current={models:[],batches:[]};indexes=new Map();
@@ -303,6 +315,7 @@ export class OfflineIrisView{
   this.key='';
   this.resident=null;
   this.scenePreparations=0;
+
   this.start=performance.now();
   this.fluidFog=new LegacyFluidFog();
   this.nextFrameAt=0;
@@ -317,13 +330,19 @@ export class OfflineIrisView{
    const data=event.additionalData;
    if(data?.kind!=='terraweave-iris-preview'||data.token!==token)return;
    webview.removeEventListener('sharedbufferreceived',receive);
-   const buffer=event.getBuffer();
-   this.previewBuffer=buffer;
-   window.addEventListener('pagehide',()=>{this.previewBuffer=null;webview.releaseBuffer(buffer);},{once:true});
+   this.previewBuffer=event.getBuffer();
   };
+  const cleanup=()=>{
+   webview.removeEventListener('sharedbufferreceived',receive);
+   window.removeEventListener('pagehide',cleanup);
+   if(this.previewBuffer)webview.releaseBuffer(this.previewBuffer);
+   this.previewBuffer=null;this.previewToken=null;this.previewCleanup=null;
+  };
+  this.previewCleanup=cleanup;
+  window.addEventListener('pagehide',cleanup,{once:true});
   webview.addEventListener('sharedbufferreceived',receive);
   invoke('iris_preview_buffer',{token}).catch(()=>false).then(posted=>{
-   if(!posted)webview.removeEventListener('sharedbufferreceived',receive);
+   if(!posted&&this.previewToken===token)webview.removeEventListener('sharedbufferreceived',receive);
   });
  }
  shouldAnimate(now){
@@ -338,6 +357,9 @@ export class OfflineIrisView{
   this.key='';this.inputs=null;this.inputsKey='';
   this.lightScope=null;this.cachedInputs=null;this.lightGeneration=(this.lightGeneration??0)+1;
   this.backgroundErrorKey=null;
+  this.shadowAnchor=null;
+
+  this.preparedMeshes=null;
   this.resident=null;
   this.lastDayTime=undefined;
   this.presented=null;
@@ -360,6 +382,15 @@ export class OfflineIrisView{
   const scene=this.resident;
   return scene&&scene.renderKey===this.key&&scene.region===data.region&&scene.snapshot===data.snapshot?scene:null;
  }
+ bakedShadowAnchor(camera,region,snapshot,inputs,cache=true){
+  const scope=JSON.stringify([region.world_uuid,snapshot.bounds.slice(0,3),inputs.pack.hash]);
+  const anchor=this.shadowAnchor;
+  if(anchor?.scope===scope&&anchor.position.distanceTo(camera.position)<=Math.min(64,inputs.pack.shadow_distance*.4))return anchor.position;
+  const position=camera.position.clone();
+  if(cache)this.shadowAnchor={scope,position};
+  return position;
+ }
+
  async readInputs(data,shader,source,environment){
   const generation=this.lightGeneration;
   const positions=lightPositions(data);
@@ -397,6 +428,9 @@ export class OfflineIrisView{
   this.atlas=prepared.atlas;this.ownsAtlas=prepared.ownsAtlas;
   this.atlasVersion=prepared.atlasVersion;
   this.missing=prepared.missing;
+  this.preparedMeshes=prepared.placed;
+
+
   this.inputs=inputs;this.inputsKey=lightKey;this.key=renderKey;
  }
  discardBackground(){
@@ -411,6 +445,12 @@ export class OfflineIrisView{
   const background=this.backgroundWork?.task;
   this.setView(null);
   await Promise.allSettled([this.pending,background]);
+ }
+ async deactivate(){
+  await this.stop();
+  this.configure(null);
+  try{this.previewCleanup?.();}
+  finally{await invoke('iris_release_gpu');}
  }
  startBackground(data){
   if(this.backgroundWork||this.background||this.backgroundErrorKey===data.key)return;
@@ -455,7 +495,8 @@ export class OfflineIrisView{
    }
    if(!current())return;
    job.inputs=inputs;job.lightKey=lightKey;job.renderKey=renderKey;
-   job.prepared={atlas:prepared.atlas,atlasVersion:prepared.atlasVersion,ownsAtlas:prepared.ownsAtlas,missing:prepared.missing};
+   const {scene:_,...resources}=prepared;
+   job.prepared=resources;
    job.ready=true;
   })().catch(error=>{
    if(current()){
@@ -477,7 +518,7 @@ export class OfflineIrisView{
   const {key,snapshot,region,camera,lod,modelGroup}=data;
   let resident=!exportFrame?this.residentFor(data):null;
   let activated=false;
-  const old=!exportFrame&&data.lowPower&&this.matchingResident(data);
+  const old=!exportFrame&&this.matchingResident(data);
   if(!resident&&old&&old.viewKey!==key){
    const job=this.background;
    if(job?.key===key&&job.ready){
@@ -492,7 +533,7 @@ export class OfflineIrisView{
     resident=old;
    }
   }
-  const placed=resident?[]:previewMeshes(data);
+  let placed=resident?[]:activated&&this.preparedMeshes?this.preparedMeshes:previewMeshes(data);
   const shader=this.shader;
   const animationTime=data.animationTime??performance.now();
   const cameraMoved=()=>!exportFrame&&this.queued&&this.residentFor(this.queued);
@@ -504,13 +545,15 @@ export class OfflineIrisView{
    }
    if(this.inputs.world.world_uuid!==region.world_uuid)throw Error('原版光影输入与当前存档不一致');
    if(!current())return;
+
    const renderKey=this.renderKey(data,this.inputs,coverage,placed);
    if(this.key!==renderKey){
     if(cameraMoved())return;
-    const prepared=await collectScene(data,placed,this.inputs,animationTime);
+
+    const prepared=await collectScene(data,placed,this.inputs,animationTime,false,current);
     if(!exportFrame)await yieldPreparation();
-    if(!current()||cameraMoved()){
-     if(prepared.ownsAtlas)prepared.atlas.texture.dispose();
+    if(!prepared||!current()||cameraMoved()){
+     if(prepared?.ownsAtlas)prepared.atlas.texture.dispose();
      return;
     }
     this.resident=null;
@@ -518,28 +561,32 @@ export class OfflineIrisView{
     catch(error){if(prepared.ownsAtlas)prepared.atlas.texture.dispose();throw error;}
     this.usePrepared(prepared,this.inputs,lightKey,renderKey);
    }
+   placed=this.preparedMeshes??placed;
   }
   if(!current())return;
   const inputs=resident?.inputs??this.inputs;
   const reduced=!exportFrame&&data.reduced===true;
   const edge=Math.max(data.width,data.height);
-  const scale=exportFrame?1:reduced?Math.min(0.5,480/edge):Math.min(1,1920/edge);
+  const scale=reduced?Math.min(0.5,480/edge):1;
   const width=Math.max(1,Math.floor(data.width*scale)),height=Math.max(1,Math.floor(data.height*scale));
   const frameCamera=exportFrame?camera:camera.clone();
   const dayTime=effectiveDayTime(inputs.world.day_time,data.manualDayTime);
   const fog=(this.fluidFog??=new LegacyFluidFog());
+  const shadowAnchor=data.lowPower?this.bakedShadowAnchor(frameCamera,region,snapshot,inputs,!exportFrame):undefined;
   const frame=frameData(frameCamera,region,snapshot,lod,inputs,width,height,this.start,dayTime,undefined,
-   data.nightVision===true,exportFrame?fog.clone():fog,animationTime);
+   data.nightVision===true,exportFrame?fog.clone():fog,animationTime,shadowAnchor);
   frame.night_vision=data.nightVision===true;
+  frame.spatial_antialias=!reduced&&(exportFrame||data.spatialAA===true);
   const shown=this.presented;
   if(resident&&!reduced&&shown?.key===resident.viewKey&&!shown.reduced&&shown.width===width&&shown.height===height&&
+   shown.spatialAA===frame.spatial_antialias&&
    shown.dayTime===dayTime&&shown.nightVision===frame.night_vision&&shown.camera.matrixWorld.equals(frameCamera.matrixWorld)&&
    shown.camera.projectionMatrix.equals(frameCamera.projectionMatrix))return this.canvas;
   if(reduced)frame.moving_preview=true;
   if(resident){
    frame.placement_transforms=resident.placements.map((transform,i)=>{
     const mesh=resident.meshes?.[i];
-    if(!mesh?.userData.worldEffect)return transform;
+    if(!mesh?.userData.worldEffect&&!mesh?.userData.workbenchPlacement)return transform;
     mesh.updateWorldMatrix(true,false);
     return mesh.matrixWorld.toArray();
    });
@@ -565,11 +612,14 @@ export class OfflineIrisView{
   const image=new ImageData(shared?new Uint8ClampedArray(previewBuffer,0,width*height*4):new Uint8ClampedArray(rgba),width,height);
   if(this.canvas.width!==width||this.canvas.height!==height){this.canvas.width=width;this.canvas.height=height;}
   this.ctx.putImageData(image,0,0);
-  this.canvas.hidden=false;this.error.hidden=!this.missing?.length;
-  if(this.missing?.length)this.error.textContent='光影预览缺少 '+this.missing.length+' 种方块模型 · '+this.missing.slice(0,3).join('、');
+  const messages=[];
+
+  if(this.missing?.length)messages.push('光影预览缺少 '+this.missing.length+' 种方块模型 · '+this.missing.slice(0,3).join('、'));
+  this.canvas.hidden=false;this.error.hidden=!messages.length;this.error.textContent=messages.join('；');
   const previous=this.presented;
   const presentedKey=resident?.viewKey??key;
-  this.presented={key:presentedKey,camera:frameCamera,nightVision:frame.night_vision,dayTime,width,height,reduced,transport:shared?'shared':'ipc'};
+  this.presented={key:presentedKey,camera:frameCamera,nightVision:frame.night_vision,dayTime,width,height,reduced,
+   spatialAA:frame.spatial_antialias,transport:shared?'shared':'ipc'};
   if(!previous||previous.key!==presentedKey||
    !previous.camera.matrixWorld.equals(frameCamera.matrixWorld)||
    !previous.camera.projectionMatrix.equals(frameCamera.projectionMatrix))this.present?.();
@@ -639,7 +689,8 @@ export class OfflineIrisView{
   for(const {camera} of views){
     data.models?.visuals?.animate(camera,animationTime);
     modelGroup?.updateWorldMatrix(true,true);
-    const frame=frameData(camera,region,snapshot,lod,inputs,width,height,this.start,dayTime,data.captureState,lighting.night_vision===true,new LegacyFluidFog(),animationTime);
+    const anchor=lighting.low_power?this.bakedShadowAnchor(camera,region,snapshot,inputs,false):undefined;
+    const frame=frameData(camera,region,snapshot,lod,inputs,width,height,this.start,dayTime,data.captureState,lighting.night_vision===true,new LegacyFluidFog(),animationTime,anchor);
     frame.night_vision=lighting.night_vision===true;
     frame.reset_history=true;
     frame.isolated_capture=true;

@@ -37,18 +37,19 @@ function shaderEntry(assets,id,minecraft,project,roots){
  return entry;
 }
 
-export function readRenderSettings(assets,minecraft,project=assets){
+export function readRenderSettings(assets,minecraft,project=assets,{includeShaders=true}={}){
  const config=readRenderConfig(assets,project);
  const mods=entries(path.join(assets,'mods')).filter(e=>e.isFile()&&/\.jar$/i.test(e.name)).map(e=>'mods/'+e.name);
  const packs=[...mods,...entries(path.join(assets,'resourcepacks')).filter(e=>e.isDirectory()||e.isFile()&&/\.zip$/i.test(e.name)).map(e=>e.name)];
- const shaders=entries(path.join(assets,'shaderpacks'))
+ const shaders=includeShaders?entries(path.join(assets,'shaderpacks'))
   .filter(e=>e.isFile()&&e.name.toLowerCase().endsWith('.zip'))
-  .map(e=>shaderEntry(assets,e.name,minecraft,project,config.roots));
+  .map(e=>shaderEntry(assets,e.name,minecraft,project,config.roots)):[];
  const selected=shaders.find(entry=>entry.id===config.shader);
  const shader=selected?.supported?config.shader:'off';
- const shader_error=!config.shader||config.shader==='off'||selected?.supported?undefined:
+ const shader_error=!includeShaders||!config.shader||config.shader==='off'||selected?.supported?undefined:
   selected?selected.issues.join(' · '):'找不到已选光影包：'+config.shader;
- return {pack_order:config.pack_order,shader,configured_shader:config.shader??'off',packs,mods,mods_directory:path.join(assets,'mods'),shaders,shader_error};
+ const missing_packs=config.pack_order.filter(name=>!packs.includes(name));
+ return {pack_order:config.pack_order,shader,configured_shader:config.shader??'off',packs,mods,missing_packs,mods_directory:path.join(assets,'mods'),shaders,shader_error};
 }
 
 // Index the ZIP central directory, then extract only the supported asset paths.
@@ -88,46 +89,71 @@ function extractPack(bytes,target,mod){
   fs.writeFileSync(to,data,{flag:'wx'});
  });
  if(!imported)throw Error('未找到可导入的 Minecraft 方块资源');
- if(mod){
-  // Older Supplementaries models still refer to the previous Farmer's Delight vine sprite names.
-  const textures=path.join(target,'farmersdelight','textures','block');
-  for(let stage=0;stage<4;stage++){
-   const source=path.join(textures,'tomatoes_on_rope_stage'+stage+'.png');
-   const oldName=path.join(textures,'tomatoes_vine_stage'+stage+'.png');
-   if(fs.existsSync(source)&&!fs.existsSync(oldName))fs.copyFileSync(source,oldName,fs.constants.COPYFILE_EXCL);
-  }
- }
  fs.writeFileSync(path.join(target,'.animation-metadata'),'1');
 }
 
 const packPath=(assets,name)=>path.join(assets,name.startsWith('mods/')?'mods':'resourcepacks',path.basename(name));
 
-function archiveRoot(assets,file){
+function archiveBytes(file){
  if(fs.statSync(file).size>256_000_000)throw Error('资源档案超过 256 MB');
- const bytes=fs.readFileSync(file);
+ return fs.readFileSync(file);
+}
+function archiveRoot(assets,file,bytes=archiveBytes(file)){
  const mod=/\.jar$/i.test(file);
  const digest=createHash('sha256').update(bytes);
- if(mod)digest.update('terraweave-mod-assets-4');
+ if(mod)digest.update('terraweave-mod-assets-5');
  const root='render-pack-cache/'+digest.digest('hex');
  cachePack(bytes,path.join(assets,root),mod);
  return root;
 }
 
-export function loadModAssets(assets,minecraft,project=assets){
- const catalog=readRenderSettings(assets,minecraft,project);
- const packs=catalog.pack_order.filter(name=>!name.startsWith('mods/')&&catalog.packs.includes(name));
- const loaded=[],skipped=[],prepared=new Map();
- for(const mod of catalog.mods){
-  if(loaded.length>=maxMods){
-   skipped.push({name:path.basename(mod),reason:'当前工程最多加载 '+maxMods+' 个模组资源'});
-   continue;
+const loaderDependencies=new Set(['minecraft','java','forge','neoforge','fabricloader']);
+function readModArchive(bytes){
+ const namespaces=new Set(),ids=new Set(),dependencies=new Set();
+ visitZipEntries(bytes,name=>{
+  if(resource.test(name))namespaces.add(name.split('/')[1]);
+  return ['fabric.mod.json','META-INF/mods.toml','META-INF/neoforge.mods.toml'].includes(name);
+ },(name,data)=>{
+  if(name==='fabric.mod.json'){
+   const manifest=JSON.parse(data.toString('utf8'));
+   if(typeof manifest.id==='string')ids.add(manifest.id);
+   for(const id of Object.keys(manifest.depends??{}))dependencies.add(id);
+  }else{
+   for(const section of data.toString('utf8').split(/^\s*\[\[/m).slice(1)){
+    const id=/^\s*modId\s*=\s*["']([a-z0-9_.-]+)["']/m.exec(section)?.[1];
+    if(!id)continue;
+    if(section.startsWith('mods]]'))ids.add(id);
+    else if(section.startsWith('dependencies.')&&/^\s*(?:mandatory\s*=\s*true|type\s*=\s*["']required["'])/m.test(section))dependencies.add(id);
+   }
   }
+ });
+ return {ids:[...ids],namespaces:[...namespaces],dependencies:[...dependencies].filter(id=>!loaderDependencies.has(id))};
+}
+
+export function loadModAssets(assets,minecraft,project=assets,options){
+ const catalog=readRenderSettings(assets,minecraft,project,{includeShaders:false});
+ const active=new Set(catalog.pack_order),loaded=[],skipped=[],inventory=[],prepared=new Map();
+ for(const mod of catalog.mods){
   try{
-   prepared.set(mod,archiveRoot(assets,packPath(assets,mod)));
-   loaded.push(mod);
+   const file=packPath(assets,mod),bytes=archiveBytes(file),metadata=readModArchive(bytes);
+   inventory.push({name:mod,...metadata});
+   if(active.has(mod)&&options?.scanOnly!==true){
+    prepared.set(mod,archiveRoot(assets,file,bytes));
+    loaded.push(mod);
+   }
   }catch(error){skipped.push({name:path.basename(mod),reason:error.message});}
  }
- return {...saveRenderSettings(assets,{pack_order:[...loaded,...packs]},minecraft,project,prepared),loaded_mods:loaded,skipped_mods:skipped};
+ const available=new Set(inventory.flatMap(item=>[...item.ids,...item.namespaces]));
+ const missing=catalog.missing_packs;
+ const stale=catalog.pack_order.some(name=>name.startsWith('mods/')&&!prepared.has(name));
+ // Keep the entire saved stack when an enabled file cannot be refreshed. New JARs
+ // are listed after discovery and enter the stack only when the user enables them.
+ const refresh=!missing.length&&!stale&&loaded.length>0;
+ const config=refresh?
+  saveRenderSettings(assets,{pack_order:catalog.pack_order},minecraft,project,prepared,options):
+  readRenderSettings(assets,minecraft,project,options);
+ return {...config,mod_inventory:inventory.map(item=>({...item,missing_dependencies:item.dependencies.filter(id=>!available.has(id))})),
+  loaded_mods:refresh?loaded:[],skipped_mods:skipped};
 }
 function cachePack(bytes,destination,mod=false){
  if(fs.existsSync(destination))return;
@@ -165,19 +191,25 @@ export function ensurePackAnimationMetadata(assets,project=assets){
  }
 }
 
-export function saveRenderSettings(assets,args,minecraft,project=assets,prepared){
- const out=path.join(project,configFile),previous=readRenderConfig(assets,project),catalog=readRenderSettings(assets,minecraft,project);
+export function saveRenderSettings(assets,args,minecraft,project=assets,prepared,options){
+ const out=path.join(project,configFile),previous=readRenderConfig(assets,project),catalog=readRenderSettings(assets,minecraft,project,options);
  const keepPacks=args.pack_order===undefined;
  const order=keepPacks?previous.pack_order:args.pack_order;
  const shader=args.shader===undefined?catalog.configured_shader:args.shader;
+ const oldRoots=new Map(previous.pack_order.map((name,i)=>[name,previous.roots[i]]));
  if(!keepPacks){
-  if(!Array.isArray(order)||order.length>maxRenderSources||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n)))throw Error('无效的材质包顺序');
+  if(!Array.isArray(order)||order.length>maxRenderSources||new Set(order).size!==order.length||order.some(n=>!catalog.packs.includes(n)&&!oldRoots.has(n)))throw Error('无效的材质包顺序');
   const count=order.filter(name=>name.startsWith('mods/')).length;
   if(count>maxMods||order.length-count>maxPacks)throw Error('可同时启用 '+maxMods+' 个模组资源和 '+maxPacks+' 个材质包');
  }
  if(args.shader!==undefined&&shader!=='off'&&!catalog.shaders.some(s=>s.id===shader&&s.supported))throw Error('请选择工作台支持的光影配置');
  const roots=keepPacks?previous.roots:order.map(name=>{
   if(prepared?.has(name))return prepared.get(name);
+  if(!catalog.packs.includes(name)){
+   const cached=oldRoots.get(name);
+   if(!safeRoot(cached)||previous.roots.length!==previous.pack_order.length)throw Error('缺少资源 '+name+'，请恢复文件或移除已失效的记录');
+   return cached;
+  }
   const file=packPath(assets,name);
   if(fs.lstatSync(file).isDirectory())return 'resourcepacks/'+name+'/assets';
   return archiveRoot(assets,file);
@@ -187,7 +219,7 @@ export function saveRenderSettings(assets,args,minecraft,project=assets,prepared
  fs.mkdirSync(project,{recursive:true});
  fs.writeFileSync(pending,JSON.stringify(config),{flag:'wx'});
  fs.renameSync(pending,out);
- return readRenderSettings(assets,minecraft,project);
+ return readRenderSettings(assets,minecraft,project,options);
 }
 
 export function assetRoots(assets,project=assets){

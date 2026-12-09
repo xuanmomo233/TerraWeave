@@ -3,32 +3,32 @@ import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {fluidGeometry} from './fluid-geometry.js';
 import {aquaticPlant,faceDirections} from './tools/fluid-shape.mjs';
-import {closetModel,roadSignText,signFaceText,specialModel} from './special-models.js';
+import {signFaceText,specialModel} from './special-models.js';
 import {baselineMinecraft,supportedMinecraft} from './minecraft-version.js';
 import {dyes} from './tools/block-entity-appearance.mjs';
 import {partitionVariants,selectVariants,variantChoices} from './tools/model-variants.mjs';
 import {modelProperties} from './tools/block-state-catalog.mjs';
+import {canOccludeBlock,hasFullCube} from './tools/model-occlusion.mjs';
 import {setTextureImage} from './texture-animation.js';
 import {resourceLocation,resourcePath} from './tools/resource-location.mjs';
-import {supplementariesModels} from './supplementaries-models.js';
-import {noticeBoardPart} from './notice-board.js';
-import {standaloneDecoration} from './supplementaries-decoration.js';
+
+
+
 import {orientMotion} from './decoration-motion.js';
-import {connectTexture} from './fusion-textures.js';
-import {previewFramed} from './framed-preview.js';
-import {everyCompatWood,everyCompatTextures,everyCompatChest} from './tools/everycompat-assets.mjs';
-import {woodCanvas} from './wood-palette.js';
+
+
+
+import {modAdapter} from './mod-render-adapters.js';
 export {selectVariants} from './tools/model-variants.mjs';
 const cache=new Map(),mats=new Map(),maps=new Map(),loader=new THREE.TextureLoader();
 const cullDirections=new Map(['east','west','up','down','south','north'].map((face,i)=>[face,faceDirections[i]]));
 async function json(url,minecraft=baselineMinecraft){const key=minecraft+'|'+url;if(!cache.has(key))cache.set(key,invokeProject('read_asset',{name:url.replace('/assets/',''),minecraft}).then(JSON.parse));return cache.get(key)}
-async function model(id,read=json,seen=new Set()){
+async function model(id,read=json,seen=new Set(),adapter){
  if(seen.has(id)||seen.size>30)throw Error('Model parent cycle '+id);seen.add(id);
  const raw=await read('/assets/'+resourcePath('models',id,'.json'));
- const m=raw.loader==='architects_palette:wrapped'&&raw.wrapped_model?raw.wrapped_model:
-  raw.loader==='framework:open_model'&&Array.isArray(raw.components)?{...raw,elements:raw.components}:raw;
+ const m=adapter?.unwrap?.(raw)??modAdapter(raw.loader)?.unwrap?.(raw)??raw;
  if(m.parent&&!/^(?:minecraft:)?builtin\//.test(m.parent)){
-  const p=await model(m.parent,read,seen);
+const p=await model(m.parent,read,seen,adapter);
   return {...p,...m,textures:{...p.textures,...m.textures},display:{...p.display,...m.display},elements:m.elements??p.elements};
  }
  return m;
@@ -55,29 +55,7 @@ function modelTexture(reference,textures){
  }
 }
 
-async function woodDonorTextures({namespace,wood,kind},read){
- const types=kind==='leaf'?{leaves:[wood+'_leaves']}:
-  {planks:[wood+'_planks'],log:[wood+'_log',wood+'_stem',wood+'_wood'],
-   stripped:['stripped_'+wood+'_log','stripped_'+wood+'_stem','stripped_'+wood+'_wood']};
- const textures={};
- await Promise.all(Object.entries(types).map(async ([type,names])=>{
-  for(const name of names)try{
-   const source=await read('/assets/'+resourcePath('blockstates',namespace+':'+name,'.json'));
-   const [variant]=Object.values(source.variants??{}).flat();
-   if(!variant?.model)continue;
-   const donor=await model(variant.model,read);
-   const faces=donor.elements?.map(element=>element.faces)??[];
-   const side=faces.find(face=>face?.north)?.north??faces.find(face=>face?.east)?.east;
-   const top=faces.find(face=>face?.up)?.up;
-   if(side)textures[type]=modelTexture(side.texture,donor.textures).sprite;
-   if(top)textures[type+'_top']=modelTexture(top.texture,donor.textures).sprite;
-   if(side||top)break;
-  }catch{
-   // Old packs may only provide the conventionally named PNG.
-  }
- }));
- return textures;
-}
+
 export function materialSettings(id,tint=false,forceTranslucent=false){
  if(Number.isInteger(tint)&&!forceTranslucent)return {color:tint,alphaTest:.1};
  if(tint&&id==='lily_pad')return {color:0x208030,alphaTest:.1};
@@ -91,12 +69,16 @@ export function materialSettings(id,tint=false,forceTranslucent=false){
  const color=Number.isInteger(tint)?tint:tint?(/water_cauldron/.test(id)?0x3f76e4:/birch/.test(id)?0x80a755:/spruce/.test(id)?0x619961:0x91bd59):0xffffff;
  return {alphaTest:blend?.01:.1,transparent:blend,depthWrite:!blend,side:THREE.FrontSide,color};
 }
-function texture(t,minecraft,fallback,pattern){
- const key=JSON.stringify([minecraft,t,fallback,pattern]);
+function texture(t,minecraft,fallback,pattern,patternNamespace){
+ const key=JSON.stringify([minecraft,t,fallback,pattern,patternNamespace]);
  if(maps.has(key))return maps.get(key);
  const map=new THREE.Texture();
  map.userData.source=t;
- map.magFilter=THREE.NearestFilter;map.minFilter=THREE.NearestMipmapLinearFilter;map.colorSpace=THREE.SRGBColorSpace;map.generateMipmaps=true;
+ const water=/(?:^|\/)water_(?:still|flow)$/.test(t);
+ map.magFilter=water?THREE.LinearFilter:THREE.NearestFilter;
+ map.minFilter=water?THREE.LinearMipmapLinearFilter:THREE.NearestMipmapLinearFilter;
+ if(water)map.anisotropy=4;
+ map.colorSpace=THREE.SRGBColorSpace;map.generateMipmaps=true;
  const read=name=>invokeProject('read_asset',{name:resourcePath('textures',name,'.png'),minecraft,includeAnimation:true});
  const decode=async name=>{
   const result=await read(name);
@@ -108,11 +90,12 @@ function texture(t,minecraft,fallback,pattern){
  const selected=decode(t);
  map.userData.ready=(fallback?selected.catch(async ()=>{
   const donor=await decode(fallback);
-  if(!pattern)return donor;
+  const renderPattern=modAdapter(patternNamespace)?.texturePattern;
+  if(!renderPattern)return donor;
   try{
    const base=await decode(typeof pattern==='string'?pattern:pattern.sprite);
    const mask=pattern.mask?await decode(pattern.mask).catch(()=>null):null;
-   return {image:woodCanvas(base.image,donor.image,mask?.image)};
+   return {image:renderPattern(base.image,donor.image,mask?.image)};
   }
   catch{return donor;}
  }):selected).then(({image,animation})=>setTextureImage(map,image,animation))
@@ -123,7 +106,7 @@ function texture(t,minecraft,fallback,pattern){
 function material(t,id,tint,minecraft=baselineMinecraft,forceTranslucent=false,lightEmission=0,fallback,pattern){
  const key=JSON.stringify([minecraft,t,id,tint,forceTranslucent,lightEmission,fallback,pattern]);
  if(mats.has(key))return mats.get(key);
- const map=texture(t,minecraft,fallback,pattern),invisible=id==='barrier'||id==='structure_void';
+ const map=texture(t,minecraft,fallback,pattern,pattern?id.split(':')[0]+':':undefined),invisible=id==='barrier'||id==='structure_void';
  const unlit=lightEmission===15;
  const Material=invisible||unlit?THREE.MeshBasicMaterial:THREE.MeshLambertMaterial;
  const mat=new Material({map,...materialSettings(id,tint,forceTranslucent)});
@@ -157,43 +140,9 @@ async function readBlockState(id,props,read){
  const load=name=>read('/assets/'+resourcePath('blockstates',name,'.json'));
  try{return {bs:await load(id)};}
  catch(error){
-  const template=everyCompatWood(id);
-  if(!template)throw error;
-  for(const candidate of template.candidates){
-   const bs=await load(candidate).catch(()=>null);
-   if(!bs)continue;
-   if(bs.variants){
-    const selectors=Object.keys(bs.variants).map(selector=>selector.split(',').filter(Boolean).map(pair=>pair.split('=')));
-    const matching=selectors.find(entries=>entries.every(([key,choices])=>props[key]===undefined||choices.split('|').includes(props[key])));
-    if(!matching)continue;
-    for(const [key,choices] of matching)props[key]??=choices.split('|')[0];
-   }
-   if(bs.multipart)fillMultipartDefaults(bs.multipart,props);
-   return {bs,wood:template.choices.get(candidate)};
-  }
-  throw Error('缺少跨模组木材的基础模型 '+id);
- }
-}
-
-function fillMultipartDefaults(parts,props){
- const values=new Map();
- function gather(condition){
-  for(const [key,raw] of Object.entries(condition??{})){
-   if(key==='AND'||key==='OR'){
-    raw.forEach(gather);
-    continue;
-   }
-   if(props[key]!==undefined)continue;
-   const list=values.get(key)??new Set();
-   String(raw).split('|').forEach(value=>list.add(value));
-   values.set(key,list);
-  }
- }
- for(const part of parts)gather(part.when);
- for(const [key,options] of values){
-  const first=options.values().next().value;
-  if(key.startsWith('connect_')&&!options.has('none'))continue;
-  props[key]=['single','none','false',key==='facing'?'north':'y'].find(value=>options.has(value))??first;
+  const fallback=modAdapter(id)?.blockState;
+  if(!fallback)throw error;
+  return fallback(id,props,load);
  }
 }
 
@@ -209,7 +158,21 @@ export async function chooseVariantGroups(state,items,position,minecraft=baselin
  return partitionVariants(await choiceCache.get(key),items,position);
 }
 const opaqueCache=new Map();
-export function opaqueModel(state,minecraft=baselineMinecraft){const key=minecraft+"|"+state,read=url=>json(url,minecraft);if(!opaqueCache.has(key))opaqueCache.set(key,(async()=>{try{const {id,props}=modelState(state,minecraft);if(id.includes(':')||/glass|leaves|ice|slime|honey|spawner|barrier|light|water|lava|powder_snow/.test(id))return false;const bs=await read('/assets/'+resourcePath('blockstates',id,'.json'));if(bs.multipart)return false;const choices=variantChoices(bs,props)[0];return (await Promise.all(choices.map(v=>model(v.model,read)))).every(m=>m.elements?.some(e=>!e.rotation&&e.from.every(n=>n===0)&&e.to.every(n=>n===16)&&Object.keys(e.faces).length===6));}catch{return false;}})());return opaqueCache.get(key);}
+export function opaqueModel(state,minecraft=baselineMinecraft){
+ const key=minecraft+'|'+state;
+ const read=url=>json(url,minecraft);
+ if(!opaqueCache.has(key))opaqueCache.set(key,(async()=>{
+  try{
+   const {id,props}=modelState(state,minecraft);
+   if(!canOccludeBlock(id))return false;
+   const states=await read('/assets/'+resourcePath('blockstates',id,'.json'));
+   if(states.multipart)return false;
+   const choices=variantChoices(states,props)[0];
+   return (await Promise.all(choices.map(variant=>model(variant.model,read)))).every(hasFullCube);
+  }catch{return false;}
+ })());
+ return opaqueCache.get(key);
+}
 const faceAxes={south:[[1,0,0],[0,1,0]],north:[[-1,0,0],[0,1,0]],east:[[0,0,-1],[0,1,0]],west:[[0,0,1],[0,1,0]],up:[[1,0,0],[0,0,-1]],down:[[1,0,0],[0,0,1]]};
 function lockFaceUV(uv,face,variant){
  const [u,v]=faceAxes[face].map(axis=>new THREE.Vector3(...axis));
@@ -267,33 +230,19 @@ function orientVariant(geometry,variant){
  geometry.translate(.5,.5,.5);
 }
 
+function buildDependency(state,options){
+ return buildState(state,{...options,dependency:true});
+}
+
 export async function buildState(s,options={}){
  const {id,props}=modelState(s,options.minecraft);
  const read=options.readJson??(url=>json(url,options.minecraft));
  const mkmat=options.makeMaterial??((sprite,block,tint,forceTranslucent,lightEmission,fallback,pattern)=>
   material(sprite,block,tint,options.minecraft,forceTranslucent,lightEmission,fallback,pattern));
- if(id.startsWith('framedblocks:framed_')&&!options.framedResource){
-  const isolated={...options,blockEntity:undefined,neighbors:undefined,occlusionMask:0,fluidMask:0,variantIndices:undefined};
-  const readRaw=async state=>{
-   // Dummy Forge material identifies faces which receive the saved camouflage.
-   const parts=await buildState(state,{...isolated,framedResource:true,
-    makeMaterial:(sprite,...args)=>({sprite,material:sprite==='forge:white'?null:mkmat(sprite,...args)})});
-   return parts.map(({geometry,material})=>({geometry,...material}));
-  };
-  const framed=await previewFramed(id,props,options.blockEntity,donor=>buildState(donor,isolated),readRaw,mkmat);
-  if(framed){
-   const water=props.waterlogged==='true'?await buildState('minecraft:water[level=0]',{...options,fluidMask:options.fluidMask??0}):[];
-   return [...framed,...water];
-  }
-  throw Error('尚缺 FramedBlocks 独立几何 '+id);
- }
- if(id==='decorative_blocks:thatch'){
-  const mask=options.fluidMask??options.occlusionMask??0;
-  if(mask===63)return [];
-  const level=Number(props.level??0),height=(level>=8?8:8-level)/9;
-  return [{geometry:fluidGeometry(options.fluidCorners??[height,height,height,height],mask),
-   material:mkmat('decorative_blocks:block/thatch_'+(level?'flowing':'still'),id,false)}];
- }
+ const adapter=id.includes(':')?modAdapter(id):undefined;
+ if(id.includes(':')&&!adapter&&!options.dependency)throw Error('未启用模组适配：'+id.split(':')[0]);
+ const custom=adapter?.build?await adapter.build({id,props,options,buildState:buildDependency,makeMaterial:mkmat,fluidGeometry}):undefined;
+ if(custom!==undefined)return custom;
  if(['barrier','structure_void','light'].includes(id)){if(!options.showInvisible||id==='light')return [];return [{geometry:new THREE.PlaneGeometry(.86,.86).translate(.5,.5,.5),material:mkmat('item/'+id,id,false)}];}
  if(id==='water'||id==='lava'){
   const mask=options.fluidMask??options.occlusionMask??0;
@@ -323,64 +272,26 @@ export async function buildState(s,options={}){
   ?await buildState('minecraft:water[level=0]',{...options,fluidMask:options.fluidMask??0}):[];
  const entity=id.includes(':')?null:specialModel(id,props,mkmat,options.blockEntity,options.minecraft);if(entity)return [...entity,...water];
  if(/^(?:glow_)?item_frame$/.test(id))props.map??='false';
- const standalone=id.startsWith('supplementaries:')?standaloneDecoration(id,props,options.blockEntity):undefined;
- const {wood,bs}=standalone?{}:await readBlockState(id,props,read);
- const compatWood=wood??(id.startsWith('everycomp:')?everyCompatWood(id)?.choices.values().next().value:undefined);
- let chest=everyCompatChest(compatWood,props.type);
- if(chest&&!wood){
-  const variants=selectVariants(bs,props,options.variantIndices);
-  const models=await Promise.all(variants.map(variant=>model(variant.model,read).catch(()=>null)));
-  if(models.some(input=>input?.elements?.length))chest=null;
- }
- const donorTextures=wood||chest?await woodDonorTextures(compatWood,read):null;
- if(chest){
-  const chestMaterial=()=>mkmat(chest.sprite,id,false,false,0,
-   donorTextures?.planks??compatWood.namespace+':block/'+compatWood.wood+'_planks',chest.pattern);
-  const crate=chest.closet?[{geometry:closetModel(props),material:chestMaterial()}]:
-   specialModel(chest.trapped?'trapped_chest':'chest',props,chestMaterial);
-  return [...crate,...water];
- }
- const variants=standalone?[{}]:selectVariants(bs,props,options.variantIndices),byTex=new Map();
+ const standalone=adapter?.standalone?.({id,props,options});
+ const {data,bs}=standalone?{}:await readBlockState(id,props,read);
+ const readModel=name=>model(name,read,new Set(),adapter);
+ const variants=standalone?[{}]:selectVariants(bs,props,options.variantIndices);
+ const host=adapter?{id,props,state:s,options,read,readModel,variants,buildState:buildDependency,makeMaterial:mkmat,
+  modelTexture,specialModel,orientVariant}:undefined;
+ const preparation=adapter?.prepare?await adapter.prepare(host,data):undefined;
+ if(preparation?.parts)return [...preparation.parts,...water];
+ const byTex=new Map();
  const signAppearance=!id.includes(':')&&id.endsWith('_sign')&&options.blockEntity,signParts=[],specialParts=[];
  for(const v of variants){
- if(/^(?:minecraft:)?block\/air$/.test(v.model)||options.framedResource&&v.model==='minecraft:block/block')continue;
- let input=standalone?undefined:await model(v.model,read).catch(error=>{
-  if(id==='supplementaries:jar_tinted')return model('supplementaries:block/jar',read);
-  if(id==='supplementaries:diode_block')return model('supplementaries:block/relayer'+(props.powered==='true'?'_on':'_off'),read);
-  if(v.model==='decorative_blocks:block/oak_seat_post_full')return model('decorative_blocks:block/oak_seat_post',read);
-  throw error;
+ if(/^(?:minecraft:)?block\/air$/.test(v.model)||options.rawModel&&v.model==='minecraft:block/block')continue;
+ const input=standalone?undefined:await readModel(v.model).catch(error=>{
+  const fallback=adapter?.modelFallback?.(host,v);
+  if(!fallback)throw error;
+  return readModel(fallback);
  });
- if(wood)input=everyCompatTextures(input,wood,donorTextures);
- const supplementary=standalone??(id.startsWith('supplementaries:')?
-  await supplementariesModels(input,id,props,options.blockEntity,modelId=>model(modelId,read),read):undefined);
- const models=supplementary?.models??[{model:input}];
- const fanBase=/^refurbished_furniture:block\/(.+_ceiling_fan)_base_(?:on|off)$/.exec(v.model??'')?.[1];
- if(fanBase){
-  const blade=await model('refurbished_furniture:extra/'+fanBase+'_blade',read);
-  const motion=props.powered==='true'?{axis:[0,1,0],pivot:[.5,.5,.5],spin:50*20*Math.PI/180}:undefined;
-  models.push({model:wood?everyCompatTextures(blade,wood,donorTextures):blade,motion,unculled:true});
- }
- if(supplementary?.notice){
-  const part=noticeBoardPart(supplementary.notice);
-  if(part){orientVariant(part.geometry,v);specialParts.push(part);}
- }
- for(const label of supplementary?.signText??[]){
-  const part=roadSignText(label.ink,label.transform);
-  if(part){orientVariant(part.geometry,v);signParts.push(part);}
- }
- if(supplementary?.held&&supplementary.held!==s&&(options.heldDepth??0)<3){
-  const held=await buildState(supplementary.held,{...options,blockEntity:undefined,variantIndices:undefined,heldDepth:(options.heldDepth??0)+1}).catch(()=>[]);
-  specialParts.push(...held);
- }
- if((options.heldDepth??0)<3)for(const plant of supplementary?.mounted??[]){
-  const parts=await buildState(plant.state,{...options,blockEntity:undefined,variantIndices:undefined,
-   occlusionMask:0,fluidMask:0,heldDepth:(options.heldDepth??0)+1}).catch(()=>[]);
-  for(const part of parts){
-   part.geometry.applyMatrix4(plant.transform);
-   orientVariant(part.geometry,v);
-   specialParts.push(part);
-  }
- }
+ const entry=adapter?.variant?await adapter.variant(host,{variant:v,input,standalone,data:preparation?.data}):undefined;
+ if(entry?.parts)specialParts.push(...entry.parts);
+ const models=entry?.models??[{model:input}];
  for(const {model:m,transform,tintId,unculled,motion} of models){
  if(!m.elements?.length)throw Error('模型需要特殊渲染: '+s);
  const animated=orientMotion(motion,v);
@@ -411,14 +322,12 @@ export async function buildState(s,options={}){
   if(textPart)signParts.push(textPart);
  }
  const resolved=modelTexture(f.texture,m.textures),sprite=resolved.sprite,tint=m.workbench_tint??modelFaceTint(tintId??id,props,f.tintindex);
- if(id==='framedblocks:powered_framing_saw'&&sprite==='framedblocks:block/stonecutter_saw_still'){
-  resolved.fallback??='block/stonecutter_saw';
- }
+ resolved.fallback??=adapter?.textureFallback?.(id,sprite);
  let renderType=m.render_type;
- if(m.loader==='fusion:model'||m.type==='fusion:connecting'||options.neighbors){
+ if(adapter?.connectedTexture&&(m.loader==='fusion:model'||m.type==='fusion:connecting'||options.neighbors)){
   const meta=await read('/assets/'+resourcePath('textures',sprite,'.png.mcmeta')).catch(()=>null);
   if(meta?.fusion){
-   g=connectTexture(g,meta,m,face,f.texture,s,options.neighbors);
+   g=adapter.connectedTexture(g,meta,m,face,f.texture,s,options.neighbors);
    renderType=meta.fusion.render_type??renderType;
   }
  }
