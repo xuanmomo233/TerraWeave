@@ -6,7 +6,7 @@ import {projectName} from './chat-sessions.mjs';
 import {imageUploads} from './chat-uploads.mjs';
 import {projectAgentRules} from './agent-project-rules.mjs';
 import {connectCodex,verifyWorkbenchTools} from './codex-workbench-rpc.mjs';
-import {codexEditPoint,codexHistoryScopes,findCodexHistoryThread,listCodexHistory,listPinnedCodexHistory} from './codex-workbench-history.mjs';
+import {codexEditPoint,codexHistoryScopes,findCodexHistoryThread,listCodexHistory,listIncludedCodexHistory} from './codex-workbench-history.mjs';
 import html from './codex-workbench-panel.html';
 
 const sessions=new Map(),stores=new Map();
@@ -24,7 +24,9 @@ function threadStore(primary){
   CREATE TABLE IF NOT EXISTS threads (project TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(project,id));
   CREATE TABLE IF NOT EXISTS composition (project TEXT PRIMARY KEY, model TEXT, effort TEXT);
   CREATE TABLE IF NOT EXISTS last_session (project TEXT PRIMARY KEY, id TEXT NOT NULL, scope TEXT NOT NULL, archived INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS thread_pins (project TEXT NOT NULL, id TEXT NOT NULL, scope TEXT NOT NULL, pinned INTEGER NOT NULL, PRIMARY KEY(project,id));`);
+  CREATE TABLE IF NOT EXISTS thread_pins (project TEXT NOT NULL, id TEXT NOT NULL, scope TEXT NOT NULL, pinned INTEGER NOT NULL, PRIMARY KEY(project,id));
+  CREATE TABLE IF NOT EXISTS unread_threads (project TEXT NOT NULL, id TEXT NOT NULL, scope TEXT NOT NULL, token TEXT NOT NULL,
+   status TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(project,id));`);
  const store={
   list:root=>db.prepare('SELECT id,title,updated FROM threads WHERE project=? ORDER BY updated DESC LIMIT 100').all(root),
   save:(root,id,title)=>db.prepare('INSERT INTO threads VALUES (?,?,?,?) ON CONFLICT(project,id) DO UPDATE SET updated=excluded.updated').run(root,id,title,Date.now()),
@@ -35,10 +37,14 @@ function threadStore(primary){
   pins:root=>db.prepare('SELECT id,scope FROM thread_pins WHERE project=? ORDER BY pinned DESC,rowid DESC').all(root),
   pin:(root,id,scope)=>db.prepare('INSERT INTO thread_pins VALUES (?,?,?,?) ON CONFLICT(project,id) DO NOTHING').run(root,id,scope,Date.now()),
   unpin:(root,id)=>db.prepare('DELETE FROM thread_pins WHERE project=? AND id=?').run(root,id),
+  unread:root=>db.prepare('SELECT id,scope,token,status,updated FROM unread_threads WHERE project=?').all(root),
+  recordUnread:(root,{id,scope,token,status,updated})=>db.prepare('INSERT INTO unread_threads VALUES (?,?,?,?,?,?) ON CONFLICT(project,id) DO UPDATE SET scope=excluded.scope,token=excluded.token,status=excluded.status,updated=excluded.updated')
+   .run(root,id,scope,token,status,updated),
+  markRead:(root,id,token)=>db.prepare('DELETE FROM unread_threads WHERE project=? AND id=? AND token=?').run(root,id,token),
   forget(id){
    db.exec('BEGIN IMMEDIATE');
    try{
-    for(const table of ['threads','thread_pins','last_session'])db.prepare('DELETE FROM '+table+' WHERE id=?').run(id);
+    for(const table of ['threads','thread_pins','last_session','unread_threads'])db.prepare('DELETE FROM '+table+' WHERE id=?').run(id);
     db.exec('COMMIT');
    }catch(error){db.exec('ROLLBACK');throw error;}
   },
@@ -139,9 +145,10 @@ class ProjectSession {
   this.historyScope='project';
   this.historyArchived=false;
   this.threadList=[];
-  this.pinnedRows=[];
+  this.includedRows=[];
   this.listSequence=0;
   this.pins=this.store.pins(context.root);
+  this.unreads=new Map(this.store.unread(context.root).map(entry=>[entry.id,entry]));
   this.resumed=new Set();
   this.revision=0;
  }
@@ -199,9 +206,19 @@ class ProjectSession {
   const {view}=task;
   if(view.task!==task)return;
   this.activeTasks.delete(task);
-  this.pending.delete(view.key);
   view.task=null;view.status=status;view.updated=Date.now();view.error=error;
   view.notice=status==='interrupted'?'任务已停止':null;
+  if(status==='completed'||status==='failed'){
+   if(view.id){
+    const entry={id:view.id,scope:view.scope,token:randomUUID(),status,updated:view.updated};
+    this.unreads.set(view.id,entry);
+    try{this.store.recordUnread(this.context.root,entry);}
+    catch(error){console.warn('保存 Codex 未读状态失败：'+error.message);}
+   }else if(this.current!==view){
+    view.unreadToken=randomUUID();
+   }
+  }
+  if(!view.unreadToken)this.pending.delete(view.key);
   if(!view.id&&task.previous&&this.current===view){
    this.current=task.previous;this.current.error=error;this.current.notice=view.notice;
   }
@@ -217,7 +234,7 @@ class ProjectSession {
    }
    this.current=threadView();
    this.views.clear();this.pending.clear();this.resumed.clear();
-   this.threadList=[];this.pinnedRows=[];this.listCursor=null;this.loadingThreads=false;this.historyError='';
+   this.threadList=[];this.includedRows=[];this.listCursor=null;this.loadingThreads=false;this.historyError='';
    this.navigation++;this.listSequence++;
   }
   this.accountIdentity=identity;
@@ -247,7 +264,7 @@ class ProjectSession {
   if(this.activeTasks.size)throw Error('请先结束所有正在执行的会话');
   await this.close();
   this.connection=null;this.rpc=null;this.closing=false;this.error='';this.resumed.clear();
-  this.current=threadView();this.views.clear();this.threadList=[];this.pinnedRows=[];this.listSequence++;
+  this.current=threadView();this.views.clear();this.pending.clear();this.threadList=[];this.includedRows=[];this.listSequence++;
   return this.connect();
  }
  async loadModels(){
@@ -296,18 +313,18 @@ class ProjectSession {
   if(append&&!this.listCursor)return;
   const sequence=++this.listSequence,cursor=append?this.listCursor:null,rpc=this.rpc;
   this.historyScope=scope;this.historyQuery=search;this.historyArchived=archived;this.loadingThreads=true;this.historyError='';
-  if(!append){this.threadList=[];this.pinnedRows=[];this.listCursor=null;}
+  if(!append){this.threadList=[];this.includedRows=[];this.listCursor=null;}
   this.changed();
   const titles=new Map(this.store.list(this.context.root).map(item=>[item.id,item.title]));
   try{
-   const pins=this.pins.filter(item=>item.scope===scope).map(item=>item.id);
-   const [list,pinned]=await Promise.all([
+   const included=[...new Set([...this.pins,...this.unreads.values()].filter(item=>item.scope===scope).map(item=>item.id))];
+   const [list,additional]=await Promise.all([
     listCodexHistory(rpc,this.scopes[scope],{query:search,cursor,titles,archived}),
-    append?this.pinnedRows:listPinnedCodexHistory(rpc,this.scopes[scope],pins,{query:search,titles,archived}),
+    append?this.includedRows:listIncludedCodexHistory(rpc,this.scopes[scope],included,{query:search,titles,archived}),
    ]);
    if(sequence!==this.listSequence||rpc!==this.rpc)return;
    this.threadList=[...new Map([...(append?this.threadList:[]),...list.threads].map(item=>[item.id,item])).values()];
-   this.pinnedRows=pinned;
+   this.includedRows=additional;
    this.listCursor=list.cursor;
   }catch(error){if(sequence===this.listSequence)this.historyError=error.message;}
   finally{if(sequence===this.listSequence){this.loadingThreads=false;this.changed();}}
@@ -333,12 +350,27 @@ class ProjectSession {
    this.current=threadView();this.changed();return;
   }
   const running=this.pending.get(id)??this.views.get(id)??[...this.views.values()].find(view=>view.key===id);
-  if(running?.task&&running.scope===scope&&!archived){
+  if((running?.task||running?.unreadToken)&&running.scope===scope&&!archived){
    this.current=running;this.remember(running);this.changed();return;
   }
   const origin=await this.authorizedThread(running?.id??id,scope,archived);
   if(navigation!==this.navigation)return;
   await this.openThread(origin,scope,archived);
+ }
+ markRead(viewKey,token){
+  if(typeof viewKey!=='string'||typeof token!=='string')return;
+  const view=this.current.key===viewKey?this.current:this.pending.get(viewKey)??
+   [...this.views.values()].find(item=>item.key===viewKey);
+  if(!view)return;
+  if(view.id){
+   if(this.unreads.get(view.id)?.token!==token)return;
+   this.store.markRead(this.context.root,view.id,token);
+   this.unreads.delete(view.id);
+  }else{
+   if(view.unreadToken!==token)return;
+   view.unreadToken=null;this.pending.delete(view.key);
+  }
+  this.changed();
  }
  async openThread(origin,scope,archived){
   const view=this.views.get(origin.id)??threadView(scope,origin.id);
@@ -382,6 +414,7 @@ class ProjectSession {
    if(operation==='delete'){
     this.store.forget(thread);
     this.pins=this.store.pins(this.context.root);
+    this.unreads.delete(thread);
    }
    if(operation==='archive'||operation==='delete'){
     if(this.current.id===thread)this.current=threadView();
@@ -448,7 +481,7 @@ class ProjectSession {
     ...options,cwd:edit.cwd,threadId:edit.thread,lastTurnId:edit.lastTurnId,excludeTurns:true,
    }):await this.rpc.request('thread/start',edit?{...options,cwd:edit.cwd}:options);
    if(view.task!==task)return;
-   view.id=thread.id;view.origin=thread;view.model=model;
+   view.id=thread.id;view.origin=thread;view.model=model;view.unreadToken=null;
    this.views.set(view.id,view);this.pending.delete(view.key);
    if(this.current===view)this.remember(view);
    this.changed();
@@ -510,22 +543,27 @@ class ProjectSession {
  }
  listedThreads(){
   const pins=new Set(this.pins.map(item=>item.id)),search=(this.historyQuery??'').toLowerCase();
-  const items=new Map([...this.pinnedRows,...this.threadList].map(row=>[row.id,row]));
+  const items=new Map([...this.includedRows,...this.threadList].map(row=>[row.id,row]));
   const pendingViews=[...this.pending.values(),...this.views.values()];
   for(const view of pendingViews){
    if(view.scope!==this.historyScope||view.archived!==this.historyArchived)continue;
    const id=view.id??view.key,existing=items.get(id);
    if(existing){
     if(view.status)items.set(id,{...existing,status:view.status,updated:Math.max(existing.updated,view.updated??0)});
-   }else if(view.task||view.id&&view.status){
+   }else if(view.task||view.id&&view.status||view.unreadToken){
     const title=this.threadTitle(view)??'无标题会话';
-    if(!search||title.toLowerCase().includes(search))items.set(id,{id,title,updated:view.updated,status:view.status,pending:!view.id});
+    if(!search||title.toLowerCase().includes(search))items.set(id,{id,title,updated:view.updated,status:view.status,pending:!view.id,
+     unread:!!view.unreadToken});
    }
   }
   const pinOrder=new Map(this.pins.map((item,index)=>[item.id,index]));
-  return [...items.values()].map(item=>({...item,pinned:pins.has(item.id)})).sort((a,b)=>
+  return [...items.values()].map(item=>{
+   const unread=this.unreads.get(item.id);
+   return {...item,pinned:pins.has(item.id),unread:!!unread||!!item.unread,
+    status:item.status??unread?.status,updated:Math.max(item.updated??0,unread?.updated??0)};
+  }).sort((a,b)=>
    Number(b.pinned)-Number(a.pinned)||(a.pinned?pinOrder.get(a.id)-pinOrder.get(b.id):
-    Number(b.status==='running')-Number(a.status==='running')||(b.updated??0)-(a.updated??0)));
+    Number(b.status==='running')-Number(a.status==='running')||Number(b.unread)-Number(a.unread)||b.updated-a.updated));
  }
  state(since){
   const view=this.current,task=view.task;
@@ -533,7 +571,8 @@ class ProjectSession {
    ready:!!this.ready,working:!!task,hasRunning:this.activeTasks.size>0,canSteer:!!task?.turn&&!task?.cancelled,stopping:!!task?.cancelled,
    error:this.error||view.error||null,notice:view.notice??null,model:view.model??null,
    historyScope:this.historyScope,historyArchived:this.historyArchived,
-   selectedArchived:view.archived,selectedScope:view.scope,pendingThread:!!task&&!view.id,
+   selectedArchived:view.archived,selectedScope:view.scope,pendingThread:!view.id&&!!(task||view.status==='failed'),
+   unreadToken:(view.id?this.unreads.get(view.id)?.token:view.unreadToken)??null,
    loadingThreads:this.loadingThreads,historyError:this.historyError,hasMoreThreads:!!this.listCursor};
   if(since===this.revision)return {...common,unchanged:true};
   return {...common,revision:this.revision,thread:view.id,viewKey:view.key,threads:this.listedThreads(),
@@ -554,6 +593,7 @@ async function handle(event,context){
  else if(event.action==='configure')session.configure(event.model??null,event.effort??null);
  else if(event.action==='threads')await session.refreshThreadList({scope:event.scope,query:event.query,more:!!event.more,archived:event.archived});
  else if(event.action==='select')await session.select(event.thread??null,event.scope,event.archived);
+ else if(event.action==='mark_read')session.markRead(event.viewKey,event.token);
  else if(event.action==='manage')await session.manage(event);
  else if(event.action==='edit')await session.edit(event,context.selection);
  else if(event.action==='earlier')await session.history(true);

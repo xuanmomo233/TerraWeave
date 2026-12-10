@@ -33,10 +33,10 @@ header { background:var(--chrome); border-bottom:1px solid var(--line); }
 main { min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:.64rem .72rem; }
 h2 { color:var(--heading);margin:.1rem 0 .45rem;font-size:.88rem;font-weight:600; }
 #sessions { max-width:64ch;margin:0 auto; }
-#history-scopes { display:flex;align-items:center;flex-wrap:wrap;gap:.18rem;margin:0 0 .4rem; }
-#history-scopes button { font-size:.8rem;color:var(--muted); }
+#history-scopes { display:flex;align-items:center;flex-wrap:wrap;gap:.12rem;margin:0 0 .4rem; }
+#history-scopes button { font-size:.8rem;color:var(--muted);padding-inline:.3rem; }
 #history-scopes button[aria-pressed="true"] { color:var(--heading);background:var(--selected); }
-#archived-history { margin-inline-start:auto; }
+#running-history { margin-inline-start:auto; }
 #session-list { display:grid;gap:.06rem; }
 .session-row { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-radius:6px; }
 .session-row:is(:hover,:focus-within) { background:var(--field); }
@@ -45,6 +45,8 @@ h2 { color:var(--heading);margin:.1rem 0 .45rem;font-size:.88rem;font-weight:600
 .thread-label { min-width:0;display:flex;align-items:center;gap:.3rem; }
 .thread-title { min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden; }
 .thread-pin { color:var(--muted);width:.8rem;height:.8rem; }
+.thread-unread { width:.42rem;height:.42rem;flex:none;border-radius:50%;background:var(--accent); }
+.session-row[data-unread] .thread-title { color:var(--heading);font-weight:600; }
 .thread-meta,#more-history,#next-history,#empty-history { font-size:.8rem;color:var(--muted); }
 .thread-meta { white-space:nowrap; }
 .thread-meta[data-status="running"] { color:var(--accent); }
@@ -159,6 +161,7 @@ dialog input { width:100%;border:1px solid var(--line);border-radius:5px;backgro
   <div id="history-scopes" role="group" aria-label="会话范围">
    <button id="project-history" type="button" aria-pressed="true">当前工程</button>
    <button id="workspace-history" type="button" aria-pressed="false">TerraWeave 工作区</button>
+   <button id="running-history" type="button" aria-pressed="false">运行中</button>
    <button id="archived-history" type="button" aria-pressed="false">归档</button>
   </div>
   <input id="session-search" type="search" aria-label="搜索会话" placeholder="搜索会话" hidden>
@@ -204,9 +207,9 @@ dialog input { width:100%;border:1px solid var(--line);border-radius:5px;backgro
 <script>
 const $=id=>document.getElementById(id);
 let serial=0,visible=true,revision,state={},busy=false,stopped=false,disposed=false,epoch=0;
-let browsing=false,allThreads=false,files=[],modelKey='',historyTimer,historyRequest=0;
+let browsing=false,allThreads=false,runningOnly=false,files=[],modelKey='',historyTimer,historyRequest=0;
 let editing=null,menuAnchor=null,dialogIntent=null;
-const pending=new Map(),painted=new Map(),sessionRows=new Map(),composers=new Map();
+const pending=new Map(),painted=new Map(),sessionRows=new Map(),composers=new Map(),reading=new Set();
 const efforts={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
 const tools={
  get_working_context:'读取工程',world_map_info:'读取地图',planning_state:'读取规划',inspect_plan:'检查规划',save_plan:'保存规划',
@@ -228,7 +231,7 @@ function rpc(event){
 }
 window.addEventListener('message',({source,data})=>{
  if(source!==parent||!data)return;
- if(data.type==='tw-visible'){visible=data.visible;return;}
+ if(data.type==='tw-visible'){visible=data.visible;if(visible)readVisibleThread();return;}
  if(data.type==='tw-theme'){
   const root=document.documentElement;
   for(const name of ['background','chrome','panel','field','text','muted','heading','accent','selected','line','on-accent']){
@@ -293,29 +296,31 @@ function relativeTime(date){
 }
 const sessionStatuses={running:'执行中',completed:'已完成',failed:'失败',interrupted:'已停止'};
 function paintSessions(){
- const landing=browsing||!state.thread&&!state.working;
+ const landing=browsing||!state.thread&&!state.pendingThread&&!state.working;
  $('sessions').hidden=!landing;$('conversation').hidden=landing;
  $('thread-title').textContent=landing||!state.threadTitle?'Codex 会话':state.threadTitle;
  if(!landing)return;
  const list=state.threads??[],query=$('session-search').value.trim();
- const featured=list.filter(item=>item.pinned||item.status==='running');
- const ordinary=list.filter(item=>!item.pinned&&item.status!=='running');
- const found=allThreads?list:[...featured,...ordinary.slice(0,3)];
+ const featured=list.filter(item=>item.pinned||item.unread||item.status==='running');
+ const ordinary=list.filter(item=>!item.pinned&&!item.unread&&item.status!=='running');
+ const found=runningOnly?list.filter(item=>item.status==='running'):allThreads?list:[...featured,...ordinary.slice(0,3)];
  const scope=state.historyScope??'project';
- const archived=!!state.historyArchived;
+ const archived=!!state.historyArchived&&!runningOnly;
  $('project-history').setAttribute('aria-pressed',String(scope==='project'));
  $('workspace-history').setAttribute('aria-pressed',String(scope==='workspace'));
  $('archived-history').setAttribute('aria-pressed',String(archived));
- $('project-history').disabled=$('workspace-history').disabled=$('archived-history').disabled=!state.ready||busy;
+ $('running-history').setAttribute('aria-pressed',String(runningOnly));
+ for(const id of ['project-history','workspace-history','archived-history','running-history'])$(id).disabled=!state.ready||busy;
  $('session-search').hidden=!allThreads;
- $('more-history').hidden=ordinary.length<=3&&!allThreads&&!state.hasMoreThreads;
+ $('more-history').hidden=runningOnly||ordinary.length<=3&&!allThreads&&!state.hasMoreThreads;
  $('more-history').textContent=allThreads?'收起会话':'查看全部会话';
- $('next-history').hidden=!allThreads||!state.hasMoreThreads;
+ $('next-history').hidden=runningOnly||!allThreads||!state.hasMoreThreads;
  $('next-history').disabled=busy||state.loadingThreads;
  $('empty-history').hidden=!!found.length;
  $('empty-history').textContent=state.loadingThreads?'正在读取会话…':state.historyError?
-  '读取会话失败 · '+state.historyError:query?'没有匹配的会话。':archived?'没有已归档的会话。':scope==='workspace'?'这个工作区还没有会话。':'当前工程还没有会话。';
- $('quick').hidden=archived||!!state.thread;
+  '读取会话失败 · '+state.historyError:runningOnly?(query?'没有匹配的运行中会话。':'这个范围内没有会话正在运行。'):
+  query?'没有匹配的会话。':archived?'没有已归档的会话。':scope==='workspace'?'这个工作区还没有会话。':'当前工程还没有会话。';
+ $('quick').hidden=runningOnly||archived||!!state.thread;
  const listNode=$('session-list');
  const key=JSON.stringify([found,state.thread,state.viewKey,scope,archived]);
  if(listNode.dataset.renderKey===key)return;
@@ -328,11 +333,11 @@ function paintSessions(){
   let entry=sessionRows.get(item.id);
   if(!entry){
    const row=element('div','session-row'),button=element('button','thread'),label=element('span','thread-label');
-   const title=element('span','thread-title'),meta=element('span','thread-meta'),pin=icon('pin');
+   const title=element('span','thread-title'),meta=element('span','thread-meta'),pin=icon('pin'),unread=element('span','thread-unread');
    const more=iconButton('会话操作','dots');more.classList.add('session-more');
-   pin.classList.add('thread-pin');label.append(pin,title);
+   pin.classList.add('thread-pin');unread.setAttribute('aria-hidden','true');label.append(unread,pin,title);
    button.type='button';button.append(label,meta);row.append(button,more);
-   entry={row,button,title,meta,pin,more};
+   entry={row,button,title,meta,pin,more,unread};
    button.onclick=()=>selectThread(entry.item.id,entry.item.scope,entry.item.archived);
    const show=event=>threadMenu(event,entry.item,event.type==='click'?more:button);
    bindMenu(row,show);more.onclick=show;more.setAttribute('aria-haspopup','menu');
@@ -341,12 +346,14 @@ function paintSessions(){
   entry.item={...item,scope,archived};
   entry.button.setAttribute('aria-current',String(item.id===(state.thread??state.viewKey)));
   entry.pin.toggleAttribute('hidden',!item.pinned);
+  entry.unread.hidden=!item.unread;
+  entry.row.toggleAttribute('data-unread',!!item.unread);
   entry.title.textContent=item.title;entry.button.title=item.title;
   entry.more.hidden=!!item.pending;
   entry.more.setAttribute('aria-label','会话操作 · '+item.title);
   entry.meta.dataset.status=item.status??'';
   entry.meta.textContent=sessionStatuses[item.status]??relativeTime(item.updated);
-  entry.button.setAttribute('aria-label',[item.title,item.pinned?'已置顶':'',entry.meta.textContent].filter(Boolean).join(' · '));
+  entry.button.setAttribute('aria-label',[item.title,item.pinned?'已置顶':'',item.unread?'未读':'',entry.meta.textContent].filter(Boolean).join(' · '));
   const expected=previous?previous.nextElementSibling:listNode.firstElementChild;
   if(entry.row!==expected)listNode.insertBefore(entry.row,expected);
   previous=entry.row;
@@ -690,7 +697,17 @@ function render(next){
  paintSessions();paintModels();
  if(!next.unchanged)paintHistory();
  updateControls();
+ readVisibleThread();
 }
+function readVisibleThread(){
+ const {viewKey,unreadToken:token}=state;
+ if(!viewKey||!token||reading.has(token)||!visible||browsing||document.hidden||!document.hasFocus()||$('conversation').hidden)return;
+ reading.add(token);
+ void rpc({action:'mark_read',viewKey,token}).then(next=>{if(state.viewKey===viewKey)render(next);})
+  .catch(()=>{}).finally(()=>reading.delete(token));
+}
+window.addEventListener('focus',readVisibleThread);
+document.addEventListener('visibilitychange',readVisibleThread);
 async function action(callback){
  if(busy)return;
  busy=true;epoch++;updateControls();
@@ -702,6 +719,7 @@ async function selectThread(thread,scope=state.historyScope??'project',archived=
   const next=await rpc({action:'select',thread,scope,archived});
   browsing=false;render(next);
   (archived&&thread?$('restore-current'):$('prompt')).focus();
+  readVisibleThread();
  });
 }
 async function loadThreadList(scope=state.historyScope??'project',query=$('session-search').value,more=false,archived=!!state.historyArchived){
@@ -722,13 +740,21 @@ async function poll(){
 }
 $('new').onclick=()=>selectThread(null);
 $('browse').onclick=()=>{
- browsing=!!(state.thread||state.working)&&!browsing;paintSessions();
+ browsing=!!(state.thread||state.pendingThread||state.working)&&!browsing;paintSessions();
  updateControls();
- if(browsing||!state.thread)void loadThreadList();
+ if(browsing||!state.thread&&!state.pendingThread)void loadThreadList();else readVisibleThread();
 };
 $('project-history').onclick=()=>{clearTimeout(historyTimer);$('session-search').value='';void loadThreadList('project','');};
 $('workspace-history').onclick=()=>{clearTimeout(historyTimer);$('session-search').value='';void loadThreadList('workspace','');};
-$('archived-history').onclick=()=>{clearTimeout(historyTimer);allThreads=true;void loadThreadList(undefined,'',false,!state.historyArchived);$('session-search').value='';};
+$('archived-history').onclick=()=>{
+ clearTimeout(historyTimer);runningOnly=false;allThreads=true;$('session-search').value='';
+ void loadThreadList(undefined,'',false,!state.historyArchived);
+};
+$('running-history').onclick=()=>{
+ runningOnly=!runningOnly;
+ if(runningOnly&&state.historyArchived)void loadThreadList(undefined,undefined,false,false);
+ paintSessions();
+};
 $('more-history').onclick=()=>{
  allThreads=!allThreads;clearTimeout(historyTimer);
  if(!allThreads&&$('session-search').value){$('session-search').value='';void loadThreadList();}

@@ -9,7 +9,7 @@ import {sharedChatSettings} from '../plugins-src/chat-settings.mjs';
 import {chatSessions} from '../plugins-src/chat-sessions.mjs';
 import {imageUploads,imageBlockBytes} from '../plugins-src/chat-uploads.mjs';
 import {projectAgentRules} from '../plugins-src/agent-project-rules.mjs';
-import {codexEditPoint,codexHistoryScopes,findCodexHistoryThread,listCodexHistory,listPinnedCodexHistory} from '../plugins-src/codex-workbench-history.mjs';
+import {codexEditPoint,codexHistoryScopes,findCodexHistoryThread,listCodexHistory,listIncludedCodexHistory} from '../plugins-src/codex-workbench-history.mjs';
 
 test('shared Codex history respects the account and exact project or workspace paths',async t=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tw-codex-history-'));
@@ -69,7 +69,7 @@ test('pinned Codex history is ordered across pages and keeps native scope and ar
   }));
   return {data};
  }};
- const matches=await listPinnedCodexHistory(rpc,[root],ids,{query:'河道',titles:new Map(),archived:true});
+ const matches=await listIncludedCodexHistory(rpc,[root],ids,{query:'河道',titles:new Map(),archived:true});
  assert.deepEqual(matches.map(item=>item.id),ids.filter((_,index)=>index!==3&&index!==4));
  assert.equal(matches[0].status,'running');
  assert.deepEqual(calls.map(call=>call.includedThreadIds.length),[25,3]);

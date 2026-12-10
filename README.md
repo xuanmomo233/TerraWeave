@@ -20,13 +20,14 @@ https://github.com/xuanmomo233/TerraWeave.git
 
 ## 下载
 
-当前桌面版本 [v1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.2.0)。查看[功能更新、操作步骤和完整插件表](docs/releases/v1.2.0.md)。
+当前桌面版本 [v1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.2.1)。查看 [Codex 插件更新和操作步骤](docs/releases/v1.2.1.md)及[工坊功能和插件清单](docs/releases/v1.2.0.md)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
-| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.2.0-workbench-plugins.zip) | 解压后按需安装各个 `.twplugin.json`。模组适配位于 `mods/` |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-workbench-plugins.zip) | 解压后按需安装各个 `.twplugin.json`。模组适配位于 `mods/` |
+| [Codex 插件 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/codex-workbench.twplugin.json) | 在「工具 → 插件 → 从文件安装或更新」选择该文件 |
 | [Paper 桥接 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar) | 用于向游戏世界应用方案，支持模板实体数据 |
 | [1.12.2 桥接 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
 | [ArcartX 附属 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar) | 配合服务端 ArcartX 部署、撤销静态模型摆件 |
@@ -213,7 +214,7 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 面板读取同一本机 Codex 登录下的会话记录。「当前工程」按工程数据目录匹配，「TerraWeave 工作区」按工坊源码目录及仓库根目录匹配。打开一条历史会话后可继续原线程，新增消息会保存在同一条本机会话中。当前工程的工坊工具在此面板内随会话可用。
 
-右键点击会话标题，或点击会话旁的「⋯」，可置顶、取消置顶、重命名、归档或永久删除本机会话。「归档」可查看并恢复已归档的会话。置顶和上次打开的会话按工程保存在本机。切换会话时，正在执行的任务会在后台继续，状态显示在会话列表里。右键编辑自己发送的消息后会从该处开启新会话，保留原会话和更早的上下文。
+右键点击会话标题，或点击会话旁的「⋯」，可置顶、取消置顶、重命名、归档或永久删除本机会话。「归档」可查看并恢复已归档的会话。置顶和上次打开的会话按工程保存在本机。切换会话时，任务会在后台继续。「运行中」只显示当前范围内正在执行的会话。后台任务完成或失败后，对应会话会显示未读圆点，打开该会话后清除。右键编辑自己发送的消息后会从该处开启新会话，保留原会话和更早的上下文。
 
 输入框支持选模型和推理档位、添加或粘贴图片、在任务运行中补充要求或停止任务。工具调用、任务进度、命令输出和文件差异默认折叠，可逐项展开查看。可右键复制消息或引用，窄面板的表格会按条目排版。Codex 直接通过当前工程的 `map_workbench` MCP 查地图、编辑草稿和调用已启用的插件。需要采用建造规范时，可在任务中让 Codex 使用建造设计插件的指南。服务器写入继续使用独立的 `world_writer`。
 

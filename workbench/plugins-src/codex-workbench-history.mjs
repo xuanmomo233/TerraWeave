@@ -47,7 +47,7 @@ export async function listCodexHistory(rpc,directories,{query='',cursor=null,tit
  return {threads,cursor:result.nextCursor??null};
 }
 
-export async function listPinnedCodexHistory(rpc,directories,ids,{query,titles,archived}){
+export async function listIncludedCodexHistory(rpc,directories,ids,{query,titles,archived}){
  const result=new Map(),search=query.toLowerCase();
  for(let offset=0;offset<ids.length;offset+=pageSize){
   const batch=ids.slice(offset,offset+pageSize);
