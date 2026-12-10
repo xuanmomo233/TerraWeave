@@ -40,17 +40,21 @@ Supplementaries 的静态预览也覆盖风箱、泡泡、加农炮、末影人�
 | --- | --- | --- |
 | `map_workbench` | 读存档、管理规划、截图、编辑草稿及导出方案 | 织境工坊所在电脑 |
 | `world_writer` | 提交导出方案、查看回执、续接、撤销和重做 | 能直接读写 `plugins/TerraWeave` 的主机 |
-| TerraWeave 插件 | 核对目标世界和现有方块，再在服务端执行写入 | 目标 Paper 服务端 |
+| TerraWeave 插件 | 核对目标世界和现有方块，再在服务端执行写入 | 目标 Bukkit 系服务端，按下文选择桥接 |
 
 日常离线工作配置 `map_workbench` 即可。需要把方案写入目标服时，再配置 `world_writer` 并安装插件。
 
 ### 安装 TerraWeave 插件
 
-1. 停止目标 Paper 服务端，移出先前安装的桥接插件 JAR，再将 `TerraWeave.jar` 放入 `plugins`。带盔甲架、箱内物品或告示牌文字的模板方案需要桥接 1.3.0。[下载 TerraWeave.jar 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar)
+1. 停止目标服，在 `plugins` 中用新版 `TerraWeave.jar` 替换旧 JAR，保留已有的 `plugins/TerraWeave` 数据目录。Paper、Purpur、Mohist 共用此包。[下载现代写入桥接 1.4.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.4.0/TerraWeave.jar)
 2. 启动目标服。确认服务端日志显示 `Persistent map workbench ready`，且 `plugins/TerraWeave/heartbeat.json` 持续更新。插件绑定服务端启动时的第一个已加载世界，心跳文件中的 `world`、`world_uuid` 和 `minecraft` 可用于核对目标。
 3. 用织境工坊打开目标服的存档或其副本。副本应保留世界身份文件。新版 Paper 的主世界身份在 `dimensions/minecraft/overworld/data/paper/metadata.dat`，旧版使用 `uid.dat`。已有工程曾按 `local-` 标识记录规划时，工坊会从该工程关联的存档读取 Paper UUID，导出时填入方案。导出方案的世界 UUID 和游戏版本须与目标服匹配，目标坐标须位于已生成的区块内。
 
-工作台制作和导出草稿只写入工程目录里的方案文件。提交后由目标 Paper 服务端按其当前 Minecraft 版本写方块和保存区块。Minecraft 或 Paper 升级存档时，由游戏服务端负责迁移。
+工作台制作和导出草稿只写入工程目录里的方案文件。提交后由目标服务端按其当前 Minecraft 版本写方块和保存区块。升级存档时由游戏服务端负责迁移。
+
+现代桥接在 `heartbeat.json` 中报告 `server_platform`、`minecraft` 和 `data_version`。`sign_payload`、`block_entity_payload`、`template_details` 取值为 1 时分别表示可恢复告示牌、受支持的方块实体和模板细节。读写容器 NBT 时桥接探测实际服务端接口，重复执行或撤销方案时会核对原有数据。1.12.2 使用下文的独立桥接。
+
+1.4.0 发布验收在同一个 Minecraft 1.20.1 测试世界运行，覆盖 Paper 196、Purpur 2062、Mohist 1003（Forge 47.4.29）。三个核心均通过箱子、木桶和旗帜的写入、撤销、重做与冲突检查。共享桥接代码另外通过 Spigot 1.20.1、1.21.4、1.21.11 API 编译检查，纯 Spigot / CraftBukkit 尚待实服验收。Folia 需要区域线程调度适配。
 
 新版在 `plugins/TerraWeave` 下建立独立的写入记录。已有的 `world_writer` 配置需把 `TERRAWEAVE_WRITE_BRIDGE` 和显式设置的 `TERRAWEAVE_WRITER_STATE` 改为下文的新路径，再在新聊天中确认 MCP 已加载。先前的操作记录可留存备查，新版从新目录读取回执。
 
@@ -106,7 +110,7 @@ NBT 回执绑定其生成时的 Minecraft 版本。执行恢复时使用与回�
 2. 打开目标 Java 版存档关联的工程，选择「文件 → 转换地图建筑版本」。选中原建筑导出文件，点击「检查兼容性」。对待处理的方块指定目标版本的状态，再检查一次。
 3. 点击「导出转换结果」。工坊在目标工程的 `exports` 下生成一份新 JSON，包含目标世界标识、版本和目标坐标上的原方块。
 
-转换可使用单机或服务器的 Java 版存档。若要通过工坊的 `world_writer` 把结果写入世界，目标服需要配置配套的 Paper 插件，并让方案里的世界 UUID 和版本与服务器一致。
+转换可使用单机或服务器的 Java 版存档。若要通过工坊的 `world_writer` 把结果写入世界，目标服需要配置对应的写入桥接，并让方案里的世界 UUID 和版本与服务器一致。
 
 支持 1.20.1 到 26.3 的 23 个 Java 正式版。版本表由对应 Mojang 正式服务端的方块报告生成，记录所有方块 ID、合法属性取值和默认状态。已确认的跨版本改名包括 1.20.3 的短草与 1.21.9 的铁链。可保留的属性会一并转换。目标版本新增的属性使用官方默认值。旧版缺少的方块、无法表示的含水或乐器状态，以及苍白之心等无法直接对应的属性，需要明确指定替换状态。[Java 版 1.20.3](https://feedback.minecraft.net/hc/en-us/articles/21968446892173-Minecraft-Java-Edition-1-20-3) · [Java 版 1.21.9](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9)
 

@@ -91,8 +91,10 @@ if args.archive:
         notes = Path("docs/releases") / f"v{version}.md"
         if (legal_root / notes).is_file():
             archive.write(legal_root / notes, notes.as_posix())
-        for name in ("package-lock.json", "index.html", "server-plugin/TerraWeave.java", "server-plugin/PaperBlockEntityCodec.java", "server-plugin/plugin.yml"):
+        for name in ("package-lock.json", "index.html", "server-plugin/plugin.yml"):
             archive.write(root / name, name)
+        for source in sorted((root / "server-plugin").glob("*.java")):
+            archive.write(source, source.relative_to(root).as_posix())
         for pattern in ("*.css", "*.js", "plugins-src/*.mjs", "plugins-src/*.html", "plugins-src/*.twlayout",
                         "plugins-src/build-design/*.md", "plugins-src/mods/*.js", "plugins-src/mods/*.mjs",
                         "src-tauri/*.*", "src-tauri/src/*.rs", "src-tauri/icons/*",

@@ -1,6 +1,6 @@
 # 织境工坊
 
-织境工坊是供 AI 与用户协作的 Minecraft Java 版地图创作工作台。用户和 AI 一起规划区域、设计地形和制作建筑。AI 通过 MCP 操作工坊，用户在二维地图与三维场景中查看草稿、提出修改和验收方案。验收后的方块方案可由配套写入工具和 Paper 插件应用到游戏世界。
+织境工坊是供 AI 与用户协作的 Minecraft Java 版地图创作工作台。用户和 AI 一起规划区域、设计地形和制作建筑。AI 通过 MCP 操作工坊，用户在二维地图与三维场景中查看草稿、提出修改和验收方案。验收后的方块方案可由配套写入工具和目标服的桥接插件应用到游戏世界。
 
 **项目维护者** [xuanmomo233](https://github.com/xuanmomo233) · **合作及商业授权 QQ** `1451759359`
 
@@ -28,7 +28,7 @@ https://github.com/xuanmomo233/TerraWeave.git
 | [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
 | [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-workbench-plugins.zip) | 解压后按需安装各个 `.twplugin.json`。模组适配位于 `mods/` |
 | [Codex 插件 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/codex-workbench.twplugin.json) | 在「工具 → 插件 → 从文件安装或更新」选择该文件 |
-| [Paper 桥接 1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.3.0/TerraWeave.jar) | 用于向游戏世界应用方案，支持模板实体数据 |
+| [现代 Bukkit 系写入桥接 1.4.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.4.0/TerraWeave.jar) | Paper、Purpur 和 Mohist 共用。安装到目标服的 `plugins/` 后重启 |
 | [1.12.2 桥接 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
 | [ArcartX 附属 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar) | 配合服务端 ArcartX 部署、撤销静态模型摆件 |
 
@@ -285,7 +285,17 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 ## 独立写入链路
 
-`map_workbench` 负责读取存档、规划、预览和导出。需要施工时，`world_writer` 把固定修订交给 Paper 上的 TerraWeave 插件。安装 `TerraWeave.jar` 后，将写入 MCP 的 `TERRAWEAVE_WRITE_BRIDGE` 指向目标服的 `plugins/TerraWeave`。写入端按批次保存请求和回执，失败后可用原操作 ID 续接。[插件安装、MCP 配置和撤销指南](workbench/SDK.md#插件与-mcp-使用指南)
+`map_workbench` 负责读取存档、规划、预览和导出。`world_writer` 把固定修订交给目标服的桥接，按批次保存请求和回执。失败后可用原操作 ID 续接。
+
+| 服务器核心 | 选择的桥接 | 写入范围 |
+| --- | --- | --- |
+| Paper、Purpur | 现代桥接 `TerraWeave.jar` | 共享方块、容器和盔甲架写入逻辑，告示牌使用服务端提供的组件接口 |
+| Mohist 混合端 | 同一份 `TerraWeave.jar` | 1.20.1 可通过原生 NBT 适配读写标准容器和告示牌。模组自定义方块实体需要各自的适配 |
+| 现代 Spigot / CraftBukkit | 同一份 `TerraWeave.jar` | 通用接口兼容按具体构建验证，特殊数据能力以目标服心跳为准 |
+| 1.12.2 Bukkit 兼容端 | 独立的 `TerraWeave-1.12.2.jar` | 原版数字方块 ID 和元数据 |
+| 纯 Forge / Fabric | 第三方桥接接口 | 由对应服务端实现方案写入和撤销 |
+
+现代桥接的 `TERRAWEAVE_WRITE_BRIDGE` 指向 `plugins/TerraWeave`，旧版桥接指向 `plugins/TerraWeaveLegacy`。现代桥接使用主线程调度，Folia 的区域线程调度尚未适配。[安装、能力检查和验收范围](workbench/SDK.md#安装-terraweave-插件)
 
 Minecraft 1.12.2 有独立的 `TerraWeave-1.12.2.jar`，支持普通原版方块的写入、撤销和重做。使用 `workbench/tools/build-server-legacy.ps1` 构建，并将写入 MCP 指向目标服的 `plugins/TerraWeaveLegacy`。[1.12.2 桥接安装指南](workbench/SDK.md#安装-1122-桥接)
 

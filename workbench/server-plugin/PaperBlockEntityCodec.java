@@ -1,8 +1,11 @@
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.Locale;
 import org.bukkit.Bukkit;
 import org.bukkit.block.Banner;
 import org.bukkit.block.Barrel;
@@ -10,37 +13,49 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.Chest;
 import org.bukkit.block.Container;
 import org.bukkit.block.ShulkerBox;
+import org.bukkit.block.Sign;
+import org.bukkit.block.sign.Side;
 
-/** Uses Paper's block-state snapshot and the NBT parser of the running game. */
+/** Uses the CraftBukkit snapshot and NBT parser of the running game. */
 final class PaperBlockEntityCodec {
     private final String id;
-    private final Method save, parse, remove, get;
+    private final Class<?> compound;
+    private final String craft;
+    private final NativeSignSides signSides;
+    private final Method save, parse, remove, get, put;
     private final SnapshotLoader load;
 
     private interface SnapshotLoader {
         void apply(BlockState state, Object tag) throws ReflectiveOperationException;
     }
 
-    static PaperBlockEntityCodec detect() throws ReflectiveOperationException {
-        return new PaperBlockEntityCodec();
+    static PaperBlockEntityCodec detect(BridgePlatform platform) throws ReflectiveOperationException {
+        return new PaperBlockEntityCodec(platform);
     }
 
-    private PaperBlockEntityCodec() throws ReflectiveOperationException {
-        String craft = Bukkit.getServer().getClass().getPackageName();
+    private PaperBlockEntityCodec(BridgePlatform platform) throws ReflectiveOperationException {
+        craft = Bukkit.getServer().getClass().getPackageName();
         Class<?> wrapper = Class.forName(craft + ".block.CraftBlockEntityState");
-        id = "paper-" + Bukkit.getMinecraftVersion() + "-snbt";
+        // Retain the protocol identifier used by existing journals.
+        id = "paper-" + platform.version() + "-snbt";
         save = wrapper.getMethod("getSnapshotNBT");
-        Class<?> compound = save.getReturnType();
-        boolean obfuscated = compound.getSimpleName().equals("NBTTagCompound");
-        Class<?> parser = Class.forName(obfuscated ? "net.minecraft.nbt.MojangsonParser" : "net.minecraft.nbt.TagParser");
-        remove = compound.getMethod(obfuscated ? "r" : "remove", String.class);
-        get = compound.getMethod(obfuscated ? "c" : "get", String.class);
+        compound = save.getReturnType();
+        Class<?> parser = BridgePlatform.minecraftClass(compound.getPackageName(),"TagParser","MojangsonParser");
+        Class<?> tag = BridgePlatform.minecraftClass(compound.getPackageName(),"Tag","NBTBase");
+        remove = BridgePlatform.firstMethod(compound,void.class,new String[]{"remove","m_128473_","r"},String.class);
+        get = BridgePlatform.firstMethod(compound,tag,new String[]{"get","m_128423_","c"},String.class);
+        signSides = platform.hasAdventureSigns() ? null : NativeSignSides.detect(wrapper,craft);
+        put = signSides != null ? BridgePlatform.firstMethod(compound,tag,new String[]{"put","m_128365_","a"},String.class,tag) : null;
         parse = findParser(parser, compound);
-        load = snapshotLoader(wrapper, compound, craft, obfuscated);
+        load = snapshotLoader(wrapper, compound, craft);
+    }
+
+    void detectNativeItems(BridgePlatform platform) throws ReflectiveOperationException {
+        platform.detectNativeItems(compound,craft);
     }
 
     private static Method findParser(Class<?> parser, Class<?> compound) throws ReflectiveOperationException {
-        for (String name : new String[]{"parseCompoundFully","parseTag","a"}) {
+        for (String name : new String[]{"parseCompoundFully","parseTag","m_129359_","a"}) {
             try {
                 Method found = parser.getMethod(name,String.class);
                 if (Modifier.isStatic(found.getModifiers()) && found.getReturnType() == compound) return found;
@@ -49,7 +64,7 @@ final class PaperBlockEntityCodec {
         throw new NoSuchMethodException("No compound SNBT parser on " + parser.getName());
     }
 
-    private static SnapshotLoader snapshotLoader(Class<?> wrapper, Class<?> compound, String craft, boolean obfuscated)
+    private static SnapshotLoader snapshotLoader(Class<?> wrapper, Class<?> compound, String craft)
         throws ReflectiveOperationException {
         try {
             Method loader = wrapper.getMethod("loadData",compound);
@@ -61,17 +76,18 @@ final class PaperBlockEntityCodec {
         Class<?> entity = snapshot.getReturnType();
         Method sync = wrapper.getDeclaredMethod("load",entity);
         sync.setAccessible(true);
-        if (obfuscated) {
-            Method loader = entity.getMethod("a",compound);
+        try {
+            Method loader = BridgePlatform.firstMethod(entity,void.class,new String[]{"load","m_142466_","a"},compound);
             return (state,tag) -> {
                 Object snapshotEntity = snapshot.invoke(state);
                 loader.invoke(snapshotEntity,tag);
                 sync.invoke(state,snapshotEntity);
             };
-        }
+        } catch (NoSuchMethodException ignored) {}
         for (Method method : entity.getMethods()) {
             Class<?>[] params = method.getParameterTypes();
-            if (!method.getName().equals("loadWithComponents") || params.length != 2 || params[0] != compound) continue;
+            if (!(method.getName().equals("loadWithComponents") || method.getName().equals("c")) ||
+                method.getReturnType()!=void.class || params.length != 2 || params[0] != compound) continue;
             Method registry = Class.forName(craft+".CraftRegistry").getMethod("getMinecraftRegistry");
             return (state,tag) -> {
                 Object snapshotEntity = snapshot.invoke(state);
@@ -79,11 +95,82 @@ final class PaperBlockEntityCodec {
                 sync.invoke(state,snapshotEntity);
             };
         }
-        throw new NoSuchMethodException("No block entity snapshot loader for "+Bukkit.getMinecraftVersion());
+        throw new NoSuchMethodException("No block entity snapshot loader on "+Bukkit.getName());
     }
 
     boolean supports(BlockState state) {
-        return state instanceof Chest || state instanceof Barrel || state instanceof ShulkerBox || state instanceof Banner;
+        return state instanceof Chest || state instanceof Barrel || state instanceof ShulkerBox || state instanceof Banner
+            || supportsSigns() && state instanceof Sign;
+    }
+
+    boolean supportsSigns() { return signSides != null; }
+
+    private record NativeSignSides(Method snapshot, Method getText, Field text, Field lines, Field originalLines) {
+        static NativeSignSides detect(Class<?> wrapper,String craft) {
+            try {
+                Class<?> side=Class.forName(craft+".block.sign.CraftSignSide");
+                Field text=side.getDeclaredField("signText");
+                Field lines=side.getDeclaredField("lines");
+                Field original=side.getDeclaredField("originalLines");
+                if(lines.getType()!=String[].class||original.getType()!=String[].class)return null;
+                Class<?> entity=Class.forName("net.minecraft.world.level.block.entity.SignBlockEntity");
+                Method getter=null;
+                for(Method candidate:entity.getMethods()) {
+                    if(candidate.getReturnType()!=text.getType()||candidate.getParameterCount()!=1||
+                       candidate.getParameterTypes()[0]!=boolean.class||Modifier.isStatic(candidate.getModifiers()))continue;
+                    if(getter!=null)return null;
+                    getter=candidate;
+                }
+                if(getter==null)return null;
+                Method snapshot=wrapper.getDeclaredMethod("getSnapshot");
+                snapshot.setAccessible(true);
+                text.setAccessible(true);
+                lines.setAccessible(true);
+                original.setAccessible(true);
+                return new NativeSignSides(snapshot,getter,text,lines,original);
+            } catch(ReflectiveOperationException|RuntimeException unsupported) {
+                return null;
+            }
+        }
+
+        void refresh(Sign sign) throws ReflectiveOperationException {
+            Object entity=snapshot.invoke(sign);
+            for(Side side:Side.values()){
+                Object wrapper=sign.getSide(side);
+                text.set(wrapper,getText.invoke(entity,side==Side.FRONT));
+                lines.set(wrapper,null);
+                originalLines.set(wrapper,null);
+            }
+        }
+    }
+
+    void restoreTemplateSign(Sign sign, JsonObject payload) throws ReflectiveOperationException {
+        if (!supportsSigns()) throw new IllegalArgumentException("This server has no native sign adapter");
+        if (payload.has("persistent"))
+            throw new IllegalArgumentException("Paper sign persistent data requires a Paper bridge");
+        Object current = save.invoke(sign);
+        String waxed = payload.get("waxed").getAsBoolean() ? "1b" : "0b";
+        Object changes = parse.invoke(null,"{is_waxed:"+waxed+",front_text:"+signSide(payload.getAsJsonObject("FRONT"))
+            +",back_text:"+signSide(payload.getAsJsonObject("BACK"))+"}");
+        for (String key : new String[]{"is_waxed","front_text","back_text"}) put.invoke(current,key,get.invoke(changes,key));
+        load.apply(sign,current);
+        signSides.refresh(sign);
+    }
+
+    private static String signSide(JsonObject side) {
+        JsonArray lines = side.getAsJsonArray("lines");
+        if(lines.size()!=4)throw new IllegalArgumentException("Expected four sign lines");
+        JsonArray messages = new JsonArray();
+        for (JsonElement line : lines) {
+            String text = line.getAsString();
+            JsonElement component = com.google.gson.JsonParser.parseString(text);
+            if (component.isJsonNull() || component.isJsonPrimitive() && !component.getAsJsonPrimitive().isString())
+                throw new IllegalArgumentException("Invalid sign text component");
+            messages.add(text);
+        }
+        String color = org.bukkit.DyeColor.valueOf(side.get("color").getAsString()).name().toLowerCase(Locale.ROOT);
+        return "{messages:"+messages+",color:\""+color+"\",has_glowing_text:"
+            +(side.get("glowing").getAsBoolean() ? "1b" : "0b")+"}";
     }
 
     JsonElement capture(BlockState state) throws ReflectiveOperationException {
@@ -118,6 +205,7 @@ final class PaperBlockEntityCodec {
             throw new IllegalArgumentException("NBT block entity ID does not match the destination");
         for (String key : new String[]{"x","y","z"}) remove.invoke(tag,key);
         load.apply(state,tag);
+        if (state instanceof Sign sign) signSides.refresh(sign);
     }
 
     static void clearBeforeReplacement(BlockState state) {

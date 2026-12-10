@@ -5,8 +5,6 @@ import org.bukkit.block.Chest;
 import org.bukkit.block.Sign;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
-import org.bukkit.block.sign.Side;
-import org.bukkit.block.sign.SignSide;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
@@ -14,8 +12,6 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.util.EulerAngle;
 import org.bukkit.plugin.java.JavaPlugin;
 import com.google.gson.*;
-import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.channels.FileChannel;
@@ -26,6 +22,7 @@ public final class TerraWeave extends JavaPlugin {
     private final Gson gson = new GsonBuilder().serializeNulls().create();
     private Path root, requests, responses, receipts, intents;
     private World world;
+    private BridgePlatform platform;
     private PaperBlockEntityCodec entityCodec;
     public void onEnable() {
         try {
@@ -36,9 +33,16 @@ public final class TerraWeave extends JavaPlugin {
             Files.createDirectories(receipts); Files.createDirectories(intents);
             String name = getServer().getWorlds().get(0).getName();
             world = Bukkit.getWorld(name);
-            try { entityCodec = PaperBlockEntityCodec.detect(); }
+            platform = new BridgePlatform();
+            try { entityCodec = PaperBlockEntityCodec.detect(platform); }
             catch (ReflectiveOperationException unavailable) {
                 getLogger().warning("Exact block entity restore is unavailable: " + unavailable);
+            }
+            if (entityCodec != null) {
+                try { entityCodec.detectNativeItems(platform); }
+                catch (ReflectiveOperationException unavailable) {
+                    getLogger().warning("Exact template item decoding is unavailable: " + unavailable);
+                }
             }
             getServer().getScheduler().runTaskTimer(this, this::poll, 1L, 2L);
             getServer().getScheduler().runTaskTimer(this, this::heartbeat, 1L, 20L);
@@ -57,11 +61,13 @@ public final class TerraWeave extends JavaPlugin {
     private JsonObject identity() {
         JsonObject r = new JsonObject();
         r.addProperty("pid", ProcessHandle.current().pid()); r.addProperty("world", world.getName());
-        r.addProperty("world_uuid", world.getUID().toString()); r.addProperty("minecraft", Bukkit.getMinecraftVersion());
-        r.addProperty("data_version", Bukkit.getUnsafe().getDataVersion());
-        r.addProperty("sign_payload", 1);
+        r.addProperty("world_uuid", world.getUID().toString()); r.addProperty("minecraft", platform.version());
+        r.addProperty("data_version", platform.dataVersion());
+        r.addProperty("server_platform", platform.name());
+        r.addProperty("sign_payload", platform.hasAdventureSigns() || entityCodec != null && entityCodec.supportsSigns() ? 1 : 0);
         r.addProperty("block_entity_payload", entityCodec == null ? 0 : 1);
-        r.addProperty("template_details", 1);
+        r.addProperty("template_details", entityCodec != null && platform.supportsTemplateSign()
+            && (platform.hasAdventureSigns() || entityCodec.supportsSigns()) && platform.supportsTemplateItem() ? 1 : 0);
         r.addProperty("at_ms", System.currentTimeMillis()); r.addProperty("server_root", getServer().getWorldContainer().getAbsolutePath());
         return r;
     }
@@ -87,52 +93,23 @@ public final class TerraWeave extends JavaPlugin {
             if(block.getState() instanceof TileState)blockEntities.add(gson.toJsonTree(new int[]{x,y,z}));
         }
         r.add("blocks",blocks); r.addProperty("block_entity_count",blockEntities.size());r.add("block_entity_positions",blockEntities);r.add("unknown_chunks",gson.toJsonTree(unknown));
-        r.addProperty("source","live_paper_main_thread"); return r;
+        r.addProperty("source",platform.hasAdventureSigns()?"live_paper_main_thread":"live_bukkit_main_thread"); return r;
     }
     private record Edit(int x,int y,int z,BlockData data,String before,JsonElement beforeEntity,JsonElement afterEntity) {}
 
-    private static JsonElement signPayload(BlockState state) throws IOException {
-        if (!(state instanceof Sign sign)) return JsonNull.INSTANCE;
-        JsonObject payload = new JsonObject();
-        payload.addProperty("waxed", sign.isWaxed());
-        for (Side side : Side.values()) {
-            SignSide surface = sign.getSide(side);
-            JsonObject data = new JsonObject();
-            JsonArray lines = new JsonArray();
-            for (int i=0;i<4;i++) lines.add(GsonComponentSerializer.gson().serialize(surface.line(i)));
-            data.add("lines", lines);
-            data.addProperty("color", surface.getColor().name());
-            data.addProperty("glowing", surface.isGlowingText());
-            payload.add(side.name(), data);
-        }
-        var persistent = sign.getPersistentDataContainer();
-        if (!persistent.isEmpty()) payload.addProperty("persistent", Base64.getEncoder().encodeToString(persistent.serializeToBytes()));
-        return payload;
-    }
-
-    private static void restoreSign(BlockState state, JsonElement payload) throws IOException {
+    private void restoreSign(BlockState state, JsonElement payload) throws Exception {
         if (payload.isJsonNull()) return;
         if (!(state instanceof Sign sign)) throw new IllegalArgumentException("Sign payload requires a sign block");
         JsonObject data = payload.getAsJsonObject();
-        sign.setWaxed(data.get("waxed").getAsBoolean());
-        for (Side side : Side.values()) {
-            JsonObject surface = data.getAsJsonObject(side.name());
-            JsonArray lines = surface.getAsJsonArray("lines");
-            if (lines.size() != 4) throw new IllegalArgumentException("Expected four sign lines");
-            SignSide target = sign.getSide(side);
-            for (int i=0;i<4;i++) target.line(i, GsonComponentSerializer.gson().deserialize(lines.get(i).getAsString()));
-            target.setColor(DyeColor.valueOf(surface.get("color").getAsString()));
-            target.setGlowingText(surface.get("glowing").getAsBoolean());
-        }
-        var persistent = sign.getPersistentDataContainer();
-        for (NamespacedKey key : persistent.getKeys()) persistent.remove(key);
-        if (data.has("persistent")) persistent.readFromBytes(Base64.getDecoder().decode(data.get("persistent").getAsString()));
+        if (platform.hasAdventureSigns()) PaperSignCodec.restore(sign,data);
+        else if (entityCodec != null && entityCodec.supportsSigns() && platform.supportsTemplateSign()) entityCodec.restoreTemplateSign(sign,data);
+        else throw new IllegalArgumentException("Exact template sign restore is unavailable on this server");
     }
     private boolean reversibleEntity(BlockState state) {
-        return state instanceof Sign || entityCodec != null && entityCodec.supports(state);
+        return state instanceof Sign && platform.hasAdventureSigns() || entityCodec != null && entityCodec.supports(state);
     }
     private JsonElement captureEntity(BlockState state) throws Exception {
-        if (state instanceof Sign) return signPayload(state);
+        if (state instanceof Sign sign && platform.hasAdventureSigns()) return PaperSignCodec.capture(sign);
         return entityCodec != null ? entityCodec.capture(state) : JsonNull.INSTANCE;
     }
     private static boolean nativePayload(JsonElement payload) {
@@ -153,10 +130,10 @@ public final class TerraWeave extends JavaPlugin {
         return payload != null && payload.isJsonObject() &&
             (payload.getAsJsonObject().has("template_items") || payload.getAsJsonObject().has("template_sign"));
     }
-    private static ItemStack templateItem(JsonObject item) {
+    private ItemStack templateItem(JsonObject item) throws Exception {
         String encoded = item.get("nbt").getAsString();
         if (encoded.length() > 1_000_000) throw new IllegalArgumentException("Template item is too large");
-        ItemStack stack = ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded));
+        ItemStack stack = platform.readTemplateItem(Base64.getDecoder().decode(encoded));
         if (stack.getType().isAir() || stack.getAmount() <= 0) throw new IllegalArgumentException("Invalid template item");
         return stack;
     }
@@ -386,7 +363,7 @@ public final class TerraWeave extends JavaPlugin {
         if(!Double.isFinite(n))throw new IllegalArgumentException("Invalid armor stand coordinates or pose");
         return n;
     }
-    private StandData readStand(JsonElement data) {
+    private StandData readStand(JsonElement data) throws Exception {
         if(data.isJsonNull())return null;
         JsonObject d=data.getAsJsonObject();
         JsonArray pos=d.getAsJsonArray("position"),rot=d.getAsJsonArray("rotation");
@@ -425,7 +402,7 @@ public final class TerraWeave extends JavaPlugin {
         }
         for(EquipmentSlot slot:STAND_SLOTS.values()){
             ItemStack actual=stand.getEquipment().getItem(slot);
-            if(!Objects.equals(actual.getType().isAir()?null:actual,data.items.get(slot)))return false;
+            if(!Objects.equals(actual==null||actual.getType().isAir()?null:actual,data.items.get(slot)))return false;
         }
         return true;
     }
@@ -440,7 +417,7 @@ public final class TerraWeave extends JavaPlugin {
         stand.setRightLegPose(data.pose.getOrDefault("RightLeg",new EulerAngle(Math.toRadians(1),0,Math.toRadians(1))));
         for(EquipmentSlot slot:STAND_SLOTS.values())stand.getEquipment().setItem(slot,data.items.get(slot));
     }
-    private boolean applyStand(JsonObject edit,JsonArray conflicts) {
+    private boolean applyStand(JsonObject edit,JsonArray conflicts) throws Exception {
         StandData before=readStand(edit.get("before_stand")),after=readStand(edit.get("after_stand"));
         StandData target=after==null?before:after;
         if(target==null)return false;
@@ -515,7 +492,7 @@ public final class TerraWeave extends JavaPlugin {
                 journal=q.has("durable")&&q.get("durable").getAsBoolean();
                 result.addProperty("request_hash",digest);
                 if(q.has("world_uuid")&&!q.get("world_uuid").getAsString().equals(world.getUID().toString()))throw new IllegalArgumentException("World identity changed");
-                if(q.has("minecraft")&&!q.get("minecraft").getAsString().equals(Bukkit.getMinecraftVersion()))
+                if(q.has("minecraft")&&!q.get("minecraft").getAsString().equals(platform.version()))
                     throw new IllegalArgumentException("Design Minecraft version differs from the target server");
                 result.add("result",execute(q,id,digest));
                 result.addProperty("ok",true);

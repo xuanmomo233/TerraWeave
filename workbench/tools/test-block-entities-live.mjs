@@ -15,8 +15,9 @@ const javaSettings=spawnSync('java.exe',['-XshowSettings:properties','-version']
 const javaHome=/^\s*java\.home = (.+?)\s*$/m.exec(javaSettings.stderr??'')?.[1];
 if(javaSettings.status!==0||!javaHome)throw Error('Cannot resolve the Java runtime for the original test server');
 const java=path.join(javaHome,'bin','java.exe');
+const serverJar=process.env.TERRAWEAVE_TEST_SERVER_JAR??'paper-1.20.1-196.jar';
 const child=spawn(java,['-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8',
- '-Xms512M','-Xmx2G','-jar','paper-1.20.1-196.jar','--nogui'],
+ '-Xms512M','-Xmx2G','-jar',serverJar,'--nogui'],
  {cwd:SERVER,stdio:['pipe',logfile,logfile],windowsHide:true});
 fs.closeSync(logfile);
 await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
@@ -45,6 +46,7 @@ try{
   return current.running&&current.identity.pid===child.pid?current.identity:null;
  },'start the original Paper fixture',90000);
  assert.equal(server.block_entity_payload,1);
+ if(process.env.TERRAWEAVE_TEST_PLATFORM)assert.equal(server.server_platform,process.env.TERRAWEAVE_TEST_PLATFORM);
  for(let y=316;y>=312&&!positions.length;y--){
   const candidates=[[40,y,10],[42,y,10],[44,y,10]];
   const data=await serverRequest('read_blocks',{positions:candidates});
