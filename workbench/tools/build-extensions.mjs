@@ -12,7 +12,7 @@ const packages=[
  {file:'build-design',entry:'build-design-extension.mjs',id:'build_design',title:'建造设计',description:'按需选址、采样与验收草稿。包含任务工作流、工程规则和建造 Skill。',version:'1.1.2'},
  {file:'terrain-design',entry:'terrain-design-extension.mjs',id:'terrain_design',title:'地形设计',description:'通过 MCP 从空白地形生成、涂绘、预览并导出可导入草稿的地形片段。'},
  {file:'building-templates',entry:'template-extension.mjs',id:'building_templates',title:'建筑模板导入',
-  description:'注册 WorldEdit 和 Litematica 模板解析器。',version:'1.2.0'},
+  description:'注册 WorldEdit 和 Litematica 模板解析器。',version:'1.2.1'},
  {file:'model-library',entry:'model-library-extension.mjs',id:'model_library',title:'Blockbench 模型库',
   description:'导入模型、处理动画、管理模型摆放和导出 ArcartX 静态摆件。',version:'1.2.1'},
  {file:'layout-example',entry:'layout-example.mjs',id:'layout_example',title:'布局导入示例插件',
@@ -82,6 +82,7 @@ const mods=[
  ['mcwpaths','Macaw’s Paths and Pavings'],['mcwstairs','Macaw’s Stairs']
 ];
 const modOutput=new URL('mods/',output);
+const modVersions={everycomp:'1.0.1',framedblocks:'1.0.1',supplementaries:'1.0.1'};
 await fs.mkdir(modOutput,{recursive:true});
 const compileMod=async(entry,extension,platform)=>entry&&(await build({
  entryPoints:[fileURLToPath(new URL('mods/'+entry+extension,sources))],bundle:true,
@@ -90,6 +91,6 @@ const compileMod=async(entry,extension,platform)=>entry&&(await build({
 for(const [namespace,name,rendererEntry,serverEntry] of mods){
  const [renderer,server]=await Promise.all([compileMod(rendererEntry,'.js','browser'),compileMod(serverEntry,'.mjs','node')]);
  const manifest={schema:1,api_version:extensionApiVersion,id:'mod_'+namespace,title:name+' · 模组适配',
-  description:'从用户提供的 JAR 读取 '+name+' 的方块资源。',version:'1.0.0',kind:'mod_render',namespaces:[namespace],renderer,server};
+  description:'从用户提供的 JAR 读取 '+name+' 的方块资源。',version:modVersions[namespace]??'1.0.0',kind:'mod_render',namespaces:[namespace],renderer,server};
  await fs.writeFile(new URL(namespace+'.twplugin.json',modOutput),JSON.stringify(manifest,null,2)+'\n');
 }

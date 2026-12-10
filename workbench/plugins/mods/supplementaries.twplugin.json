@@ -4,7 +4,7 @@
   "id": "mod_supplementaries",
   "title": "Supplementaries · 模组适配",
   "description": "从用户提供的 JAR 读取 Supplementaries 的方块资源。",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "mod_render",
   "namespaces": [
     "supplementaries"

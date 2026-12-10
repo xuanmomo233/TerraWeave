@@ -20,13 +20,13 @@ https://github.com/xuanmomo233/TerraWeave.git
 
 ## 下载
 
-当前桌面版本 [v1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.3.0)。查看[本版更新与升级说明](docs/releases/v1.3.0.md)。
+当前桌面版本 [v1.3.1](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.3.1)。查看[本版更新与升级说明](docs/releases/v1.3.1.md)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
-| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-workbench-plugins.zip) | 解压后按需安装。功能插件位于第一层，26 个模组预览适配位于 `mods/` |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/TerraWeave-1.3.1-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/TerraWeave-1.3.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/TerraWeave-1.3.1-workbench-plugins.zip) | 解压后按需安装。功能插件位于第一层，26 个模组预览适配位于 `mods/` |
 | [现代 Java 服务端写入桥接 1.7.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave.jar) | 安装到目标服的 `plugins/` 后重启。适用核心和版本见[实服兼容矩阵](workbench/SDK.md#当前源码的实服兼容矩阵) |
 | [1.12.2 桥接 1.0.1](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
 | [ArcartX 附属 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar) | 配合服务端 ArcartX 部署、撤销静态模型摆件 |
@@ -37,15 +37,17 @@ https://github.com/xuanmomo233/TerraWeave.git
 
 | 工坊插件 | 能做什么 | 从哪里开始 |
 | --- | --- | --- |
-| [Codex 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/codex-workbench.twplugin.json) | 用本机 Codex 登录操作工坊，继续历史会话，查看工具活动、后台运行和未读结果。 | 点「使用」打开 Codex 面板。可在「布局」调整面板位置。 |
-| [AI 聊天 · Agent 1.13.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/ai-chat.twplugin.json) | 连接 GPT、Gemini、Claude、DeepSeek、通义千问、智谱、Kimi、OpenRouter、Ollama 或自定义服务。支持参考图、全局会话和工坊工具。 | 点「设置」填写模型连接，再点「使用」。在面板里选「Agent」操作工程。 |
-| [建造设计 1.1.2](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/build-design.twplugin.json) | 按建筑占地选址，采样地形，核对草稿的结构、通行和接驳。附建造规则与参考。 | 选中规划或草稿后请 AI 选址或验收。也可在「AI 聊天 · Agent」里选相应工作流。 |
-| [地形设计 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/terrain-design.twplugin.json) | 从平地或预设起稿，用笔划塑形、找平、平滑、涂材质和配置植被。按修订生成俯视预览，并导出可导入草稿的地形片段。 | 请 AI 通过 MCP 创建设计、反复预览，再把选中的片段导入对应规划的草稿。 |
-| [建筑模板导入 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/building-templates.twplugin.json) | 导入 WorldEdit 的 `.schematic`、`.schem` 和 Litematica 的 `.litematic`，保留支持的盔甲架、箱内物品和告示牌数据。 | 打开目标草稿，给 AI 模板文件路径和摆放原点，或使用草稿属性里的导入入口。 |
-| [Blockbench 模型库 1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/model-library.twplugin.json) | 导入 `.bbmodel`，预览动画并管理摆件。在三维视口移动、旋转、缩放，并可导出 ArcartX 静态摆件。 | 从「文件 → 模型库」导入，再在视口用「选择」工具编辑摆件。 |
-| [布局导入示例 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/layout-example.twplugin.json) | 示例插件，注册 `.twlayout` 方块布局格式和用于查询格式的 MCP 工具。 | 给开发者参考。启用后请 AI 查看格式，再将布局文件导入草稿。 |
+| [Codex 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/codex-workbench.twplugin.json) | 用本机 Codex 登录操作工坊，继续历史会话，查看工具活动、后台运行和未读结果。 | 点「使用」打开 Codex 面板。可在「布局」调整面板位置。 |
+| [AI 聊天 · Agent 1.13.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/ai-chat.twplugin.json) | 连接 GPT、Gemini、Claude、DeepSeek、通义千问、智谱、Kimi、OpenRouter、Ollama 或自定义服务。支持参考图、全局会话和工坊工具。 | 点「设置」填写模型连接，再点「使用」。在面板里选「Agent」操作工程。 |
+| [建造设计 1.1.2](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/build-design.twplugin.json) | 按建筑占地选址，采样地形，核对草稿的结构、通行和接驳。附建造规则与参考。 | 选中规划或草稿后请 AI 选址或验收。也可在「AI 聊天 · Agent」里选相应工作流。 |
+| [地形设计 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/terrain-design.twplugin.json) | 从平地或预设起稿，用笔划塑形、找平、平滑、涂材质和配置植被。按修订生成俯视预览，并导出可导入草稿的地形片段。 | 请 AI 通过 MCP 创建设计、反复预览，再把选中的片段导入对应规划的草稿。 |
+| [建筑模板导入 1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/building-templates.twplugin.json) | 导入 WorldEdit 的 `.schematic`、`.schem` 和 Litematica 的 `.litematic`，保留支持的盔甲架、箱内物品和告示牌数据。 | 打开目标草稿，给 AI 模板文件路径和摆放原点，或使用草稿属性里的导入入口。 |
+| [Blockbench 模型库 1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/model-library.twplugin.json) | 导入 `.bbmodel`，预览动画并管理摆件。在三维视口移动、旋转、缩放，并可导出 ArcartX 静态摆件。 | 从「文件 → 模型库」导入，再在视口用「选择」工具编辑摆件。 |
+| [布局导入示例 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.1/layout-example.twplugin.json) | 示例插件，注册 `.twlayout` 方块布局格式和用于查询格式的 MCP 工具。 | 给开发者参考。启用后请 AI 查看格式，再将布局文件导入草稿。 |
 
 **模组服地图预览** 按需从合集的 `mods/` 安装对应适配，再把自己的模组和依赖 JAR 放入工坊模组目录。安装了 Every Compat 时，原模组方块和联动方块使用各自对应的适配。查阅[已验证的模组及具体渲染内容](#已验证的模组预览)。
+
+本版合集中的 Every Compat、FramedBlocks 和 Supplementaries 适配均为 **1.0.1**。已安装旧适配时，从文件安装对应新版即可继续使用原有资源配置。
 
 | 适配范围 | 可独立安装的插件 |
 | --- | --- |
