@@ -23,6 +23,8 @@ public final class TerraWeave extends JavaPlugin {
     private Path root, requests, responses, receipts, intents;
     private World world;
     private BridgePlatform platform;
+    private FoliaRegions regions;
+    private java.util.concurrent.ScheduledExecutorService worker;
     private PaperBlockEntityCodec entityCodec;
     public void onEnable() {
         try {
@@ -44,12 +46,20 @@ public final class TerraWeave extends JavaPlugin {
                     getLogger().warning("Exact template item decoding is unavailable: " + unavailable);
                 }
             }
-            getServer().getScheduler().runTaskTimer(this, this::poll, 1L, 2L);
-            getServer().getScheduler().runTaskTimer(this, this::heartbeat, 1L, 20L);
+            if (FoliaRegions.available()) {
+                regions = new FoliaRegions(this,world);
+                worker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+                worker.scheduleWithFixedDelay(this::poll,50,100,java.util.concurrent.TimeUnit.MILLISECONDS);
+                regions.heartbeat(this::heartbeat);
+            } else {
+                getServer().getScheduler().runTaskTimer(this, this::poll, 1L, 2L);
+                getServer().getScheduler().runTaskTimer(this, this::heartbeat, 1L, 20L);
+            }
             getLogger().info("Persistent map workbench ready: " + world.getName());
         } catch (Exception e) { throw new RuntimeException(e); }
     }
     public void onDisable() {
+        if (worker != null) worker.shutdownNow();
         try { Files.deleteIfExists(root.resolve("heartbeat.json")); } catch (Exception ignored) {}
     }
     private void atomic(Path target, Object value) throws Exception {
@@ -64,9 +74,11 @@ public final class TerraWeave extends JavaPlugin {
         r.addProperty("world_uuid", world.getUID().toString()); r.addProperty("minecraft", platform.version());
         r.addProperty("data_version", platform.dataVersion());
         r.addProperty("server_platform", platform.name());
+        r.addProperty("server_build", Bukkit.getVersion());
+        r.addProperty("region_threaded", regions != null);
         r.addProperty("sign_payload", platform.hasAdventureSigns() || entityCodec != null && entityCodec.supportsSigns() ? 1 : 0);
         r.addProperty("block_entity_payload", entityCodec == null ? 0 : 1);
-        r.addProperty("template_details", entityCodec != null && platform.supportsTemplateSign()
+        r.addProperty("template_details", regions == null && entityCodec != null && platform.supportsTemplateSign()
             && (platform.hasAdventureSigns() || entityCodec.supportsSigns()) && platform.supportsTemplateItem() ? 1 : 0);
         r.addProperty("at_ms", System.currentTimeMillis()); r.addProperty("server_root", getServer().getWorldContainer().getAbsolutePath());
         return r;
@@ -157,6 +169,55 @@ public final class TerraWeave extends JavaPlugin {
         return data.has(phase+"_entity") ? data.get(phase+"_entity") : data.get(phase+"_sign");
     }
     private JsonObject execute(JsonObject q, String id, String digest) throws Exception {
+        if (regions == null) return executeLocal(q,id,digest);
+        String action=q.get("action").getAsString();
+        if (action.equals("read_blocks") || action.equals("read_block_entities") || action.equals("surface_samples")) {
+            JsonArray input=q.getAsJsonArray("positions");
+            int limit=action.equals("read_blocks")?16384:action.equals("surface_samples")?512:128;
+            if(input==null||input.size()>limit)throw new IllegalArgumentException("Invalid positions");
+            boolean surface=action.equals("surface_samples");
+            JsonObject result=identity(), values=new JsonObject();
+            JsonArray missing=new JsonArray(), samples=new JsonArray();
+            Map<JsonElement,JsonElement> byPosition=new HashMap<>();
+            String field=action.equals("read_blocks")?"blocks":"entities";
+            if(surface)result.add("samples",samples);else{result.add(field,values);result.add("unknown",missing);}
+            regions.visit(input.asList(), p->{
+                JsonArray pos=p.getAsJsonArray();
+                if(pos.size()!=(surface?2:3))throw new IllegalArgumentException("Invalid coordinate");
+                int x=pos.get(0).getAsInt(),z=pos.get(surface?1:2).getAsInt();
+                int y=surface?world.getMinHeight():pos.get(1).getAsInt();
+                bounds(gson.toJsonTree(new int[]{x,y,z,x,y,z}));
+                return FoliaRegions.Chunk.at(x,z);
+            },(group,exists)->{
+                if(!exists){
+                    for(JsonElement p:group)if(surface){
+                        JsonObject sample=new JsonObject();sample.add("x",p.getAsJsonArray().get(0));sample.add("z",p.getAsJsonArray().get(1));byPosition.put(p,sample);
+                    }else missing.add(p);
+                    return;
+                }
+                JsonArray positions=new JsonArray();group.forEach(positions::add);
+                JsonObject sub=new JsonObject();sub.addProperty("action",action);sub.add("positions",positions);
+                JsonObject response=executeLocal(sub,id,digest);
+                if(surface){
+                    JsonArray part=response.getAsJsonArray("samples");
+                    for(int i=0;i<group.size();i++)byPosition.put(group.get(i),part.get(i));
+                }
+                else response.getAsJsonObject(field).entrySet().forEach(e->values.add(e.getKey(),e.getValue()));
+            },false);
+            if(surface)for(JsonElement position:input)samples.add(byPosition.get(position));
+            return result;
+        }
+        if(action.equals("stop")){
+            regions.stopServer();
+            return identity();
+        }
+        if(!Set.of("apply_blocks","fill","status","normalize").contains(action))
+            throw new IllegalArgumentException("Unsupported Folia operation: "+action);
+        if(q.has("physics")&&q.get("physics").getAsBoolean() || q.has("armor_stands")&&q.getAsJsonArray("armor_stands").size()>0)
+            throw new IllegalArgumentException("Folia bridge supports block writes without physics");
+        return executeLocal(q,id,digest);
+    }
+    private JsonObject executeLocal(JsonObject q, String id, String digest) throws Exception {
         String action=q.get("action").getAsString();
         if(action.equals("status"))return identity();
         if(action.equals("surface_samples")){
@@ -230,60 +291,64 @@ public final class TerraWeave extends JavaPlugin {
         } else {
             intent = new JsonObject();
             JsonArray planned = new JsonArray(), conflicts = new JsonArray();
-            Map<String, BlockState> defaults = new HashMap<>();
-            boolean undoable = !physics;
-            int already = 0;
-            for (Edit edit : edits) {
-                if (journal && !world.isChunkGenerated(Math.floorDiv(edit.x,16), Math.floorDiv(edit.z,16))) {
-                    conflicts.add(conflict(edit.x,edit.y,edit.z,"unknown_chunk",edit.before));
-                    continue;
+            class Counts { boolean undoable = !physics; int already; }
+            Counts counts = new Counts();
+            FoliaRegions.Work<Edit> prepare = (group,generated) -> {
+                Map<String, BlockState> defaults = new HashMap<>();
+                for (Edit edit : group) {
+                    if (!generated || journal && !world.isChunkGenerated(Math.floorDiv(edit.x,16), Math.floorDiv(edit.z,16))) {
+                        conflicts.add(conflict(edit.x,edit.y,edit.z,"unknown_chunk",edit.before));
+                        continue;
+                    }
+                    Block block = world.getBlockAt(edit.x,edit.y,edit.z);
+                    String before = block.getBlockData().getAsString(), after = edit.data.getAsString();
+                    BlockState current = block.getState();
+                    JsonElement initialEntity = captureEntity(current);
+                    boolean template = templatePayload(edit.afterEntity);
+                    if (before.equals(after) && !template && (edit.afterEntity == null || sameEntity(initialEntity,edit.afterEntity))) {
+                        counts.already++; continue;
+                    }
+                    if (edit.before != null && !edit.before.equals(before)) {
+                        conflicts.add(conflict(edit.x,edit.y,edit.z,before,edit.before));
+                        continue;
+                    }
+                    if (edit.beforeEntity != null && !sameEntity(initialEntity,edit.beforeEntity)) {
+                        conflicts.add(conflict(edit.x,edit.y,edit.z,"changed_block_entity_data",before));
+                        continue;
+                    }
+                    BlockState target = defaults.computeIfAbsent(after, ignored -> edit.data.createBlockState());
+                    boolean unsupported = (current instanceof TileState && !reversibleEntity(current))
+                        || (target instanceof TileState && !reversibleEntity(target));
+                    if (journal && unsupported) {
+                        conflicts.add(conflict(edit.x,edit.y,edit.z,"unsupported_block_entity",before));
+                        continue;
+                    }
+                    if (unsupported) counts.undoable = false;
+                    JsonElement targetEntity;
+                    if (edit.afterEntity != null) {
+                        BlockState candidate = edit.data.createBlockState();
+                        if(template)restoreTemplate(candidate,edit.afterEntity.getAsJsonObject());
+                        else restoreEntity(candidate,edit.afterEntity);
+                        targetEntity = captureEntity(candidate);
+                        if (!template && !sameEntity(targetEntity,edit.afterEntity)) throw new IllegalArgumentException("Invalid block entity payload");
+                        if (before.equals(after)&&sameEntity(initialEntity,targetEntity)) {counts.already++;continue;}
+                    } else if (current.getType() == target.getType()) targetEntity = initialEntity;
+                    else targetEntity = captureEntity(target);
+                    JsonObject change = new JsonObject();
+                    change.addProperty("x",edit.x); change.addProperty("y",edit.y); change.addProperty("z",edit.z);
+                    change.addProperty("before",before); change.addProperty("after",after);
+                    if (!initialEntity.isJsonNull() || !targetEntity.isJsonNull()) {
+                        change.add("before_entity",initialEntity);
+                        change.add("after_entity",targetEntity);
+                    }
+                    planned.add(change);
                 }
-                Block block = world.getBlockAt(edit.x,edit.y,edit.z);
-                String before = block.getBlockData().getAsString(), after = edit.data.getAsString();
-                BlockState current = block.getState();
-                JsonElement initialEntity = captureEntity(current);
-                boolean template = templatePayload(edit.afterEntity);
-                if (before.equals(after) && !template && (edit.afterEntity == null || sameEntity(initialEntity,edit.afterEntity))) {
-                    already++; continue;
-                }
-                if (edit.before != null && !edit.before.equals(before)) {
-                    conflicts.add(conflict(edit.x,edit.y,edit.z,before,edit.before));
-                    continue;
-                }
-                if (edit.beforeEntity != null && !sameEntity(initialEntity,edit.beforeEntity)) {
-                    conflicts.add(conflict(edit.x,edit.y,edit.z,"changed_block_entity_data",before));
-                    continue;
-                }
-                BlockState target = defaults.computeIfAbsent(after, ignored -> edit.data.createBlockState());
-                boolean unsupported = (current instanceof TileState && !reversibleEntity(current))
-                    || (target instanceof TileState && !reversibleEntity(target));
-                if (journal && unsupported) {
-                    conflicts.add(conflict(edit.x,edit.y,edit.z,"unsupported_block_entity",before));
-                    continue;
-                }
-                if (unsupported) undoable = false;
-                JsonElement targetEntity;
-                if (edit.afterEntity != null) {
-                    BlockState candidate = edit.data.createBlockState();
-                    if(template)restoreTemplate(candidate,edit.afterEntity.getAsJsonObject());
-                    else restoreEntity(candidate,edit.afterEntity);
-                    targetEntity = captureEntity(candidate);
-                    if (!template && !sameEntity(targetEntity,edit.afterEntity)) throw new IllegalArgumentException("Invalid block entity payload");
-                    if (before.equals(after)&&sameEntity(initialEntity,targetEntity)) {already++;continue;}
-                } else if (current.getType() == target.getType()) targetEntity = initialEntity;
-                else targetEntity = captureEntity(target);
-                JsonObject change = new JsonObject();
-                change.addProperty("x",edit.x); change.addProperty("y",edit.y); change.addProperty("z",edit.z);
-                change.addProperty("before",before); change.addProperty("after",after);
-                if (!initialEntity.isJsonNull() || !targetEntity.isJsonNull()) {
-                    change.add("before_entity",initialEntity);
-                    change.add("after_entity",targetEntity);
-                }
-                planned.add(change);
-            }
+            };
+            if(regions==null)prepare.run(edits,true);
+            else regions.visit(edits,e->FoliaRegions.Chunk.at(e.x,e.z),prepare,false);
             intent.addProperty("request_hash",digest);
-            intent.addProperty("already",already);
-            intent.addProperty("undoable",undoable);
+            intent.addProperty("already",counts.already);
+            intent.addProperty("undoable",counts.undoable);
             intent.add("changes",planned);
             intent.add("conflicts",conflicts);
             if(q.has("armor_stands")) {
@@ -302,54 +367,59 @@ public final class TerraWeave extends JavaPlugin {
             if (journal) atomic(intentFile,intent);
         }
 
-        boolean undoable = intent.get("undoable").getAsBoolean();
         JsonArray applied = new JsonArray(), conflicts = intent.getAsJsonArray("conflicts").deepCopy();
-        for (JsonElement element : intent.getAsJsonArray("changes")) {
-            JsonObject change = element.getAsJsonObject();
-            int x=change.get("x").getAsInt(),y=change.get("y").getAsInt(),z=change.get("z").getAsInt();
-            Block block=world.getBlockAt(x,y,z);
-            String before=change.get("before").getAsString(), after=change.get("after").getAsString();
-            String now=block.getBlockData().getAsString();
-            JsonElement target = entityField(change,"after");
-            if (target != null) {
-                BlockState current = block.getState();
-                JsonElement actual = captureEntity(current), expected = entityField(change,"before");
-                if (!(now.equals(after) && sameEntity(actual,target))) {
-                    if (!now.equals(before) || !sameEntity(actual,expected)) {
-                        conflicts.add(conflict(x,y,z,"changed_block_entity_data",before));
-                        continue;
+        FoliaRegions.Work<JsonElement> commit = (group,generated) -> {
+            for (JsonElement element : group) {
+                JsonObject change = element.getAsJsonObject();
+                int x=change.get("x").getAsInt(),y=change.get("y").getAsInt(),z=change.get("z").getAsInt();
+                if(!generated){conflicts.add(conflict(x,y,z,"unknown_chunk",change.get("before").getAsString()));continue;}
+                Block block=world.getBlockAt(x,y,z);
+                String before=change.get("before").getAsString(), after=change.get("after").getAsString();
+                String now=block.getBlockData().getAsString();
+                JsonElement target = entityField(change,"after");
+                if (target != null) {
+                    BlockState current = block.getState();
+                    JsonElement actual = captureEntity(current), expected = entityField(change,"before");
+                    if (!(now.equals(after) && sameEntity(actual,target))) {
+                        if (!now.equals(before) || !sameEntity(actual,expected)) {
+                            conflicts.add(conflict(x,y,z,"changed_block_entity_data",before));
+                            continue;
+                        }
+                        try {
+                            applyEntity(block,current,Bukkit.createBlockData(after),target,physics);
+                        } catch (Exception failure) {
+                            // Restore the captured pre-state before yielding to other server tasks.
+                            try { applyEntity(block,block.getState(),Bukkit.createBlockData(before),expected,physics); }
+                            catch (Exception recovery) { failure.addSuppressed(recovery); }
+                            throw failure;
+                        }
                     }
-                    try {
-                        applyEntity(block,current,Bukkit.createBlockData(after),target,physics);
-                    } catch (Exception failure) {
-                        // Restore the captured pre-state before yielding to other server tasks.
-                        try { applyEntity(block,block.getState(),Bukkit.createBlockData(before),expected,physics); }
-                        catch (Exception recovery) { failure.addSuppressed(recovery); }
-                        throw failure;
-                    }
+                } else if (now.equals(before)) block.setBlockData(Bukkit.createBlockData(after),physics);
+                else if (!now.equals(after)) {
+                    conflicts.add(conflict(x,y,z,now,before));
+                    continue;
                 }
-            } else if (now.equals(before)) block.setBlockData(Bukkit.createBlockData(after),physics);
-            else if (!now.equals(after)) {
-                conflicts.add(conflict(x,y,z,now,before));
-                continue;
+                if (target==null && block.getState() instanceof TileState) intent.addProperty("undoable",false);
+                JsonObject delta=change.deepCopy();
+                delta.addProperty("after", block.getBlockData().getAsString());
+                applied.add(delta);
             }
-            if (target==null && block.getState() instanceof TileState) undoable=false;
-            JsonObject delta=change.deepCopy();
-            delta.addProperty("after", block.getBlockData().getAsString());
-            applied.add(delta);
-        }
+        };
+        List<JsonElement> changes=intent.getAsJsonArray("changes").asList();
+        if(regions==null)commit.run(changes,true);
+        else regions.visit(changes,e->FoliaRegions.Chunk.at(e.getAsJsonObject().get("x").getAsInt(),e.getAsJsonObject().get("z").getAsInt()),commit,true);
         JsonArray appliedStands=new JsonArray();
         if(intent.has("armor_stands"))for(JsonElement item:intent.getAsJsonArray("armor_stands")){
             JsonObject edit=item.getAsJsonObject();
             if(applyStand(edit,conflicts))appliedStands.add(edit);
         }
-        world.save();
+        if(regions==null)world.save();
         JsonObject result=identity();
         result.addProperty("changed",applied.size());
         result.addProperty("already",intent.get("already").getAsInt());
         result.add("conflicts",conflicts); result.add("changes",applied);
         if(intent.has("armor_stands"))result.add("stand_changes",appliedStands);
-        result.addProperty("undoable",undoable); result.addProperty("physics",physics);
+        result.add("undoable",intent.get("undoable")); result.addProperty("physics",physics);
         return result;
     }
 
