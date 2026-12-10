@@ -49,7 +49,7 @@ payload = [config, stage / "assets/block-states-1.20.1.json", stage / "snapshot-
 payload.extend(stage / "tools" / file.name for file in (root / "tools").glob("*.mjs")
                if not file.name.endswith((".test.mjs", "-qa.mjs")) and not file.name.startswith(("verify-", "test-", "generate-")))
 legal_root = root if (root / "LICENSE").is_file() else root.parent
-official_plugins = ("ai-chat", "codex-workbench", "build-design", "building-templates", "model-library", "layout-example")
+official_plugins = ("ai-chat", "codex-workbench", "build-design", "terrain-design", "building-templates", "model-library", "layout-example")
 for name in official_plugins:
     target = stage / "plugins" / (name + ".twplugin.json")
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -789,7 +789,16 @@ async function handle(q,forAgent=false,workflowToken,codexTools=false){
  if(q.method==='tools/call')try{
   const r=await callTool(q.params.name,q.params.arguments??{},{agent:forAgent,workflowToken,codexTools}),content=[{type:'text',text:JSON.stringify(r)}];
   logActivity(q.params.name,q.params.arguments,r);
-  if(q.params.arguments?.include_image!==false&&['capture_views','read_capture','capture_map','capture_world_scene','capture_current_view'].includes(q.params.name))for(const img of r.images)content.push({type:'image',mimeType:'image/png',data:fs.readFileSync(img.path).toString('base64')});
+  const terrainPreview=q.params.name==='preview_terrain_design'&&q.params.arguments?.include_image===true;
+  if(terrainPreview||q.params.arguments?.include_image!==false&&['capture_views','read_capture','capture_map','capture_world_scene','capture_current_view'].includes(q.params.name)){
+   for(const img of r.images){
+    if(terrainPreview&&(path.dirname(path.resolve(img.path))!==path.join(ROOT,'authoring','terrain-previews')||
+       !/^[a-f0-9-]+\.png$/.test(path.basename(img.path))))throw Error('无效的地形预览路径');
+    const bytes=fs.readFileSync(img.path);
+    if(terrainPreview&&hash(bytes)!==img.sha256)throw Error('地形预览文件已修改');
+    content.push({type:'image',mimeType:'image/png',data:bytes.toString('base64')});
+   }
+  }
   return ok({content,isError:false});
  }catch(e){if(typeof q.params?.name==='string')logActivity(q.params.name,q.params.arguments,null,e);return ok({content:[{type:'text',text:JSON.stringify({error:e.message})}],isError:true});}
  return {jsonrpc:'2.0',id:q.id,error:{code:-32601,message:'Method not found'}};

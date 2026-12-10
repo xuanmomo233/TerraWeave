@@ -26,7 +26,9 @@ export async function startServer(){
  if(!alive){
   const log=fs.openSync(path.join(ROOT,'process.log'),'a');
   const jar=process.env.TERRAWEAVE_TEST_SERVER_JAR??'paper-1.20.1-196.jar';
-  const child=spawn('java.exe',['-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Xms512M','-Xmx2G','-jar',jar,'--nogui'],{cwd:SERVER,stdio:['ignore',log,log],windowsHide:true,detached:true});
+  const config=process.env.TERRAWEAVE_TEST_PAPER_CONFIG;
+  const child=spawn('java.exe',['-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Xms512M','-Xmx2G','-jar',jar,'--nogui',
+   ...(config?['--paper-dir',path.resolve(config)]:[])],{cwd:SERVER,stdio:['ignore',log,log],windowsHide:true,detached:true});
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
   fs.closeSync(log);child.unref();fs.writeFileSync(path.join(ROOT,'process.json'),JSON.stringify({pid:child.pid,started:new Date().toISOString()}));
  }

@@ -471,6 +471,21 @@ test('26.3 reads default and explicit block palettes in a world with older chunk
  assert.deepEqual(fs.readFileSync(path.join(directory,'r.0.0.mca')),mca);
 });
 
+test('26.4 authoring and compact palettes use the 26.4 block catalog',()=>{
+ assert.equal(normalizeBlockState('calcite_pillar','26.4'),'minecraft:calcite_pillar[axis=y]');
+ assert.equal(normalizeBlockState('calcite_pillar[axis=x]','26.4'),'minecraft:calcite_pillar[axis=x]');
+ assert.throws(()=>normalizeBlockState('calcite_pillar[axis=diagonal]','26.4'),/属性/);
+ assert.throws(()=>normalizeBlockState('calcite_pillar','26.3'),/不存在/);
+ const chunk=normalizeAnvilPalette({DataVersion:javaReleases['26.4'],status:'minecraft:full',sections:[{Y:0,block_states:{palette:[
+  'minecraft:calcite_pillar',{id:'minecraft:calcite_pillar',properties:{axis:'z'}},
+ ],data:Array(256).fill(0n)}}]});
+ assert.deepEqual(chunk.sections[0].block_states.palette,[
+  {Name:'minecraft:calcite_pillar',Properties:{axis:'y'}},
+  {Name:'minecraft:calcite_pillar',Properties:{axis:'z'}},
+ ]);
+ assert.equal(decodeSurfaceChunk(chunk).block(0,0,0),'minecraft:calcite_pillar[axis=y]');
+});
+
 test('26.3 authoring and Anvil use actual defaults, including properties absent from the model',()=>{
  const cases=[
   ['acacia_fence','acacia_fence[east=false,north=false,south=false,waterlogged=false,west=false]'],

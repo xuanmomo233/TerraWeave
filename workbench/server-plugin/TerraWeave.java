@@ -24,6 +24,7 @@ public final class TerraWeave extends JavaPlugin {
     private World world;
     private BridgePlatform platform;
     private FoliaRegions regions;
+    private ServerChunkSave chunkSave;
     private java.util.concurrent.ScheduledExecutorService worker;
     private PaperBlockEntityCodec entityCodec;
     public void onEnable() {
@@ -52,6 +53,10 @@ public final class TerraWeave extends JavaPlugin {
                 worker.scheduleWithFixedDelay(this::poll,50,100,java.util.concurrent.TimeUnit.MILLISECONDS);
                 regions.heartbeat(this::heartbeat);
             } else {
+                try { chunkSave=ServerChunkSave.detect(world); }
+                catch(ReflectiveOperationException unavailable) {
+                    getLogger().warning("Explicit chunk flush is unavailable: "+unavailable);
+                }
                 getServer().getScheduler().runTaskTimer(this, this::poll, 1L, 2L);
                 getServer().getScheduler().runTaskTimer(this, this::heartbeat, 1L, 20L);
             }
@@ -78,7 +83,7 @@ public final class TerraWeave extends JavaPlugin {
         r.addProperty("region_threaded", regions != null);
         r.addProperty("sign_payload", platform.hasAdventureSigns() || entityCodec != null && entityCodec.supportsSigns() ? 1 : 0);
         r.addProperty("block_entity_payload", entityCodec == null ? 0 : 1);
-        r.addProperty("template_details", entityCodec != null && platform.supportsTemplateSign()
+        r.addProperty("template_details", entityCodec != null
             && (platform.hasAdventureSigns() || entityCodec.supportsSigns()) && platform.supportsTemplateItem() ? 1 : 0);
         r.addProperty("at_ms", System.currentTimeMillis()); r.addProperty("server_root", getServer().getWorldContainer().getAbsolutePath());
         return r;
@@ -114,7 +119,7 @@ public final class TerraWeave extends JavaPlugin {
         if (!(state instanceof Sign sign)) throw new IllegalArgumentException("Sign payload requires a sign block");
         JsonObject data = payload.getAsJsonObject();
         if (platform.hasAdventureSigns()) PaperSignCodec.restore(sign,data);
-        else if (entityCodec != null && entityCodec.supportsSigns() && platform.supportsTemplateSign()) entityCodec.restoreTemplateSign(sign,data);
+        else if (entityCodec != null && entityCodec.supportsSigns()) entityCodec.restoreTemplateSign(sign,data);
         else throw new IllegalArgumentException("Exact template sign restore is unavailable on this server");
     }
     private boolean reversibleEntity(BlockState state) {
@@ -255,7 +260,7 @@ public final class TerraWeave extends JavaPlugin {
             JsonObject r=identity();r.add("states",states);return r;
         }
         if(action.equals("snapshot"))return snapshot(bounds(q.get("bounds")),q.has("generated_only")&&q.get("generated_only").getAsBoolean());
-        if(action.equals("save")){world.save();JsonObject r=identity();r.addProperty("saved",true);return r;}
+        if(action.equals("save")){saveWorld();JsonObject r=identity();r.addProperty("saved",true);return r;}
         if(action.equals("stop")){world.save();getServer().getScheduler().runTaskLater(this,()->Bukkit.shutdown(),2L);JsonObject r=identity();r.addProperty("stopping",true);return r;}
         List<Edit> edits=new ArrayList<>();
         if(action.equals("fill")) {
@@ -409,7 +414,7 @@ public final class TerraWeave extends JavaPlugin {
             if(regions==null)commitStands.run(stands,true);
             else regions.visit(stands,StandEdit::chunk,commitStands,true);
         }
-        if(regions==null)world.save();
+        if(regions==null)saveWorld();
         JsonObject result=identity();
         result.addProperty("changed",applied.size());
         result.addProperty("already",intent.get("already").getAsInt());
@@ -417,6 +422,11 @@ public final class TerraWeave extends JavaPlugin {
         if(intent.has("armor_stands"))result.add("stand_changes",appliedStands);
         result.add("undoable",intent.get("undoable")); result.addProperty("physics",physics);
         return result;
+    }
+
+    private void saveWorld() throws ReflectiveOperationException {
+        world.save();
+        if(chunkSave!=null)chunkSave.flush();
     }
 
     private record StandData(Location location, boolean small, boolean arms, boolean base, boolean visible,
@@ -608,6 +618,7 @@ public final class TerraWeave extends JavaPlugin {
                     throw new IllegalArgumentException("Design Minecraft version differs from the target server");
                 result.add("result",execute(q,id,digest));
                 result.addProperty("ok",true);
+                if(regions==null)heartbeat();
             } catch(Exception error) {
                 // A prepared operation may have reached the world before the
                 // failure. Retain it and reconcile its actual cells on retry.

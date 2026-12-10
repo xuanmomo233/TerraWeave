@@ -10,7 +10,7 @@ const manifestName='terraweave-backup.json';
 const dataFiles=new Set(['workspace.json','planning.json','current-region.json','map-view.json','editor-state.json','render-settings.json','ai-chat.json','workbench-plugins.json']);
 const dataFolders=new Set(['regions','snapshots','drafts','history','captures','exports','worlds','models']);
 const authoringFiles=new Set(['generated-construction.json','construction.json','expanded-construction.json']);
-const authoringFolders=new Set(['generated-construction','writer-state']);
+const authoringFolders=new Set(['generated-construction','writer-state','terrain-designs','terrain-tiles']);
 const format='terraweave-project-backup';
 const packages=pluginPackageStore(path.join(primaryRoot,pluginPackageFolder));
 

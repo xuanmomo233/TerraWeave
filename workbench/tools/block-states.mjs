@@ -5,6 +5,7 @@ import {assetRoots} from './render-packs.mjs';
 import {resourcePath} from './resource-location.mjs';
 import {baselineMinecraft,supportedMinecraft} from '../minecraft-version.js';
 import {blockRules26_3} from './anvil-block-palette.mjs';
+import {blockRule,versionIndex} from './block-state-catalog.mjs';
 import {modAdapter} from '../mod-render-adapters.js';
 
 const assets=path.join(PROJECT,'assets');
@@ -66,8 +67,8 @@ export function normalizeBlockState(value,version=baselineMinecraft){
  if(!supportedMinecraft(version))throw Error('不支持的方块版本 '+version);
  const [,name,properties]=match;
  let rules;
- if(version==='26.3'){
-  rules=blockRules26_3('minecraft:'+name);
+ if(version==='26.3'||version==='26.4'){
+  rules=version==='26.3'?blockRules26_3('minecraft:'+name):blockRule('minecraft:'+name,versionIndex(version));
   if(!rules)throw Error(version+' 方块不存在 '+name);
  }else{
   registry??=JSON.parse(fs.readFileSync(path.join(assets,'block-states-1.20.1.json'),'utf8'));

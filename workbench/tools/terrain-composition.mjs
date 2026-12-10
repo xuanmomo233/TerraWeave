@@ -258,7 +258,7 @@ function paintRelief(field, step, noise) {
   // Keep low islands and the continental shelf at a usable elevation on small maps.
   // Leave volume below the Java build limit for vegetation.
   const seafloor = baseHeight < 0 && high < 4;
-  const detail = seafloor ? 1.7 * rough + 0.6 * fine + 4 * ripple
+  const detail = field.flatBase&&!raised ? 0 : seafloor ? 1.7 * rough + 0.6 * fine + 4 * ripple
    : field.dunes[i] ? 2.4 * rough + fine + 4 * ripple : 5 * rough + 3 * fine + 5 * ripple;
   elevation[i] = Math.min(298, waterY + baseHeight + high * verticalScale + detail);
  }

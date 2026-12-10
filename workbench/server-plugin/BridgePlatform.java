@@ -16,7 +16,7 @@ final class BridgePlatform {
 
     BridgePlatform() {
         name = Bukkit.getName();
-        var versionPrefix = Pattern.compile("^(\\d+\\.\\d+(?:\\.\\d+)?)(?:-|$)").matcher(Bukkit.getBukkitVersion());
+        var versionPrefix = Pattern.compile("^(\\d+\\.\\d+(?:\\.\\d+)?)(?:-|\\.(?=[a-zA-Z])|$)").matcher(Bukkit.getBukkitVersion());
         if (!versionPrefix.find()) throw new IllegalStateException("Cannot identify Minecraft version from " + Bukkit.getBukkitVersion());
         version = versionPrefix.group(1);
         dataVersion = Bukkit.getUnsafe().getDataVersion();
@@ -31,7 +31,6 @@ final class BridgePlatform {
     String name() { return name; }
     int dataVersion() { return dataVersion; }
     boolean hasAdventureSigns() { return adventureSigns; }
-    boolean supportsTemplateSign() { return adventureSigns || dataVersion < 4325; }
     boolean supportsTemplateItem() { return paperItemReader != null || nativeItems != null; }
 
     static Method method(Class<?> owner, String name, Class<?>... parameters) {
@@ -78,11 +77,21 @@ final class BridgePlatform {
     }
 
     private record NativeItems(Method reader, Constructor<?> limitConstructor, Method limitFactory,
-                               Method version, Method item, Method asBukkit, Method registry) {
+                               Method version, Method item, Method asBukkit, Method registry, NativeItemCodec codec) {
         NativeItems(Class<?> compound, String craft) throws ReflectiveOperationException {
-            this(findReader(compound),findLimitConstructor(compound),findLimitFactory(compound),
-                firstMethod(compound,int.class,new String[]{"getInt","m_128451_","h"},String.class),
-                findItemReader(compound,craft),findBukkitCopy(craft),findRegistry());
+            this(compound,craft,findItemReader(compound));
+        }
+
+        private NativeItems(Class<?> compound,String craft,Method item) throws ReflectiveOperationException {
+            this(findReader(compound),findLimitConstructor(compound),findLimitFactory(compound),findVersion(compound),
+                item,findBukkitCopy(craft),findRegistry(),item==null?new NativeItemCodec(compound,craft):null);
+        }
+
+        private static Method findVersion(Class<?> compound) throws NoSuchMethodException {
+            try { return firstMethod(compound,int.class,new String[]{"getInt","m_128451_","h"},String.class); }
+            catch(NoSuchMethodException modern) {
+                return firstMethod(compound,int.class,new String[]{"getIntOr","b"},String.class,int.class);
+            }
         }
 
         private static Method findReader(Class<?> compound) throws ReflectiveOperationException {
@@ -124,7 +133,7 @@ final class BridgePlatform {
             return null;
         }
 
-        private static Method findItemReader(Class<?> compound,String craft) throws ReflectiveOperationException {
+        private static Method findItemReader(Class<?> compound) throws ReflectiveOperationException {
             Class<?> type = nativeItemType();
             try {
                 Method legacy = firstMethod(type,type,new String[]{"of","m_41712_","a"},compound);
@@ -137,7 +146,7 @@ final class BridgePlatform {
                    p[0].isAssignableFrom(access.getReturnType())&&p[1]==compound&&
                    (candidate.getName().equals("parseOptional")||candidate.getName().equals("a")))return candidate;
             }
-            throw new NoSuchMethodException("No native ItemStack decoder on "+craft);
+            return null;
         }
 
         private static Method findBukkitCopy(String craft) throws ReflectiveOperationException {
@@ -151,17 +160,57 @@ final class BridgePlatform {
         }
 
         int dataVersion(Object tag) throws ReflectiveOperationException {
-            return (int) version.invoke(tag,"DataVersion");
+            return (int)(version.getParameterCount()==1?version.invoke(tag,"DataVersion"):version.invoke(tag,"DataVersion",0));
         }
 
         ItemStack read(Object tag) throws ReflectiveOperationException {
             Object nativeStack;
-            if(item.getParameterCount()==1)nativeStack=item.invoke(null,tag);
+            if(codec!=null)nativeStack=codec.read(tag);
+            else if(item.getParameterCount()==1)nativeStack=item.invoke(null,tag);
             else {
                 Object server=method(Bukkit.getServer().getClass(),"getServer").invoke(Bukkit.getServer());
                 nativeStack=item.invoke(null,registry.invoke(server),tag);
             }
             return (ItemStack) asBukkit.invoke(null,nativeStack);
+        }
+    }
+
+    private record NativeItemCodec(Object codec,Object ops,Method parse,Method value) {
+        NativeItemCodec(Class<?> compound,String craft) throws ReflectiveOperationException {
+            this(nmsCodec(),registryOps(compound,craft));
+        }
+
+        private NativeItemCodec(Object codec,Object ops) throws ReflectiveOperationException {
+            this(codec,ops,Class.forName("com.mojang.serialization.Decoder").getMethod("parse",
+                Class.forName("com.mojang.serialization.DynamicOps"),Object.class),
+                Class.forName("com.mojang.serialization.DataResult").getMethod("getOrThrow"));
+        }
+
+        private static Object nmsCodec() throws ReflectiveOperationException {
+            Class<?> type=Class.forName("net.minecraft.world.item.ItemStack");
+            try { return type.getField("CODEC").get(null); }
+            catch(NoSuchFieldException mapped) { return type.getField("b").get(null); }
+        }
+
+        private static Object registryOps(Class<?> compound,String craft) throws ReflectiveOperationException {
+            Class<?> nbt=minecraftClass(compound.getPackageName(),"NbtOps","DynamicOpsNBT");
+            Object nbtOps;
+            try { nbtOps=nbt.getField("INSTANCE").get(null); }
+            catch(NoSuchFieldException mapped) { nbtOps=nbt.getField("a").get(null); }
+            Object registry=Class.forName(craft+".CraftRegistry").getMethod("getMinecraftRegistry").invoke(null);
+            Class<?> owner=Class.forName("net.minecraft.resources.RegistryOps");
+            for(Method method:owner.getMethods()){
+                Class<?>[] params=method.getParameterTypes();
+                if(Modifier.isStatic(method.getModifiers())&&method.getReturnType()==owner&&params.length==2
+                        &&params[0].isInstance(nbtOps)&&params[1].isInstance(registry)
+                        &&(method.getName().equals("create")||method.getName().equals("a")))
+                    return method.invoke(null,nbtOps,registry);
+            }
+            throw new NoSuchMethodException("RegistryOps factory");
+        }
+
+        Object read(Object tag) throws ReflectiveOperationException {
+            return value.invoke(parse.invoke(codec,ops,tag));
         }
     }
 }

@@ -46,7 +46,7 @@ Supplementaries 的静态预览也覆盖风箱、泡泡、加农炮、末影人�
 
 ### 安装 TerraWeave 插件
 
-1. 停止目标服，在 `plugins` 中用新版 `TerraWeave.jar` 替换旧 JAR，保留已有的 `plugins/TerraWeave` 数据目录。不同核心共用同一安装包。[下载现代写入桥接 1.6.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.6.0/TerraWeave.jar)
+1. 停止目标服，在 `plugins` 中用新版 `TerraWeave.jar` 替换旧 JAR，保留已有的 `plugins/TerraWeave` 数据目录。不同核心共用同一安装包。[下载现代写入桥接 1.7.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave.jar)
 2. 启动目标服。确认服务端日志显示 `Persistent map workbench ready`，且 `plugins/TerraWeave/heartbeat.json` 持续更新。插件绑定服务端启动时的第一个已加载世界，心跳文件中的 `world`、`world_uuid` 和 `minecraft` 可用于核对目标。
 3. 用织境工坊打开目标服的存档或其副本。副本应保留世界身份文件。新版 Paper 的主世界身份在 `dimensions/minecraft/overworld/data/paper/metadata.dat`，旧版使用 `uid.dat`。已有工程曾按 `local-` 标识记录规划时，工坊会从该工程关联的存档读取 Paper UUID，导出时填入方案。导出方案的世界 UUID 和游戏版本须与目标服匹配，目标坐标须位于已生成的区块内。
 
@@ -60,17 +60,32 @@ Folia 按区块分派到所属区域线程，在写入前保存整批意图，�
 
 桥接 1.6.0 在 Folia 1.20.1 build 17 上支持包含盔甲架、箱子和告示牌的模板。在三个区块实测了模板写入、重启后的撤销与重做，并分别验证外部修改过的装备与姿势、箱内物品和告示牌文字会被保留。盔甲架按模板位置分派区域线程。同一个盔甲架编号的修改限于原位置，从模板移动到另一位置会生成新的编号。撤销时发现盔甲架离开所属区块会报告冲突。
 
-Folia 适配使用 build 17 的区块保存接口。其他 Folia 版本须分别验收。当前提供定点读取、地表采样、关闭物理更新的写入，以及受支持模板数据的恢复。整区快照和整世界保存请求尚未开放。开发者可设置 `TERRAWEAVE_TEST_SERVER_JAR` 后用已有专用测试服运行 `node tools/test-folia-templates-live.mjs`。
+Folia 支持定点读取、地表采样、关闭物理更新的写入，以及受支持模板数据的恢复。整区快照和整世界保存请求尚未开放。开发者可设置 `TERRAWEAVE_TEST_SERVER_JAR` 后用已有专用测试服运行 `node tools/test-folia-templates-live.mjs`。
+
+#### 当前源码的实服兼容矩阵
+
+桥接 1.7.0 的写入方案版本表覆盖 Minecraft Java 1.20.1 至 26.4。Folia 运行时选择旧版区域保存或新版 Moonrise 区块接口。Bukkit 系写入完成后刷新磁盘区块，告示牌按对应版本恢复文字组件。实际功能以目标构建和心跳中的能力字段为准。
+
+| 核心 | 现代桥接实测版本 |
+| --- | --- |
+| Paper | 1.20.1 build 196、1.21.11 build 132、26.4 build 58。1.20.1 和 26.4 另核对盔甲架姿势和装备。 |
+| Purpur | 1.21.11 build 2568、26.4 build 2663。 |
+| Spigot | 1.21.11 build 4598、26.4 build 4672。26.4 另核对盔甲架姿势和装备。 |
+| CraftBukkit | 1.21.11 build 4598、26.4 build 4672。 |
+| Mohist | 1.20.2 build 174（Forge 48.1.0）。下载目录列出的 1.21.1、1.21.4 暂无可用的最新构建下载入口。 |
+| Folia | 1.20.1 build 17、1.20.2 build 20、1.20.4 build 31、1.20.6 build 6、1.21.4 build 6、1.21.5 build 12、1.21.6 build 6、1.21.8 build 6、1.21.11 build 14、26.1.2 build 8、26.2 build 7、26.3 build 30。1.20.1、1.21.11 和 26.3 另核对盔甲架姿势和装备。 |
+
+矩阵覆盖写入、读盘、撤销、重做和后续方块改动的冲突保护。模板测试还核对箱内物品和双面告示牌。可在已有专用测试服停止后执行 `node tools/test-bridge-versions-live.mjs <Minecraft 版本> <服务端 JAR> <Java 路径> <核心名称> templates`。相同数据版本复用同一验收存档。Paper 系验收配置按版本存放。Paper 系和 Bukkit 系的 26.4 验收存档分别保留。
 
 新版在 `plugins/TerraWeave` 下建立独立的写入记录。已有的 `world_writer` 配置需把 `TERRAWEAVE_WRITE_BRIDGE` 和显式设置的 `TERRAWEAVE_WRITER_STATE` 改为下文的新路径，再在新聊天中确认 MCP 已加载。先前的操作记录可留存备查，新版从新目录读取回执。
 
 ### 安装 1.12.2 桥接
 
-1. 把 `TerraWeave-1.12.2.jar` 放入 1.12.2 服务端的 `plugins` 目录。该 JAR 以 Spigot 1.12.2 API 编译，字节码目标为 Java 8。也可在 PowerShell 7 运行 `workbench/tools/build-server-legacy.ps1` 自行构建。[下载 1.12.2 桥接](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar)
+1. 把 `TerraWeave-1.12.2.jar` 放入 1.12.2 服务端的 `plugins` 目录。该 JAR 以 Spigot 1.12.2 API 编译，字节码目标为 Java 8。也可在 PowerShell 7 运行 `workbench/tools/build-server-legacy.ps1` 自行构建。[下载 1.12.2 桥接 1.0.1](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave-1.12.2.jar)
 2. 启动服务端。默认绑定第一个已加载的世界。可在 `plugins/TerraWeaveLegacy/config.yml` 中用 `world` 指定 Bukkit 世界名称，重启后核对 `heartbeat.json` 中的世界名称和 UUID。
 3. 把当前源码的 `world_writer` MCP 的 `TERRAWEAVE_WRITE_BRIDGE` 指向服务端的 `plugins/TerraWeaveLegacy`，并用工坊打开该世界的存档。保留服务器存档的 `uid.dat`。从该工程导出方案后，使用 `apply_exported_design` 写入，使用 `undo_world_write` 或 `redo_world_write` 撤销和重做。
 
-桥接把工坊的 1.20.1 格式状态映射到旧服可表示的数字 ID 和元数据，只写入已生成区块。回执记录原始数字 ID 和元数据，供撤销精确恢复。首版覆盖普通原版方块，箱子、告示牌、其他需恢复 NBT 的方块实体和模板盔甲架会被拒绝或列为冲突。旧模组方块和新版专属状态须单独适配。已使用写入 MCP 和隔离模拟世界验证协议、失败续接及撤销，尚无 1.12.2 实服验收记录。
+桥接把工坊的 1.20.1 格式状态映射到旧服可表示的数字 ID 和元数据，只写入已生成区块。回执记录原始数字 ID 和元数据，供撤销精确恢复。旧版桥接覆盖普通原版方块，箱子、告示牌、其他需恢复 NBT 的方块实体和模板盔甲架会被拒绝或列为冲突。源码版 **1.0.1** 在 Spigot `79a30d7-f4830a1` 和 CraftBukkit `f4830a1` 两个 1.12.2 实服上通过写入、读盘、撤销、重做与冲突保护。测试命令为 `node tools/test-legacy-server-live.mjs <服务端 JAR> <Java 8 路径> <核心名称>`。
 
 ### 第三方写入接口
 
@@ -228,6 +243,13 @@ default_tools_approval_mode = 'prompt'
 直接生成 Anvil 存档时，生成器同时记录每处生成方块的规划 ID、生成后的状态和覆盖前的状态。归属清单存放在工程的 `authoring/generated-construction.json`，图块数据存放在同目录的 `generated-construction/`。将显隐复验作为生成存档的交付步骤。后来在存档里改过的方块按其实际状态保留。
 
 ### 自动生成地形
+
+安装并启用 [地形设计插件](plugins/terrain-design.twplugin.json) 后，内置 Agent 和外接 MCP 客户端可以直接操作项目中的地形方案。方案是可回读的配方，包含种子、地貌、水系和按顺序叠加的笔划。
+
+1. 用 `create_terrain_design` 创建方案。省略 `kind` 时从平坦底图开始，也可选河谷、海岛等地貌。可用 `origin: [X,Z]` 关联真实世界坐标。
+2. 用 `paint_terrain_design` 带上 `expected_revision`，追加抬高、削低、定高、平滑、材质和树木密度笔划。单点和折线可设半径与羽化，多边形可涂绘整个区域。笔划使用方案内的 `[x,z]`。河道、湖泊和海岸用 `layout.water` 定义，其控制点使用 0 到 1 的归一化坐标。修改时可替换笔划栈，或只提交需要调整的布局字段。
+3. 用 `read_terrain_design` 读取修订和取样点的高度、水位及表层方块。用 `preview_terrain_design` 获取全图俯视 PNG，默认返回文件路径和元数据，传 `include_image: true` 可附图。预览显示生成配方，可继续修改后重新预览。
+4. 选中或新建规划后用 `create_draft` 建立归属草稿。用 `prepare_terrain_tile` 冻结指定修订的窗口，再把返回的 `path` 和 `origin` 交给 `import_building_template`，并传入当前草稿修订。窗口容量沿用现有草稿导入上限，超出时按窗口分批。通过草稿差异和实际三维核对方块。
 
 给出地图尺寸即可自动选取地貌。省略 `seed` 时抽取并返回种子。复现时保留返回的 `kind`、种子和尺寸。可组合地貌还会返回解析后的 `layout`，可将其原样交回生成器，或只调整其中一个山体、河道或气候带。
 

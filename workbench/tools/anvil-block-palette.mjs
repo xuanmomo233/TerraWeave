@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import {javaReleases} from '../minecraft-version.js';
+import {blockRule,versionIndex} from './block-state-catalog.mjs';
 
 let rules;
 export function blockRules26_3(id){
@@ -8,28 +9,29 @@ export function blockRules26_3(id){
  return Object.hasOwn(rules,id)?rules[id]:undefined;
 }
 
-function unpackBlockState(entry){
+function unpackBlockState(entry,release){
  if(typeof entry?.Name==='string')return entry;
  // NBT wraps a scalar in an empty-key compound when the palette has mixed entry types.
  const name=typeof entry==='string'?entry:entry?.id??entry?.[''];
  if(typeof name!=='string'||!name)return null;
- const defaults=blockRules26_3(name)?.[1];
+ const defaults=(release===null?blockRules26_3(name):blockRule(name,release))?.[1];
  const properties=entry?.properties?{...defaults,...entry.properties}:defaults;
  return properties&&Object.keys(properties).length?{Name:name,Properties:properties}:{Name:name};
 }
 
 export function normalizeAnvilPalette(chunk){
  if(chunk.DataVersion<=javaReleases['26.2']||!Array.isArray(chunk.sections))return chunk;
+ const release=chunk.DataVersion>=javaReleases['26.4']?versionIndex('26.4'):null;
  for(const section of chunk.sections){
   const states=section.block_states;
   if(Array.isArray(states?.palette))states.palette=states.palette.map(entry=>{
-   const state=unpackBlockState(entry);
+   const state=unpackBlockState(entry,release);
    if(!state)throw Error('Invalid Anvil block palette entry');
    return state;
   });
  }
  for(const entity of chunk.block_entities??[]){
-  if(entity?.id==='minecraft:piston'&&entity.blockState)entity.blockState=unpackBlockState(entity.blockState)??entity.blockState;
+  if(entity?.id==='minecraft:piston'&&entity.blockState)entity.blockState=unpackBlockState(entity.blockState,release)??entity.blockState;
  }
  return chunk;
 }

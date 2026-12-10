@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { buildComposedTerrain, climates, composedKinds, resolveTerrainLayout, rocks, sandyLakeMargin } from './terrain-composition.mjs';
+import {terrainStrokes,sculptTerrain,paintTerrain} from './terrain-brushes.mjs';
 
 const classicGenerators = { estuary: buildEstuary, alpine: buildAlpine, badlands: buildBadlands };
 export const terrainKinds = Object.freeze([...Object.keys(classicGenerators), ...composedKinds]);
@@ -344,7 +345,8 @@ function plant(field, step) {
   if (kind === 'badlands' ? surface[i] !== soil : ![grass, soil, podzol].includes(surface[i])) continue;
   const grove = noise(tx, tz, 34 * step, seed + 167);
   const chance = kind === 'badlands' ? 0.44 : 0.87;
-  if (grove < -0.21 || random(tx, tz, seed + 173) > chance + grove * 0.65) continue;
+  const density=field.treeDensity?.[i]??1;
+  if (!density || grove < -0.21 || random(tx, tz, seed + 173) > (chance + grove * 0.65) * density) continue;
   const biome = field.biome?.[i];
   const conifer = (kind === 'alpine' || biome === borealCode) && random(tx, tz, seed + 921) > 0.09;
   const tropical = biome === tropicalCode;
@@ -359,21 +361,32 @@ function plant(field, step) {
 export function generateTerrain(input = {}) {
  const field = dimensions(input);
  const { width, depth, kind, waterY } = field;
+ const brushes=terrainStrokes(input.strokes??[],width,depth,terrainMaterials);
  const step = Math.max(0.63, Math.min(width, depth) / 192);
  field.elevation = new Float32Array(width * depth);
  field.connectedTarget = new Uint8Array(width * depth);
  const generator = classicGenerators[kind];
  field.arch = generator?.(field, step) ?? null;
  if (!generator) {
+  field.flatBase=input.flat_base===true;
   field.layout = resolveTerrainLayout(kind, field.seed, input.layout, random);
   buildComposedTerrain(field, step, noise);
  }
  settleSlopes(field);
+ sculptTerrain(field,brushes);
  field.ground = Int16Array.from(field.elevation, Math.floor);
  field.wet = flood(field.ground, field, waterY);
  field.lowWet = flood(field.ground, field, waterY - 2);
  field.highWet = flood(field.ground, field, waterY + 2);
  Object.assign(field, classify(field, step));
+ paintTerrain(field,brushes,terrainMaterials);
+ if(brushes.some(brush=>brush.kind==='material')){
+  field.counts.rock=0;field.counts.snow=0;
+  for(const material of field.surface){
+   if(material===snow)field.counts.snow++;
+   if(rockSurface.has(material))field.counts.rock++;
+  }
+ }
  field.trees = plant(field, step);
  return field;
 }

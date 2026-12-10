@@ -10,6 +10,7 @@ const packages=[
  {file:'ai-chat',entry:'chat-extension.mjs',id:'ai_chat',title:'AI 聊天 · Agent',description:'多轮地图创作 Agent，支持图片附件、工程工具、任务工作流和全局会话。',version:'1.13.1'},
  {file:'codex-workbench',entry:'codex-workbench-extension.mjs',id:'codex_workbench',title:'Codex',description:'使用本机 Codex 调用工坊插件，管理共享会话并查看工具、进度和文件变更。',version:'1.5.0'},
  {file:'build-design',entry:'build-design-extension.mjs',id:'build_design',title:'建造设计',description:'按需选址、采样与验收草稿。包含任务工作流、工程规则和建造 Skill。',version:'1.1.2'},
+ {file:'terrain-design',entry:'terrain-design-extension.mjs',id:'terrain_design',title:'地形设计',description:'通过 MCP 从空白地形生成、涂绘、预览并导出可导入草稿的地形片段。'},
  {file:'building-templates',entry:'template-extension.mjs',id:'building_templates',title:'建筑模板导入',
   description:'注册 WorldEdit 和 Litematica 模板解析器。',version:'1.2.0'},
  {file:'model-library',entry:'model-library-extension.mjs',id:'model_library',title:'Blockbench 模型库',

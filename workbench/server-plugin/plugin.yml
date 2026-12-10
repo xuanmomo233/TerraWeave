@@ -1,5 +1,5 @@
 name: TerraWeave
-version: 1.6.0
+version: 1.7.0
 folia-supported: true
 main: TerraWeave
 api-version: '1.20'

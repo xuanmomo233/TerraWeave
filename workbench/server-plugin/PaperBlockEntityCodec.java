@@ -21,6 +21,7 @@ final class PaperBlockEntityCodec {
     private final String id;
     private final Class<?> compound;
     private final String craft;
+    private final boolean nativeTextComponents;
     private final NativeSignSides signSides;
     private final Method save, parse, remove, get, put;
     private final SnapshotLoader load;
@@ -35,6 +36,7 @@ final class PaperBlockEntityCodec {
 
     private PaperBlockEntityCodec(BridgePlatform platform) throws ReflectiveOperationException {
         craft = Bukkit.getServer().getClass().getPackageName();
+        nativeTextComponents=platform.dataVersion()>=4325;
         Class<?> wrapper = Class.forName(craft + ".block.CraftBlockEntityState");
         // Retain the protocol identifier used by existing journals.
         id = "paper-" + platform.version() + "-snbt";
@@ -42,8 +44,10 @@ final class PaperBlockEntityCodec {
         compound = save.getReturnType();
         Class<?> parser = BridgePlatform.minecraftClass(compound.getPackageName(),"TagParser","MojangsonParser");
         Class<?> tag = BridgePlatform.minecraftClass(compound.getPackageName(),"Tag","NBTBase");
-        remove = BridgePlatform.firstMethod(compound,void.class,new String[]{"remove","m_128473_","r"},String.class);
-        get = BridgePlatform.firstMethod(compound,tag,new String[]{"get","m_128423_","c"},String.class);
+        Method remover=BridgePlatform.method(compound,"remove",String.class);
+        if(remover==null)remover=BridgePlatform.method(compound,"m_128473_",String.class);
+        remove=remover!=null?remover:compound.getMethod("r",String.class);
+        get = BridgePlatform.firstMethod(compound,tag,new String[]{"get","m_128423_","c","a"},String.class);
         signSides = platform.hasAdventureSigns() ? null : NativeSignSides.detect(wrapper,craft);
         put = signSides != null ? BridgePlatform.firstMethod(compound,tag,new String[]{"put","m_128365_","a"},String.class,tag) : null;
         parse = findParser(parser, compound);
@@ -105,7 +109,8 @@ final class PaperBlockEntityCodec {
 
     boolean supportsSigns() { return signSides != null; }
 
-    private record NativeSignSides(Method snapshot, Method getText, Field text, Field lines, Field originalLines) {
+    private record NativeSignSides(Method snapshot, Method getText, Object front, Object back,
+                                   Field text, Field lines, Field originalLines) {
         static NativeSignSides detect(Class<?> wrapper,String craft) {
             try {
                 Class<?> side=Class.forName(craft+".block.sign.CraftSignSide");
@@ -113,11 +118,18 @@ final class PaperBlockEntityCodec {
                 Field lines=side.getDeclaredField("lines");
                 Field original=side.getDeclaredField("originalLines");
                 if(lines.getType()!=String[].class||original.getType()!=String[].class)return null;
-                Class<?> entity=Class.forName("net.minecraft.world.level.block.entity.SignBlockEntity");
+                Class<?> entity=BridgePlatform.minecraftClass("net.minecraft.world.level.block.entity","SignBlockEntity","TileEntitySign");
                 Method getter=null;
+                Object front=true,back=false;
                 for(Method candidate:entity.getMethods()) {
                     if(candidate.getReturnType()!=text.getType()||candidate.getParameterCount()!=1||
-                       candidate.getParameterTypes()[0]!=boolean.class||Modifier.isStatic(candidate.getModifiers()))continue;
+                        Modifier.isStatic(candidate.getModifiers()))continue;
+                    Class<?> slot=candidate.getParameterTypes()[0];
+                    if(slot!=boolean.class){
+                        if(!slot.isEnum()||!candidate.getName().equals("getText"))continue;
+                        front=slot.getField("FRONT").get(null);
+                        back=slot.getField("BACK").get(null);
+                    }
                     if(getter!=null)return null;
                     getter=candidate;
                 }
@@ -127,7 +139,7 @@ final class PaperBlockEntityCodec {
                 text.setAccessible(true);
                 lines.setAccessible(true);
                 original.setAccessible(true);
-                return new NativeSignSides(snapshot,getter,text,lines,original);
+                return new NativeSignSides(snapshot,getter,front,back,text,lines,original);
             } catch(ReflectiveOperationException|RuntimeException unsupported) {
                 return null;
             }
@@ -137,7 +149,7 @@ final class PaperBlockEntityCodec {
             Object entity=snapshot.invoke(sign);
             for(Side side:Side.values()){
                 Object wrapper=sign.getSide(side);
-                text.set(wrapper,getText.invoke(entity,side==Side.FRONT));
+                text.set(wrapper,getText.invoke(entity,side==Side.FRONT?front:back));
                 lines.set(wrapper,null);
                 originalLines.set(wrapper,null);
             }
@@ -157,7 +169,7 @@ final class PaperBlockEntityCodec {
         signSides.refresh(sign);
     }
 
-    private static String signSide(JsonObject side) {
+    private String signSide(JsonObject side) {
         JsonArray lines = side.getAsJsonArray("lines");
         if(lines.size()!=4)throw new IllegalArgumentException("Expected four sign lines");
         JsonArray messages = new JsonArray();
@@ -166,7 +178,8 @@ final class PaperBlockEntityCodec {
             JsonElement component = com.google.gson.JsonParser.parseString(text);
             if (component.isJsonNull() || component.isJsonPrimitive() && !component.getAsJsonPrimitive().isString())
                 throw new IllegalArgumentException("Invalid sign text component");
-            messages.add(text);
+            if(nativeTextComponents)messages.add(component);
+            else messages.add(text);
         }
         String color = org.bukkit.DyeColor.valueOf(side.get("color").getAsString()).name().toLowerCase(Locale.ROOT);
         return "{messages:"+messages+",color:\""+color+"\",has_glowing_text:"

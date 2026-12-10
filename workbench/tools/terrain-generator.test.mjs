@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generateTerrain, terrainBlocks, terrainKinds, terrainMaterials, terrainPreviewPpm, terrainSolid } from './terrain-generator.mjs';
 
+test('flat terrain brushes apply in order, keep untouched land and feed the same exported blocks',()=>{
+ const options={kind:'custom',flat_base:true,width:96,depth:96,seed:7};
+ const initial=generateTerrain(options);
+ assert.equal(initial.counts.lo,initial.counts.hi);
+ const strokes=[
+  {kind:'raise',points:[[20,10],[20,42]],radius:12,feather:6,amount:18},
+  {kind:'level',shape:'polygon',points:[[18,24],[24,24],[24,35],[18,35]],height:80},
+  {kind:'material',shape:'polygon',points:[[18,24],[24,24],[24,35],[18,35]],material:'andesite',min_y:80},
+ ];
+ const painted=generateTerrain({...options,strokes}),i=28*96+20;
+ assert.equal(painted.ground[i],80);
+ assert.equal(terrainMaterials[painted.surface[i]],'andesite');
+ assert.equal(painted.ground[94*96+93],initial.counts.lo);
+ const blocks=[...terrainBlocks(painted,{minX:20,maxX:20,minZ:28,maxZ:28,bottomY:50,vegetation:false})];
+ assert.deepEqual(blocks.at(-1),{x:20,y:80,z:28,state:'minecraft:andesite'});
+ const smoothed=generateTerrain({...options,strokes:[...strokes,{kind:'smooth',points:[[18,23]],radius:3,strength:1}]});
+ assert.notEqual(smoothed.elevation[23*96+18],painted.elevation[23*96+18]);
+});
+
 test('automatic terrain selection reaches every preset and preserves the intended water and tree placement', () => {
  const kinds = new Set();
  for (let seed = 0; seed < 64; seed++) {

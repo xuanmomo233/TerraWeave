@@ -20,21 +20,40 @@ https://github.com/xuanmomo233/TerraWeave.git
 
 ## 下载
 
-当前桌面版本 [v1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.2.1)。查看 [Codex 插件更新和操作步骤](docs/releases/v1.2.1.md)及[工坊功能和插件清单](docs/releases/v1.2.0.md)。
+当前桌面版本 [v1.3.0](https://github.com/xuanmomo233/TerraWeave/releases/tag/v1.3.0)。查看[本版更新与升级说明](docs/releases/v1.3.0.md)。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
-| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
-| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/TerraWeave-1.2.1-workbench-plugins.zip) | 解压后按需安装各个 `.twplugin.json`。模组适配位于 `mods/` |
-| [Codex 插件 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.1/codex-workbench.twplugin.json) | 在「工具 → 插件 → 从文件安装或更新」选择该文件 |
-| [现代 Java 服务端写入桥接 1.6.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.6.0/TerraWeave.jar) | Spigot、CraftBukkit、Paper、Purpur、Mohist 和 Folia 共用。安装到目标服的 `plugins/` 后重启，已验收构建见下表 |
-| [1.12.2 桥接 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
+| [Windows x64 便携开发包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-windows-x64-portable.zip) | 完整解压后双击第一层的 `织境工坊.exe` |
+| [Windows x64 双语安装包](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-windows-x64-setup.exe) | 安装向导支持简体中文、English 和自选目录 |
+| [工坊插件合集](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/TerraWeave-1.3.0-workbench-plugins.zip) | 解压后按需安装。功能插件位于第一层，26 个模组预览适配位于 `mods/` |
+| [现代 Java 服务端写入桥接 1.7.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave.jar) | 安装到目标服的 `plugins/` 后重启。适用核心和版本见[实服兼容矩阵](workbench/SDK.md#当前源码的实服兼容矩阵) |
+| [1.12.2 桥接 1.0.1](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.7.0/TerraWeave-1.12.2.jar) | 安装在 Bukkit 兼容的 1.12.2 服务端，应用、撤销和重做原版方块方案 |
 | [ArcartX 附属 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.2.0/TerraWeaveArcartX.jar) | 配合服务端 ArcartX 部署、撤销静态模型摆件 |
 
-v1.1.1 补齐 Every Compat 的吊扇、单双箱与营火和火把粒子预览，并修复多个联动模块的注册名和材质读取。
+## 插件一览
 
-v1.1.0 支持将 WorldEdit 和 Litematica 模板导入草稿，保留盔甲架姿势与装备、箱内物品和告示牌文字。三维预览扩展了 FramedBlocks 的伪装几何、Every Compat 的跨模组木材，以及 Supplementaries 的装饰与动画。从「渲染设置 → 打开模组文件夹」放入自己的模组和依赖 JAR，再点「扫描并加载模组」。发行包不附带这些 JAR。
+在「工具 → 插件 → 从文件安装或更新」选择下表的单独下载文件，或选择合集里多个 `.twplugin.json`，安装后点「启用」。桌面包的 `plugins/` 也提供七个功能与示例插件的安装文件。
+
+| 工坊插件 | 能做什么 | 从哪里开始 |
+| --- | --- | --- |
+| [Codex 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/codex-workbench.twplugin.json) | 用本机 Codex 登录操作工坊，继续历史会话，查看工具活动、后台运行和未读结果。 | 点「使用」打开 Codex 面板。可在「布局」调整面板位置。 |
+| [AI 聊天 · Agent 1.13.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/ai-chat.twplugin.json) | 连接 GPT、Gemini、Claude、DeepSeek、通义千问、智谱、Kimi、OpenRouter、Ollama 或自定义服务。支持参考图、全局会话和工坊工具。 | 点「设置」填写模型连接，再点「使用」。在面板里选「Agent」操作工程。 |
+| [建造设计 1.1.2](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/build-design.twplugin.json) | 按建筑占地选址，采样地形，核对草稿的结构、通行和接驳。附建造规则与参考。 | 选中规划或草稿后请 AI 选址或验收。也可在「AI 聊天 · Agent」里选相应工作流。 |
+| [地形设计 1.1.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/terrain-design.twplugin.json) | 从平地或预设起稿，用笔划塑形、找平、平滑、涂材质和配置植被。按修订生成俯视预览，并导出可导入草稿的地形片段。 | 请 AI 通过 MCP 创建设计、反复预览，再把选中的片段导入对应规划的草稿。 |
+| [建筑模板导入 1.2.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/building-templates.twplugin.json) | 导入 WorldEdit 的 `.schematic`、`.schem` 和 Litematica 的 `.litematic`，保留支持的盔甲架、箱内物品和告示牌数据。 | 打开目标草稿，给 AI 模板文件路径和摆放原点，或使用草稿属性里的导入入口。 |
+| [Blockbench 模型库 1.2.1](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/model-library.twplugin.json) | 导入 `.bbmodel`，预览动画并管理摆件。在三维视口移动、旋转、缩放，并可导出 ArcartX 静态摆件。 | 从「文件 → 模型库」导入，再在视口用「选择」工具编辑摆件。 |
+| [布局导入示例 1.0.0](https://github.com/xuanmomo233/TerraWeave/releases/download/v1.3.0/layout-example.twplugin.json) | 示例插件，注册 `.twlayout` 方块布局格式和用于查询格式的 MCP 工具。 | 给开发者参考。启用后请 AI 查看格式，再将布局文件导入草稿。 |
+
+**模组服地图预览** 按需从合集的 `mods/` 安装对应适配，再把自己的模组和依赖 JAR 放入工坊模组目录。安装了 Every Compat 时，原模组方块和联动方块使用各自对应的适配。查阅[已验证的模组及具体渲染内容](#已验证的模组预览)。
+
+| 适配范围 | 可独立安装的插件 |
+| --- | --- |
+| 特殊外观与联动 | Supplementaries、FramedBlocks、Every Compat、Rechiseled、Rechiseled: Create |
+| 建筑、家具与装饰 | Architects Palette、Beautify!、Create、Create Deco、Decorative Blocks、Doday、Doomsday Decoration、Farmer’s Delight、Handcrafted、Refurbished Furniture、Twigs |
+| Macaw’s 系列 | Bridges、Doors、Fences and Walls、Furniture、Lights and Lamps、Paths and Pavings、Roofs、Stairs、Trapdoors、Windows，各有独立适配 |
+
+材质包、光影、二维规划和基础三维由工坊提供。需要把施工方案写进游戏世界时，使用下载表里的服务端桥接和 `world_writer`。
 
 ## 许可证与合作
 
@@ -115,7 +134,7 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 - `drafts/`、`history/`、`captures/`：设计草稿、实际世界修改记录、保存的预览图。
 - `test-server/`：Paper 1.20.1 测试服。Java 1.20.1 客户端连接 `127.0.0.1:25573`。
 
-离线读取器支持 [1.20.1 至 26.3 的 23 个 Java 正式版](workbench/minecraft-version.js)的 Anvil 区块，支持 GZIP、Deflate、无压缩、LZ4 和外置区块。26.3 存档中的紧凑方块调色板会按该版本的默认方块状态解码。实景验收覆盖现有 1.20.1 地图、26.2 出图样例和 26.3 正式版生成的世界。开发工程可通过 `TERRAWEAVE_STATE` 指向独立工程目录。移动程序时保留 `tools` 和 `assets`，并更新本机的 MCP 路径。
+当前源码的离线读取器支持 [1.20.1 至 26.4 的 24 个 Java 正式版](workbench/minecraft-version.js)的 Anvil 区块，支持 GZIP、Deflate、无压缩、LZ4 和外置区块。26.3 和 26.4 的紧凑方块调色板各自使用对应版本的官方方块默认值。开发工程可通过 `TERRAWEAVE_STATE` 指向独立工程目录。移动程序时保留 `tools` 和 `assets`，并更新本机的 MCP 路径。
 
 也可只读导入 Java 1.12.2 服务器存档。在「文件 → 世界存档来源」选择世界目录或仅含 `.mca` 的目录，选择主世界、下界或末地。工坊把旧版原版方块 ID 与元数据映射为现有模型，用于 Y 0 至 255 的地图和三维预览。旧版模组的自定义数字 ID 会标为未映射。预览使用工坊的现代原版资源，依赖邻块推导的旧版外形可能与游戏中有差异。需要写回服务器时可另装独立桥接。
 
@@ -182,13 +201,13 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 工具菜单的「整理未引用缓存」立即执行回收。已保存图片和世界修改历史是工程资产，按实际操作保存。
 
-## 插件
+## 插件管理
 
 打开「工具 → 插件 → 从文件安装或更新」，可一次选择多个 `.twplugin.json`。按名称或 ID 搜索并筛选状态后，可勾选多个插件一起启停。插件在工坊中安装一次即可供所有工程使用。新安装的插件默认停用，升级保留启用状态。
 
 工坊的共享插件库位于主数据目录的 `plugins/`。首次升级时会合并原工程和已登记工程的安装记录，同一插件保留较高版本，任一工程曾启用的插件会保持启用。AI 模型配置与会话由所有工程共用，模型摆放和草稿保存在各自工程中。工程备份和恢复只处理工程数据。
 
-参阅[完整插件表](docs/releases/v1.2.0.md#插件清单)，内列 6 个功能与示例插件和 26 个独立模组适配的功能、依赖和使用入口。材质包和光影从「视图 → 渲染设置」管理。「顺地势城墙」已退出官方插件清单，历史城墙草稿可继续打开和编辑。
+安装包、单独下载文件和使用入口见[插件一览](#插件一览)。历史城墙草稿可继续打开和编辑。
 
 停用或卸载模型库会收起管理入口，已摆放的模型继续出现在场景和截图里。停用或卸载模板导入后，已经导入的方块、容器内容、告示牌文字和盔甲架留在对应草稿里。
 
@@ -207,6 +226,8 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 聊天面板顶部的「＋」新建会话，点击旁边的会话名称可搜索、切换、重命名或删除会话。所有工程共用一份会话历史，保存在工坊主数据目录的 `plugins/ai-chat-settings/sessions.sqlite`。升级时，每个旧工程的 `ai-chat.json` 中仍保存的对话会各自导入一次。切换工程后可以继续同一会话，消息标明当时的工程，工具操作当前工程。要单独备份全局聊天记录，可以在关闭工坊后复制该数据库。
 
 内置 Agent 会从当前工程的 MCP 工具清单发现已启用的插件工具。启用「建筑模板导入」后，可以提供模板的本地路径、目标草稿和世界坐标，让 Agent 将模板导入草稿。插件停用后，其工具会从 Agent 的工具清单消失。
+
+启用「地形设计」插件后，AI 可以从平坦底图或种子预设开始，用笔划塑形、铺材质、控制植被，并布置河道和湖泊。地形方案按工程和修订保存，AI 可取样、预览并把选定地块导入规划所属的草稿。 [地形设计工具用法](workbench/SDK.md#自动生成地形)
 
 ### Codex 面板
 
@@ -297,6 +318,8 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 | 纯 Forge / Fabric | 第三方桥接接口 | 由对应服务端实现方案写入和撤销 |
 
 现代桥接的 `TERRAWEAVE_WRITE_BRIDGE` 指向 `plugins/TerraWeave`，旧版桥接指向 `plugins/TerraWeaveLegacy`。在 Folia 上，通过 `world_writer` 提交工坊导出的方案。带模板细节的目标服应在心跳中报告 `region_threaded: true` 和 `template_details: 1`。施工使用已生成的区块，方块写入关闭物理更新。[安装、能力检查和验收范围](workbench/SDK.md#安装-terraweave-插件)
+
+现代桥接 **1.7.0** 增加了 26.4 方案和新版 Folia 的区块保存适配。可在 `workbench` 用 PowerShell 7 运行 `./tools/build-server.ps1` 生成桥接 JAR。[实服兼容矩阵](workbench/SDK.md#当前源码的实服兼容矩阵)
 
 Minecraft 1.12.2 有独立的 `TerraWeave-1.12.2.jar`，支持普通原版方块的写入、撤销和重做。使用 `workbench/tools/build-server-legacy.ps1` 构建，并将写入 MCP 指向目标服的 `plugins/TerraWeaveLegacy`。[1.12.2 桥接安装指南](workbench/SDK.md#安装-1122-桥接)
 

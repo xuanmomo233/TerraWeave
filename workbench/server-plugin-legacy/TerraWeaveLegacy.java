@@ -3,6 +3,7 @@ package terraweave.legacy;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.plugin.java.JavaPlugin;
+import java.lang.reflect.Method;
 
 public final class TerraWeaveLegacy extends JavaPlugin {
     private LegacyBridge bridge;
@@ -16,6 +17,8 @@ public final class TerraWeaveLegacy extends JavaPlugin {
         World world = configured.isEmpty() ? getServer().getWorlds().get(0) : getServer().getWorld(configured);
         if (world == null) throw new IllegalArgumentException("Unknown Bukkit world: " + configured);
         try {
+            Object level=world.getClass().getMethod("getHandle").invoke(world);
+            Method flush=level.getClass().getMethod("flushSave");
             LegacyStates states = new LegacyStates(getResource("legacy-states.json"));
             bridge = new LegacyBridge(getDataFolder().toPath(), new LegacyBridge.WorldAccess() {
                 @Override public String name() { return world.getName(); }
@@ -29,7 +32,11 @@ public final class TerraWeaveLegacy extends JavaPlugin {
                 @Override public boolean write(int x, int y, int z, int raw) {
                     return world.getBlockAt(x, y, z).setTypeIdAndData(raw >> 4, (byte) (raw & 15), false);
                 }
-                @Override public void save() { world.save(); }
+                @Override public void save() {
+                    world.save();
+                    try { flush.invoke(level); }
+                    catch(ReflectiveOperationException error) { throw new IllegalStateException("Unable to flush world chunks",error); }
+                }
             }, states);
             bridge.heartbeat();
         } catch (Exception error) { throw new IllegalStateException("Unable to start the 1.12.2 bridge", error); }

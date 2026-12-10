@@ -17,8 +17,10 @@ final class FoliaRegions {
     interface Work<T> { void run(List<T> values, boolean generated) throws Exception; }
     private final Plugin plugin;
     private final World world;
+    private final Object level;
     private final Object holders;
     private final Method lookup, save, flush;
+    private final boolean moonrise;
 
     static boolean available() {
         try { Class.forName("io.papermc.paper.threadedregions.RegionizedServer"); return true; }
@@ -28,12 +30,21 @@ final class FoliaRegions {
     FoliaRegions(Plugin plugin, World world) throws ReflectiveOperationException {
         this.plugin = plugin;
         this.world = world;
-        Object handle = world.getClass().getMethod("getHandle").invoke(world);
-        Object scheduler = handle.getClass().getField("chunkTaskScheduler").get(handle);
+        level = world.getClass().getMethod("getHandle").invoke(world);
+        Method schedulerGetter=BridgePlatform.method(level.getClass(),"moonrise$getChunkTaskScheduler");
+        moonrise=schedulerGetter!=null;
+        Object scheduler=moonrise?schedulerGetter.invoke(level):level.getClass().getField("chunkTaskScheduler").get(level);
         holders = scheduler.getClass().getField("chunkHolderManager").get(scheduler);
         lookup = holders.getClass().getMethod("getChunkHolder", int.class, int.class);
-        save = lookup.getReturnType().getMethod("save", boolean.class, boolean.class);
-        flush = Class.forName("io.papermc.paper.chunk.system.io.RegionFileIOThread").getMethod("flush");
+        Class<?> holder=lookup.getReturnType();
+        Method twoArguments=BridgePlatform.method(holder,"save",boolean.class,boolean.class);
+        save=twoArguments!=null?twoArguments:holder.getMethod("save",boolean.class);
+        if(moonrise){
+            flush=Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO")
+                .getMethod("flush",level.getClass());
+        }else{
+            flush=Class.forName("io.papermc.paper.chunk.system.io.RegionFileIOThread").getMethod("flush");
+        }
     }
 
     void heartbeat(Runnable task) {
@@ -58,7 +69,11 @@ final class FoliaRegions {
                 try {
                     if (!plugin.isEnabled()) throw new IllegalStateException("Bridge disabled");
                     work.run(entry.getValue(), true);
-                    if (persist) save.invoke(lookup.invoke(holders, chunk.x, chunk.z), false, false);
+                    if (persist) {
+                        Object holder=lookup.invoke(holders,chunk.x,chunk.z);
+                        if(save.getParameterCount()==1)save.invoke(holder,false);
+                        else save.invoke(holder,false,false);
+                    }
                     finished.complete(null);
                 } catch (Throwable failure) { finished.completeExceptionally(failure); }
             });
@@ -68,6 +83,9 @@ final class FoliaRegions {
                 throw failed;
             }
         }
-        if (persist) flush.invoke(null);
+        if (persist) {
+            if(moonrise)flush.invoke(null,level);
+            else flush.invoke(null);
+        }
     }
 }
