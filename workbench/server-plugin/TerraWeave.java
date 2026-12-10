@@ -78,7 +78,7 @@ public final class TerraWeave extends JavaPlugin {
         r.addProperty("region_threaded", regions != null);
         r.addProperty("sign_payload", platform.hasAdventureSigns() || entityCodec != null && entityCodec.supportsSigns() ? 1 : 0);
         r.addProperty("block_entity_payload", entityCodec == null ? 0 : 1);
-        r.addProperty("template_details", regions == null && entityCodec != null && platform.supportsTemplateSign()
+        r.addProperty("template_details", entityCodec != null && platform.supportsTemplateSign()
             && (platform.hasAdventureSigns() || entityCodec.supportsSigns()) && platform.supportsTemplateItem() ? 1 : 0);
         r.addProperty("at_ms", System.currentTimeMillis()); r.addProperty("server_root", getServer().getWorldContainer().getAbsolutePath());
         return r;
@@ -213,7 +213,7 @@ public final class TerraWeave extends JavaPlugin {
         }
         if(!Set.of("apply_blocks","fill","status","normalize").contains(action))
             throw new IllegalArgumentException("Unsupported Folia operation: "+action);
-        if(q.has("physics")&&q.get("physics").getAsBoolean() || q.has("armor_stands")&&q.getAsJsonArray("armor_stands").size()>0)
+        if(q.has("physics")&&q.get("physics").getAsBoolean())
             throw new IllegalArgumentException("Folia bridge supports block writes without physics");
         return executeLocal(q,id,digest);
     }
@@ -284,6 +284,7 @@ public final class TerraWeave extends JavaPlugin {
         boolean physics = q.has("physics") && q.get("physics").getAsBoolean();
         boolean journal = q.has("durable") && q.get("durable").getAsBoolean();
         if (journal && physics) throw new IllegalArgumentException("Durable writes require physics=false");
+        List<StandEdit> stands = readStandEdits(q,journal);
         JsonObject intent;
         if (journal && Files.exists(intentFile)) {
             intent = JsonParser.parseString(Files.readString(intentFile, StandardCharsets.UTF_8)).getAsJsonObject();
@@ -351,19 +352,7 @@ public final class TerraWeave extends JavaPlugin {
             intent.addProperty("undoable",counts.undoable);
             intent.add("changes",planned);
             intent.add("conflicts",conflicts);
-            if(q.has("armor_stands")) {
-                if(!journal)throw new IllegalArgumentException("Armor stand placement requires durable writes");
-                JsonArray stands=q.getAsJsonArray("armor_stands");
-                if(stands.size()>4096)throw new IllegalArgumentException("Too many armor stands");
-                Set<String> keys=new HashSet<>();
-                for(JsonElement item:stands) {
-                    JsonObject edit=item.getAsJsonObject();
-                    String key=edit.get("stand_id").getAsString();
-                    if(!key.matches("[a-f0-9]{32}")||!keys.add(key))throw new IllegalArgumentException("Invalid armor stand ID");
-                    readStand(edit.get("before_stand"));readStand(edit.get("after_stand"));
-                }
-                intent.add("armor_stands",stands);
-            }
+            if(q.has("armor_stands")) intent.add("armor_stands",q.getAsJsonArray("armor_stands"));
             if (journal) atomic(intentFile,intent);
         }
 
@@ -409,9 +398,16 @@ public final class TerraWeave extends JavaPlugin {
         if(regions==null)commit.run(changes,true);
         else regions.visit(changes,e->FoliaRegions.Chunk.at(e.getAsJsonObject().get("x").getAsInt(),e.getAsJsonObject().get("z").getAsInt()),commit,true);
         JsonArray appliedStands=new JsonArray();
-        if(intent.has("armor_stands"))for(JsonElement item:intent.getAsJsonArray("armor_stands")){
-            JsonObject edit=item.getAsJsonObject();
-            if(applyStand(edit,conflicts))appliedStands.add(edit);
+        if(!stands.isEmpty()){
+            Set<String> checkedRemovals=new HashSet<>();
+            if(intent.has("checked_stand_removals"))
+                for(JsonElement key:intent.getAsJsonArray("checked_stand_removals"))checkedRemovals.add(key.getAsString());
+            FoliaRegions.Work<StandEdit> commitStands=(group,generated)->{
+                for(StandEdit edit:group)
+                    if(applyStand(edit,generated,conflicts,checkedRemovals,intent,intentFile))appliedStands.add(edit.payload);
+            };
+            if(regions==null)commitStands.run(stands,true);
+            else regions.visit(stands,StandEdit::chunk,commitStands,true);
         }
         if(regions==null)world.save();
         JsonObject result=identity();
@@ -425,7 +421,37 @@ public final class TerraWeave extends JavaPlugin {
 
     private record StandData(Location location, boolean small, boolean arms, boolean base, boolean visible,
                              boolean marker, boolean gravity, Map<String,EulerAngle> pose, Map<EquipmentSlot,ItemStack> items) {}
+    private record StandEdit(JsonObject payload, String id, StandData before, StandData after) {
+        Location anchor() { return (after==null?before:after).location; }
+        FoliaRegions.Chunk chunk() { return FoliaRegions.Chunk.at(anchor().getBlockX(),anchor().getBlockZ()); }
+    }
+
+    private List<StandEdit> readStandEdits(JsonObject q, boolean journal) throws Exception {
+        if(!q.has("armor_stands")) return List.of();
+        if(!journal) throw new IllegalArgumentException("Armor stand placement requires durable writes");
+        JsonArray input=q.getAsJsonArray("armor_stands");
+        if(input.size()>4096) throw new IllegalArgumentException("Too many armor stands");
+        List<StandEdit> edits=new ArrayList<>();
+        Set<String> keys=new HashSet<>();
+        for(JsonElement item:input){
+            JsonObject edit=item.getAsJsonObject();
+            String key=edit.get("stand_id").getAsString();
+            if(!key.matches("[a-f0-9]{32}")||!keys.add(key)) throw new IllegalArgumentException("Invalid armor stand ID");
+            StandData before=readStand(edit.get("before_stand")),after=readStand(edit.get("after_stand"));
+            if(before==null&&after==null) continue;
+            if(regions!=null&&before!=null&&after!=null&&before.location.distanceSquared(after.location)>1e-6)
+                throw new IllegalArgumentException("Folia armor stand relocation requires separate placement and removal IDs");
+            edits.add(new StandEdit(edit,key,before,after));
+        }
+        return edits;
+    }
     private static final String[] STAND_PARTS={"Head","Body","LeftArm","RightArm","LeftLeg","RightLeg"};
+    private static final Map<String,EulerAngle> DEFAULT_POSE=Map.of(
+        "Head",EulerAngle.ZERO,"Body",EulerAngle.ZERO,
+        "LeftArm",new EulerAngle(Math.toRadians(-10),0,Math.toRadians(-10)),
+        "RightArm",new EulerAngle(Math.toRadians(-15),0,Math.toRadians(10)),
+        "LeftLeg",new EulerAngle(Math.toRadians(-1),0,Math.toRadians(-1)),
+        "RightLeg",new EulerAngle(Math.toRadians(1),0,Math.toRadians(1)));
     private static final Map<String,EquipmentSlot> STAND_SLOTS=Map.of("mainhand",EquipmentSlot.HAND,"offhand",EquipmentSlot.OFF_HAND,
         "head",EquipmentSlot.HEAD,"chest",EquipmentSlot.CHEST,"legs",EquipmentSlot.LEGS,"feet",EquipmentSlot.FEET);
     private static double component(JsonArray array,int index) {
@@ -462,12 +488,13 @@ public final class TerraWeave extends JavaPlugin {
         if(stand==null||data==null)return stand==null&&data==null;
         Location at=stand.getLocation();
         if(at.distanceSquared(data.location)>1e-6||!sameAngle(Math.toRadians(at.getYaw()),Math.toRadians(data.location.getYaw()))||
+            !sameAngle(Math.toRadians(at.getPitch()),Math.toRadians(data.location.getPitch()))||
             stand.isSmall()!=data.small||stand.hasArms()!=data.arms||stand.hasBasePlate()!=data.base||
             stand.isVisible()!=data.visible||stand.isMarker()!=data.marker||stand.hasGravity()!=data.gravity)return false;
         var angles=Map.of("Head",stand.getHeadPose(),"Body",stand.getBodyPose(),"LeftArm",stand.getLeftArmPose(),
             "RightArm",stand.getRightArmPose(),"LeftLeg",stand.getLeftLegPose(),"RightLeg",stand.getRightLegPose());
-        for(var entry:data.pose.entrySet()){
-            EulerAngle a=angles.get(entry.getKey()),b=entry.getValue();
+        for(String part:STAND_PARTS){
+            EulerAngle a=angles.get(part),b=data.pose.getOrDefault(part,DEFAULT_POSE.get(part));
             if(!sameAngle(a.getX(),b.getX())||!sameAngle(a.getY(),b.getY())||!sameAngle(a.getZ(),b.getZ()))return false;
         }
         for(EquipmentSlot slot:STAND_SLOTS.values()){
@@ -477,37 +504,52 @@ public final class TerraWeave extends JavaPlugin {
         return true;
     }
     private void configureStand(ArmorStand stand,StandData data) {
+        stand.setRotation(data.location.getYaw(),data.location.getPitch());
         stand.setSmall(data.small);stand.setArms(data.arms);stand.setBasePlate(data.base);
         stand.setVisible(data.visible);stand.setMarker(data.marker);stand.setGravity(data.gravity);
-        stand.setHeadPose(data.pose.getOrDefault("Head",EulerAngle.ZERO));
-        stand.setBodyPose(data.pose.getOrDefault("Body",EulerAngle.ZERO));
-        stand.setLeftArmPose(data.pose.getOrDefault("LeftArm",new EulerAngle(Math.toRadians(-10),0,Math.toRadians(-10))));
-        stand.setRightArmPose(data.pose.getOrDefault("RightArm",new EulerAngle(Math.toRadians(-15),0,Math.toRadians(10))));
-        stand.setLeftLegPose(data.pose.getOrDefault("LeftLeg",new EulerAngle(Math.toRadians(-1),0,Math.toRadians(-1))));
-        stand.setRightLegPose(data.pose.getOrDefault("RightLeg",new EulerAngle(Math.toRadians(1),0,Math.toRadians(1))));
+        stand.setHeadPose(data.pose.getOrDefault("Head",DEFAULT_POSE.get("Head")));
+        stand.setBodyPose(data.pose.getOrDefault("Body",DEFAULT_POSE.get("Body")));
+        stand.setLeftArmPose(data.pose.getOrDefault("LeftArm",DEFAULT_POSE.get("LeftArm")));
+        stand.setRightArmPose(data.pose.getOrDefault("RightArm",DEFAULT_POSE.get("RightArm")));
+        stand.setLeftLegPose(data.pose.getOrDefault("LeftLeg",DEFAULT_POSE.get("LeftLeg")));
+        stand.setRightLegPose(data.pose.getOrDefault("RightLeg",DEFAULT_POSE.get("RightLeg")));
         for(EquipmentSlot slot:STAND_SLOTS.values())stand.getEquipment().setItem(slot,data.items.get(slot));
     }
-    private boolean applyStand(JsonObject edit,JsonArray conflicts) throws Exception {
-        StandData before=readStand(edit.get("before_stand")),after=readStand(edit.get("after_stand"));
-        StandData target=after==null?before:after;
-        if(target==null)return false;
-        Location at=target.location;
+    private boolean applyStand(StandEdit edit,boolean generated,JsonArray conflicts,Set<String> checkedRemovals,
+                               JsonObject intent,Path intentFile) throws Exception {
+        StandData before=edit.before,after=edit.after;
+        Location at=edit.anchor();
         int cx=at.getBlockX()>>4,cz=at.getBlockZ()>>4;
-        if(!world.isChunkGenerated(cx,cz)){
+        if(!generated||!world.isChunkGenerated(cx,cz)){
             conflicts.add(conflict(at.getBlockX(),at.getBlockY(),at.getBlockZ(),"unknown_chunk","armor_stand"));
             return false;
         }
-        world.getChunkAt(cx,cz).getEntities();
+        var local=world.getChunkAt(cx,cz).getEntities();
         NamespacedKey tag=new NamespacedKey(this,"template_stand");
-        String id=edit.get("stand_id").getAsString();
-        ArmorStand existing=world.getEntitiesByClass(ArmorStand.class).stream()
+        String id=edit.id;
+        var candidates=regions==null?world.getEntitiesByClass(ArmorStand.class).stream()
+                :Arrays.stream(local).filter(ArmorStand.class::isInstance).map(ArmorStand.class::cast);
+        ArmorStand existing=candidates
             .filter(e->id.equals(e.getPersistentDataContainer().get(tag,PersistentDataType.STRING))).findFirst().orElse(null);
+        if(regions!=null&&existing==null&&before!=null){
+            // A stand missing from its anchor chunk may have been moved. Only
+            // acknowledge a missing removal after this request checked the stand.
+            if(after==null&&checkedRemovals.contains(id))return true;
+            conflicts.add(conflict(at.getBlockX(),at.getBlockY(),at.getBlockZ(),"missing_or_moved_armor_stand",id));
+            return false;
+        }
         if(standMatches(existing,after))return true;
         if(!standMatches(existing,before)){
             conflicts.add(conflict(at.getBlockX(),at.getBlockY(),at.getBlockZ(),"changed_armor_stand",id));
             return false;
         }
-        if(after==null)existing.remove();
+        if(after==null){
+            if(regions!=null&&checkedRemovals.add(id)){
+                intent.add("checked_stand_removals",gson.toJsonTree(checkedRemovals));
+                atomic(intentFile,intent);
+            }
+            existing.remove();
+        }
         else if(existing==null)world.spawn(at,ArmorStand.class,stand->{
             configureStand(stand,after);
             stand.getPersistentDataContainer().set(tag,PersistentDataType.STRING,id);

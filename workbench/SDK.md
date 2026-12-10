@@ -46,7 +46,7 @@ Supplementaries 的静态预览也覆盖风箱、泡泡、加农炮、末影人�
 
 ### 安装 TerraWeave 插件
 
-1. 停止目标服，在 `plugins` 中用新版 `TerraWeave.jar` 替换旧 JAR，保留已有的 `plugins/TerraWeave` 数据目录。不同核心共用同一安装包。[下载现代写入桥接 1.5.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.5.0/TerraWeave.jar)
+1. 停止目标服，在 `plugins` 中用新版 `TerraWeave.jar` 替换旧 JAR，保留已有的 `plugins/TerraWeave` 数据目录。不同核心共用同一安装包。[下载现代写入桥接 1.6.0](https://github.com/xuanmomo233/TerraWeave/releases/download/plugin-v1.6.0/TerraWeave.jar)
 2. 启动目标服。确认服务端日志显示 `Persistent map workbench ready`，且 `plugins/TerraWeave/heartbeat.json` 持续更新。插件绑定服务端启动时的第一个已加载世界，心跳文件中的 `world`、`world_uuid` 和 `minecraft` 可用于核对目标。
 3. 用织境工坊打开目标服的存档或其副本。副本应保留世界身份文件。新版 Paper 的主世界身份在 `dimensions/minecraft/overworld/data/paper/metadata.dat`，旧版使用 `uid.dat`。已有工程曾按 `local-` 标识记录规划时，工坊会从该工程关联的存档读取 Paper UUID，导出时填入方案。导出方案的世界 UUID 和游戏版本须与目标服匹配，目标坐标须位于已生成的区块内。
 
@@ -58,7 +58,9 @@ Minecraft 1.20.1 实服验收覆盖 Paper 196、Purpur 2062、Mohist 1003、Spig
 
 Folia 按区块分派到所属区域线程，在写入前保存整批意图，再次比对每个目标的方块与 NBT，刷盘后返回回执。实服测试在三个相距数百格的位置写入，读取磁盘区块确认结果，重启后撤销并重做。随后修改一只箱子里的物品，验证重做保留了这份外部编辑并报告冲突。
 
-Folia 1.20.1 build 17 的适配使用该核心的区块保存接口。其他 Folia 版本须分别验收。当前提供定点读取、地表采样、普通方块及受支持方块实体的施工和恢复。物理更新、模板实体部署、整区快照和整世界保存请求尚不支持。开发者可设置 `TERRAWEAVE_TEST_SERVER_JAR` 为目标核心路径后，在已有专用测试服停止时运行 `npm run test:entities:live`。
+桥接 1.6.0 在 Folia 1.20.1 build 17 上支持包含盔甲架、箱子和告示牌的模板。在三个区块实测了模板写入、重启后的撤销与重做，并分别验证外部修改过的装备与姿势、箱内物品和告示牌文字会被保留。盔甲架按模板位置分派区域线程。同一个盔甲架编号的修改限于原位置，从模板移动到另一位置会生成新的编号。撤销时发现盔甲架离开所属区块会报告冲突。
+
+Folia 适配使用 build 17 的区块保存接口。其他 Folia 版本须分别验收。当前提供定点读取、地表采样、关闭物理更新的写入，以及受支持模板数据的恢复。整区快照和整世界保存请求尚未开放。开发者可设置 `TERRAWEAVE_TEST_SERVER_JAR` 后用已有专用测试服运行 `node tools/test-folia-templates-live.mjs`。
 
 新版在 `plugins/TerraWeave` 下建立独立的写入记录。已有的 `world_writer` 配置需把 `TERRAWEAVE_WRITE_BRIDGE` 和显式设置的 `TERRAWEAVE_WRITER_STATE` 改为下文的新路径，再在新聊天中确认 MCP 已加载。先前的操作记录可留存备查，新版从新目录读取回执。
 

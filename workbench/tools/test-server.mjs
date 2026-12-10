@@ -25,7 +25,8 @@ export async function startServer(){
  let alive=false;if(previous?.pid){try{process.kill(previous.pid,0);alive=true;}catch{}}
  if(!alive){
   const log=fs.openSync(path.join(ROOT,'process.log'),'a');
-  const child=spawn('java.exe',['-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Xms512M','-Xmx2G','-jar','paper-1.20.1-196.jar','--nogui'],{cwd:SERVER,stdio:['ignore',log,log],windowsHide:true,detached:true});
+  const jar=process.env.TERRAWEAVE_TEST_SERVER_JAR??'paper-1.20.1-196.jar';
+  const child=spawn('java.exe',['-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Xms512M','-Xmx2G','-jar',jar,'--nogui'],{cwd:SERVER,stdio:['ignore',log,log],windowsHide:true,detached:true});
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
   fs.closeSync(log);child.unref();fs.writeFileSync(path.join(ROOT,'process.json'),JSON.stringify({pid:child.pid,started:new Date().toISOString()}));
  }
