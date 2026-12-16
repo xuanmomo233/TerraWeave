@@ -199,10 +199,18 @@ function duneRise(entry, r, x, z, ripple) {
  return (1 - smooth(r)) * (mound + entry.duneHeight * slip);
 }
 
-function landformRise(entry, r, x, z, ripple, rough) {
+function landformRise(entry, r, x, z, ripple, rough, terrainProfile) {
  const { type, relief } = entry;
  if (type === 'dunes') return duneRise(entry, r, x, z, ripple);
- if (type === 'ridge') return relief * (1 - smooth(r)) * (0.83 + 0.18 * Math.cos(8 * x + 9 * z + 4 * ripple + 2 * Math.sin(5 * z)));
+ if (type === 'ridge') {
+  if(terrainProfile===1)return relief * (1 - smooth(r)) * (0.83 + 0.18 * Math.cos(8 * x + 9 * z + 4 * ripple + 2 * Math.sin(5 * z)));
+  // Follow the crest along its length. Across the ridge, merge unequal shoulders into the surrounding land.
+  const across=z-(0.09*Math.sin(x*3.8)+0.13*ripple)*(1-Math.abs(x));
+  const shoulder=across<0?1.13:0.91;
+  const core=1-smooth(Math.hypot(x,across/shoulder));
+  const crest=0.86+0.12*Math.cos(x*7+2.6*ripple)+0.08*rough;
+  return relief*blend(core,1-smooth(r),smooth((r-0.7)/0.3))*crest;
+ }
  if (type === 'tower') {
   const crown = (1 - smooth((r - 0.12) / 0.87)) ** 0.56;
   return relief * (crown * (0.93 + 0.15 * rough + 0.10 * z) + 0.19 * smooth((1 - r) / 0.25) * smooth(r / 0.70));
@@ -245,7 +253,7 @@ function paintRelief(field, step, noise) {
    const r2 = lx * lx + lz * lz;
    if (r2 >= 1) continue;
    const r = Math.sqrt(r2);
-   const rise = landformRise(entry, r, lx, lz, ripple, rough);
+   const rise = landformRise(entry, r, lx, lz, ripple, rough, field.terrainProfile);
    if (rise > high) {
     high = rise;
     dominant = entry;
@@ -264,7 +272,7 @@ function paintRelief(field, step, noise) {
  }
 }
 
-function paintStroke(field, baseElevation, a, b, radiusA, radiusB, depth, protectedCore) {
+function paintLegacyStroke(field, baseElevation, a, b, radiusA, radiusB, depth, protectedCore) {
  const { width, elevation, connectedTarget, waterY } = field;
  const dx = b[0] - a[0], dz = b[1] - a[1], distance2 = dx * dx + dz * dz;
  const maxRadius = Math.max(radiusA, radiusB);
@@ -284,6 +292,43 @@ function paintStroke(field, baseElevation, a, b, radiusA, radiusB, depth, protec
   elevation[i] = Math.min(elevation[i], bed);
   if (protectedCore && r2 <= core * core) connectedTarget[i] = 1;
  }
+}
+
+function paintValley(field, a, b, depth, source, reach) {
+ const {width,elevation,connectedTarget,riverBanks,waterY}=field;
+ const dx=b[0]-a[0],dz=b[1]-a[1],distance2=dx*dx+dz*dz;
+ const extent=Math.max(a[2],b[2])*1.22+reach;
+ const minX=Math.max(0,Math.floor(Math.min(a[0],b[0])-extent));
+ const maxX=Math.min(width-1,Math.ceil(Math.max(a[0],b[0])+extent));
+ const minZ=Math.max(0,Math.floor(Math.min(a[1],b[1])-extent));
+ const maxZ=Math.min(field.depth-1,Math.ceil(Math.max(a[1],b[1])+extent));
+ for(let z=minZ;z<=maxZ;z++)for(let x=minX;x<=maxX;x++){
+  const t=distance2?clamp(((x-a[0])*dx+(z-a[1])*dz)/distance2):0;
+  const ux=x-a[0]-t*dx,uz=z-a[1]-t*dz;
+  const side=Math.sign(dx*uz-dz*ux)*blend(a[3],b[3],t);
+  const radius=blend(a[2],b[2],t)*(1+0.22*side);
+  const distance=Math.hypot(ux,uz),bank=distance-radius;
+  if(bank>=reach)continue;
+  const i=z*width+x;
+  const shelf=radius*(0.66-0.14*side);
+  // A deep central channel rises to shallow water, then a low bank joins the valley shoulder.
+  const bottom=waterY-depth;
+  const y=distance<shelf?blend(bottom,waterY-1.6,smooth(distance/shelf)):
+   bank<0?blend(waterY-1.6,waterY,clamp((distance-shelf)/(radius-shelf))):
+   waterY+0.82*bank-(1-Math.exp(-bank/9))*4.8;
+  elevation[i]=Math.min(elevation[i],y);
+  if(bank>=0&&bank<13)riverBanks[i]=Math.max(riverBanks[i],1-bank/13);
+  if(source&&distance<=Math.min(radius*.45,2))connectedTarget[i]=1;
+ }
+}
+
+function valleyBends(curve){
+ return curve.map(([x,z,width],i)=>{
+  const before=curve[Math.max(0,i-2)],after=curve[Math.min(curve.length-1,i+2)];
+  const ax=x-before[0],az=z-before[1],bx=after[0]-x,bz=after[1]-z;
+  const turn=(ax*bz-az*bx)/(Math.hypot(ax,az)*Math.hypot(bx,bz)||1);
+  return [x,z,width,clamp(turn*2.7,-1,1)];
+ });
 }
 
 function centerline(points) {
@@ -367,6 +412,14 @@ function paintWater(field, step, noise) {
  const addSource = ([x, z]) => sources.add(Math.round(z) * width + Math.round(x));
  const span = Math.min(width, depth);
  const baseElevation = channels.length || lakes.length ? elevation.slice() : elevation;
+ const legacy=field.terrainProfile===1;
+ let reach=0;
+ if(channels.length&&!legacy){
+  field.riverBanks=new Float32Array(elevation.length);
+  let highest=waterY;
+  for(const height of baseElevation)highest=Math.max(highest,height);
+  reach=Math.max(17,Math.ceil((highest-waterY+4.8)/.82)+1);
+ }
  for (const route of channels) {
   const widths = Array.isArray(route.width) ? route.width : route.points.map(() => route.width);
   const curve = centerline(route.points.map((p, i) => [...position(p), Math.max(4, span * widths[i])]));
@@ -379,8 +432,11 @@ function paintWater(field, step, noise) {
    curve[i][0] = clamp(x + wobble * noise(x, z, 28 * step, streamSeed + 280), 0, width - 1);
    curve[i][1] = clamp(z + wobble * noise(x, z, 23 * step, streamSeed + 281), 0, depth - 1);
   }
-  for (let i = 1; i < curve.length; i++) {
-   paintStroke(field, baseElevation, curve[i - 1], curve[i], curve[i - 1][2], curve[i][2], route.depth, route.source);
+  const sections=legacy?curve:valleyBends(curve);
+  for (let i = 1; i < sections.length; i++) {
+   const a=sections[i-1],b=sections[i];
+   if(legacy)paintLegacyStroke(field,baseElevation,a,b,a[2],b[2],route.depth,route.source);
+   else paintValley(field,a,b,route.depth,route.source,reach);
   }
   if (route.source) addSource(curve[0]);
  }

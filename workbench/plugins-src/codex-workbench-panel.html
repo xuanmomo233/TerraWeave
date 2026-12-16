@@ -109,6 +109,8 @@ footer { min-width:0;padding:.38rem .55rem .57rem; }
 .composer:focus-within { border-color:color-mix(in srgb,var(--accent),var(--line) 32%); }
 .composer.dragging { border-color:var(--accent); }
 #selection { display:block;color:var(--muted);font-size:.76rem;padding:.03rem .22rem .18rem;overflow-wrap:anywhere; }
+.composer-context { display:flex;align-items:start;justify-content:space-between;gap:.35rem; }
+#workflow { flex:none;max-width:48%;font-size:.76rem;color:var(--muted);background:var(--background); }
 #attachments { display:flex;flex-wrap:wrap;gap:.24rem;margin:.13rem .15rem; }
 #attachments:empty { display:none; }
 .attachment { display:flex;align-items:center;gap:.28rem;padding:.12rem .2rem .12rem .28rem;border:1px solid var(--line);border-radius:5px;max-width:100%;font-size:.78rem; }
@@ -181,7 +183,10 @@ dialog input { width:100%;border:1px solid var(--line);border-radius:5px;backgro
  <div id="archive-banner" hidden><span>会话已归档</span><button id="restore-current" type="button">恢复会话</button></div>
  <div id="composer" class="composer">
   <div id="edit-banner" hidden><span>编辑消息后从此处开启新会话</span><button id="cancel-edit" type="button">取消</button></div>
-  <span id="selection">当前工程</span>
+  <div class="composer-context">
+   <span id="selection">当前工程</span>
+   <select id="workflow" aria-label="添加插件任务到输入框" hidden><option value="">工作流</option></select>
+  </div>
   <div id="attachments"></div>
   <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
   <textarea id="prompt" rows="4" placeholder="告诉 Codex 要做什么…" aria-label="任务"></textarea>
@@ -207,7 +212,7 @@ dialog input { width:100%;border:1px solid var(--line);border-radius:5px;backgro
 <script>
 const $=id=>document.getElementById(id);
 let serial=0,visible=true,revision,state={},busy=false,stopped=false,disposed=false,epoch=0;
-let browsing=false,allThreads=false,runningOnly=false,files=[],modelKey='',historyTimer,historyRequest=0;
+let browsing=false,allThreads=false,runningOnly=false,files=[],modelKey='',workflowKey='',historyTimer,historyRequest=0;
 let editing=null,menuAnchor=null,dialogIntent=null;
 const pending=new Map(),painted=new Map(),sessionRows=new Map(),composers=new Map(),reading=new Set();
 const efforts={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'};
@@ -215,7 +220,8 @@ const tools={
  get_working_context:'读取工程',world_map_info:'读取地图',planning_state:'读取规划',inspect_plan:'检查规划',save_plan:'保存规划',
  create_draft:'创建草稿',edit_draft:'编辑草稿',preview_draft:'预览草稿',inspect_draft:'检查草稿',
  save_model_placement:'摆放模型',import_building_template:'导入建筑模板',review_draft:'验收草稿',
- recommend_build_sites:'检查候选占地',read_build_design_guide:'读取建造指南',export_arcartx_decorations:'导出 ArcartX 摆件',web_search:'搜索网页',
+ recommend_build_sites:'检查候选占地',sample_world_surface:'采样地表',review_draft_junctions:'验收构件接缝',
+ read_build_design_guide:'读取建造指南',export_arcartx_decorations:'导出 ArcartX 摆件',web_search:'搜索网页',
 };
 const fields={revision:'修订',draft_revision:'草稿修订',name:'名称',title:'标题',label:'名称',
  type:'类型',plan_id:'规划 ID',draft_id:'草稿 ID',selected_id:'当前选择',changed:'改动',
@@ -259,6 +265,7 @@ function updateControls(){
  $('reconnect').disabled=busy||active||state.hasRunning;
  $('model').disabled=busy||active||!state.models?.length;
  $('effort').disabled=$('model').disabled;
+ $('workflow').disabled=busy||active;
  $('attach').disabled=busy||active||!auth||!!editing||selectedModel()?.image===false;
  $('thread-menu').hidden=!state.thread||browsing;
  $('thread-menu').disabled=busy;
@@ -273,6 +280,21 @@ function updateControls(){
  $('send').setAttribute('aria-label',active?'补充':editing?'编辑并开启新会话':'发送');
  $('send').dataset.steer=String(active);
  $('stop').hidden=!active;$('stop').disabled=busy||stopped||state.stopping;
+}
+function paintWorkflows(){
+ const workflows=state.agentWorkflows??[],key=JSON.stringify(workflows);
+ if(key===workflowKey)return;
+ workflowKey=key;
+ const groups=new Map();
+ for(const {id,pluginTitle,title} of workflows){
+  if(!groups.has(pluginTitle)){
+   const group=document.createElement('optgroup');
+   group.label=pluginTitle;groups.set(pluginTitle,group);
+  }
+  groups.get(pluginTitle).append(new Option(title,id));
+ }
+ $('workflow').replaceChildren(new Option('工作流',''),...groups.values());
+ $('workflow').hidden=!workflows.length;
 }
 function paintModels(){
  const model=selectedModel(),key=JSON.stringify([state.models,state.model,state.settings]);
@@ -694,7 +716,7 @@ function render(next){
   state.account?'已连接本机 Codex':state.ready?(state.requiresAuth?'请在本机 Codex 登录':'已连接本机 Codex'):
    state.error?'Codex 未连接':'正在连接本机 Codex…';
  $('feedback').textContent=state.error||state.notice||(state.working?'正在执行':'');
- paintSessions();paintModels();
+ paintSessions();paintModels();paintWorkflows();
  if(!next.unchanged)paintHistory();
  updateControls();
  readVisibleThread();
@@ -784,6 +806,16 @@ $('earlier').onclick=()=>action(async()=>{
 });
 $('model').onchange=()=>action(async()=>render(await rpc({action:'configure',model:$('model').value||null})));
 $('effort').onchange=()=>action(async()=>render(await rpc({action:'configure',model:$('model').value||null,effort:$('effort').value||null})));
+$('workflow').onchange=()=>{
+ const control=$('workflow'),workflow=state.agentWorkflows?.find(({id})=>id===control.value);
+ control.value='';
+ if(!workflow)return;
+ const prompt=$('prompt');
+ const request='请使用「'+workflow.pluginTitle+'」插件完成'+workflow.title+'。';
+ prompt.value=prompt.value.trim()?prompt.value.trimEnd()+'\n'+request:request;
+ prompt.focus();
+ updateControls();
+};
 $('attach').onclick=()=>$('file').click();
 $('file').onchange=()=>{addFiles([...$('file').files]);$('file').value='';};
 $('prompt').onpaste=event=>{const incoming=[...event.clipboardData.files];if(incoming.length&&!$('attach').disabled){event.preventDefault();addFiles(incoming);}};

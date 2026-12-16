@@ -74,11 +74,11 @@ export function collectCaptives(chunk,result){
 }
 
 export function readWorldVisuals(index,positions){
- if(!index.region_directory)throw Error('请先关联存档');
+ if(!index.region_directory&&!index.terrain)throw Error('请先关联存档');
  if(!Array.isArray(positions)||positions.length>256||positions.some(p=>!numbers(p,2)||p.some(v=>!Number.isSafeInteger(v)||Math.abs(v)>1875000)))
   throw Error('盔甲架与粒子的区块请求无效');
- const directory=path.join(path.dirname(index.region_directory),'entities');
- const has_entity_data=fs.statSync(directory,{throwIfNoEntry:false})?.isDirectory()===true;
+ const directory=index.region_directory?path.join(path.dirname(index.region_directory),'entities'):null;
+ const has_entity_data=!!directory&&fs.statSync(directory,{throwIfNoEntry:false})?.isDirectory()===true;
  const entities=[],emitters=[],captives=[],errors=[],seen=new Set();
  for(const [x,z] of new Map(positions.map(p=>[p.join(','),p])).values()){
   try{if(has_entity_data)savedArmorStands(readAnvilChunk(directory,x,z)?.Entities,entities,seen);}

@@ -14,7 +14,8 @@ import {chooseRenderCapacity} from './render-capacity.js';
 import {PlanningOverlay} from './planning-overlay.js';
 import {inVoxelBounds,voxelBounds,voxelEditPosition} from './voxel-edit.js';
 import {createVoxelStroke} from './voxel-stroke.js';
-import {captureCamera,captureFrustum,paintCaptureBatch,readCapture,renderCapture} from './capture-renderer.js';
+import {captureCamera,captureFrustum,farthestSceneDepth,paintCaptureBatch,readCapture,renderCapture} from './capture-renderer.js';
+import {composePanorama,composeShadedPanorama,PanoramaViewport} from './panorama-viewport.js';
 import {createViewportAntialias} from './viewport-antialias.js';
 import {sortTransparentScene} from './transparent-sort.js';
 import {PlanningSketch,planningPoint,pointLabel} from './planning-sketch.js';
@@ -100,6 +101,7 @@ const drawnPosition=new THREE.Vector3(),drawnRotation=new THREE.Quaternion();
 const irisStreamIdleDelay=650;
 let lastCameraMove=-Infinity,sceneAntialias=false,sceneSpatialSamples=1;
 function requestDraw(){needsDraw=true;}
+const panorama=new PanoramaViewport(requestDraw);
 function resizeViewport(){
  if(viewportSuspended)return;
  const width=Math.max(1,view.clientWidth),height=Math.max(1,view.clientHeight);
@@ -108,6 +110,12 @@ function resizeViewport(){
  camera.aspect=width/height;
  camera.updateProjectionMatrix();
  requestDraw();
+}
+function updateViewportDepth(){
+ const reference=Math.max(5000,camera.position.distanceTo(controls.target)*4+1024);
+ const depth=region?.panorama&&snapshot?farthestSceneDepth(camera,region.bounds,snapshot.bounds):0;
+ const far=Math.max(reference,Math.ceil(depth/256)*256+16);
+ if(camera.far!==far){camera.far=far;camera.updateProjectionMatrix();}
 }
 scene.add(diffGroup);
 let settings={min_y:-64,max_y:319,show_selection:false,show_grid:false,show_plans:false,show_invisible:false,display_mode:'scene'};
@@ -264,7 +272,6 @@ $('scene-night-vision').onchange=event=>{
 $('scene-lighting-packs').onclick=()=>{lightingPanel.hidePopover();void openRenderSettings();};
 const api=callWorkbench;
 const macro=mountMapWorkspace({editor:ui,canvas:renderer.domElement,getRegion:()=>region,getPlanSnap,sketchChanged:refreshPlanningControls,syncConstruction,
- locateFinding:([x,y,z])=>locateCoordinate(x+.5,y,z+.5),
  planningChanged:planning=>placedModels.update(modelLibrary,planning),
  paintDraftVisibility(id,visible){
   if(region?.draft_id!==id||region.reveal_changes)return;
@@ -371,12 +378,13 @@ function cameraMode(){
 function atmosphere(){if(grid)grid.visible=settings.show_grid;if(outline)outline.visible=settings.show_selection;diffGroup.visible=settings.display_mode==='editor';requestDraw();}
 const usesIris=()=>irisPreview.ready&&!switchingProject&&(previewLighting.pack||previewLighting.low_power)&&iris.active&&settings.display_mode==='scene'&&!!snapshot&&!!region&&usesSkyClock(region.dimension);
 const sceneKey=()=>[region.snapshot_hash??region.id,region.environment_revision??(lod.enabled?lod.info?.environment_revision:undefined),geometryBuilds,lod.enabled?lod.signature:'',lod.enabled?lod.coverageKey:'',placedModels.revision,visualsRevision,iris.priorityRevision].join(':');
-const displayedCamera=()=>!usesIris()||iris.canvas.hidden?camera:iris.presented?.key===irisPreviewKey()?iris.presented.camera:null;
+const displayedCamera=()=>!usesIris()||iris.canvas.hidden?camera:
+ panorama.ready?.shaded?panorama.ready.camera:iris.presented?.key===irisPreviewKey()?iris.presented.camera:null;
 function sceneLightingStatus(){
  const inScene=!macro.active&&!!snapshot,usesPack=inScene&&usesIris(),showingPack=usesPack&&!iris.canvas.hidden;
  const message=usesPack&&!iris.error.hidden?iris.error.textContent:null;
  const lighting=lightingFor(inScene?region:null),frame=showingPack?iris.presented:null;
- const replacing=showingPack&&(frame?.key!==irisPreviewKey()||frame.nightVision!==lighting.night_vision||frame.dayTime!==lighting.day_time);
+ const replacing=showingPack&&(!panorama.ready?.shaded&&frame?.key!==irisPreviewKey()||frame.nightVision!==lighting.night_vision||frame.dayTime!==lighting.day_time);
  return {...lighting,low_power:irisPreview.enabled&&previewLighting.low_power,display_mode:inScene?settings.display_mode:null,shader:irisPreview.enabled?iris.shader??null:null,
   mode:previewLightingMode(lighting),
   renderer:inScene?(showingPack?'iris':'workbench'):null,
@@ -399,14 +407,18 @@ function drawViewport(){
  if(lightingPanel.matches(':popover-open'))syncLightingControls(lighting);
  const shaded=usesIris();
  view.classList.toggle('iris-active',shaded);
- if(shaded){
+ if(shaded&&!panorama.ready?.shaded&&(!panorama.pending?.shaded||iris.canvas.hidden)){
   iris.show({lod,chunks,snapshot,region,camera,modelGroup:placedModels.group,width:renderer.domElement.width,height:renderer.domElement.height,lowPower:lighting.low_power,
+   maxTextureSize:renderer.capabilities.maxTextureSize,
    reduced:lighting.low_power&&performance.now()-lastCameraMove<400,spatialAA:sceneAntialias&&!lighting.low_power,key:irisPreviewKey(),manualDayTime:lighting.manual,nightVision:lighting.night_vision});
- }else iris.setView(null);
- if(!shaded||iris.canvas.hidden){
+ }else if(!shaded)iris.setView(null);
+ if(!shaded&&panorama.ready){
+  panorama.ready.draw();
+  sceneSpatialSamples=panorama.ready.samples;
+ }else if(!shaded||iris.canvas.hidden){
   sortTransparentScene(scene,camera);
   sceneSpatialSamples=viewportAntialias.render(scene,camera,sceneAntialias);
- }else sceneSpatialSamples=1;
+ }else sceneSpatialSamples=panorama.ready?.samples??1;
  const overShader=!!modelEditor?.active&&shaded&&!iris.canvas.hidden;
  view.classList.toggle('model-gizmo-over-shader',overShader);
  modelEditor?.render(renderer,overShader);
@@ -432,6 +444,7 @@ function setTool(name){
  requestPlanOverlay(true);
 }
 function clearDocument({keepWorld=false,keepLocal=false}={}){
+ panorama.invalidate();
  hideCameraMoveHint();
  modelEditor?.close();
  voxelStroke.cancel();
@@ -840,7 +853,8 @@ function sceneView(){
  if(macro.active)return {mode:'map',view:macro.getView(),render_stats:{render_capacity}};
  if(!snapshot)return {mode:'empty',render_stats:{render_capacity}};
  const position=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]),target=controls.target.toArray().map((n,i)=>n+snapshot.bounds[i]),direction=camera.getWorldDirection(new THREE.Vector3());
- return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,scene_spatial_samples:sceneSpatialSamples,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:lod.enabled?lod.meshes.size:0,model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_read_ms:lod.tileReadMs,model_tiles_prepared:lod.tilePrepares,model_tile_prepare_ms:lod.tilePrepareMs,model_tile_update:lod.lastUpdate,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:!!lod.loading}};
+ const iris_light_io=iris.savedLight?{requests:iris.savedLight.requests,columns:iris.savedLight.columns}:undefined;
+ return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,panorama:region.panorama?panorama.stats:undefined,scene_spatial_samples:sceneSpatialSamples,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:lod.enabled?lod.meshes.size:0,model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_requests:lod.tileReadRequests,model_tile_read_ms:lod.tileReadMs,model_tiles_prepared:lod.tilePrepares,model_tile_prepare_ms:lod.tilePrepareMs,model_tile_update:lod.lastUpdate,iris_light_io,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:!!lod.loading}};
 }
 function localVertices(collection){
  return collection.meshes().reduce((n,mesh)=>n+(mesh.count??1)*(mesh.geometry.index?.count??mesh.geometry.getAttribute('position').count),0);
@@ -848,17 +862,21 @@ function localVertices(collection){
 async function updateWorldVolume(tileLimit){
  if(!snapshot||!region||!lod.enabled)return;
  const owner=region,origin=snapshot.bounds.slice(0,3);
+ lod.batchTileReads=!!owner.panorama;
  const eye=camera.position.toArray().map((n,i)=>n+origin[i]),target=controls.target.toArray().map((n,i)=>n+origin[i]);
  const cut=owner.panorama?null:snapshot.bounds;
- const budget=Infinity;
- const residentLimit=Math.min(lod.tiles.length,lod.capacity.residentTiles);
+ const budget=owner.panorama?lod.capacity.maxVertices:Infinity;
+ updateViewportDepth();
+ const frustum=captureFrustum(camera);
+ const residentCapacity=lod.capacity.residentTiles;
+ const residentLimit=Math.min(lod.tiles.length,residentCapacity);
  // A camera refresh may add a batch. Reaching capacity must not shrink the
  // selection back to the size of the startup or streaming batch.
  const keepResidents=tileLimit===undefined;
  const streamingPanorama=keepResidents&&owner.panorama&&!lod.info?.preview_index&&lod.meshes.size>0;
  const limit=streamingPanorama?Math.min(residentLimit,lod.meshes.size+lod.capacity.streamTiles):tileLimit;
  volumeLoadEye=eye;
- await lod.update(target[0],target[2],camera.position.distanceTo(controls.target),origin,cut,eye,undefined,captureFrustum(camera),budget,limit,keepResidents);
+ await lod.update(target[0],target[2],camera.position.distanceTo(controls.target),origin,cut,eye,undefined,frustum,budget,limit,keepResidents,residentCapacity);
  if(owner!==region||lod.loading||lod.residentRevision!==lod.info?.revision)return;
  if(!lod.info.preview_index&&!lod.budgetLimited&&owner.panorama&&lod.meshes.size<residentLimit)volumeQueued=true;
  trimLocalCache();
@@ -868,11 +886,11 @@ async function updateWorldVolume(tileLimit){
    residentGeometry=null;chunks.reset({chunks:[]},319);
   }
   const resident=lod.meshes.size,total=lod.tiles.length;
-  const incomplete=lod.budgetLimited||total>lod.capacity.residentTiles;
+  const incomplete=resident<total&&(lod.budgetLimited||total>residentCapacity);
   completePreviewButton.hidden=!incomplete;
   $('render-stats').textContent=resident+' / '+total+' 图块 · 完整材质';
   $('source-status').textContent=lod.allTilesResident?'全部实景图块已加载 · 自由相机':
-   incomplete?'部分实景图块未驻留 · 可打开完整预览':'正在补载实景图块';
+   incomplete?'优先显示驻留图块 · 停稳后补齐当前视口':'正在补载实景图块';
  }else $('source-status').textContent=lod.omittedTiles?'已载入选区周围的实景模型 · 部分远处图块未驻留':'选区周围的实景模型已载入';
  requestDraw();
 }
@@ -941,8 +959,9 @@ function refineVolumeIndex(info){
 }
 function scheduleVolumeRefresh(now,moved,deferWhileMoving){
  const travel=volumeLoadEye&&snapshot?Math.hypot(camera.position.x+snapshot.bounds[0]-volumeLoadEye[0],camera.position.z+snapshot.bounds[2]-volumeLoadEye[2]):0;
- volumeQueued||=moved&&(!deferWhileMoving||!volumeLoadEye||travel>=32);
+ volumeQueued||=moved&&(!deferWhileMoving||region?.panorama||!volumeLoadEye||travel>=32);
  if(!volumeQueued||!lod.enabled||sceneChanging||preparingVolumeFor===region||now-lastVolumeRefresh<240)return;
+ if(panorama.stats.pending&&!panorama.pending.shaded)return;
  if(lod.allTilesResident&&!capacityChanged){volumeQueued=false;return;}
  // Keep the prepared range stable during navigation. The queued refresh runs after the camera settles.
  if(deferWhileMoving&&now-lastCameraMove<irisStreamIdleDelay)return;
@@ -950,6 +969,62 @@ function scheduleVolumeRefresh(now,moved,deferWhileMoving){
  volumeQueued=false;capacityChanged=false;
  lastVolumeRefresh=now;
  updateWorldVolume().catch(error=>ui.say(String(error)));
+}
+function schedulePanorama(now,moved,shaded){
+ const active=region?.panorama&&lod.enabled&&lod.info&&!lod.info.preview_index&&!lod.allTilesResident&&
+  !sceneChanging&&!modelEditor?.active&&!document.hidden;
+ const stationary=active&&!moved&&now-lastCameraMove>=irisStreamIdleDelay;
+ if(!stationary){
+  if(panorama.key!==null){
+   panorama.invalidate();requestDraw();
+   if(active)$('source-status').textContent='相机预览 · 停稳后补齐当前视口';
+  }
+  return;
+ }
+ const lighting=lightingFor(region),origin=snapshot.bounds.slice(0,3);
+ const key=JSON.stringify([region.world_uuid,lod.info.revision,lod.info.visibility_revision,origin,
+  settings.display_mode,settings.show_grid,settings.show_invisible,settings.show_selection,lighting,
+  shaded?iris.shader:null,renderer.domElement.width,renderer.domElement.height,camera.projectionMatrix.elements,placedModels.revision,visualsRevision]);
+ if(panorama.key!==null&&panorama.key!==key){panorama.invalidate();requestDraw();}
+ const residentReady=!lod.loading&&!volumeQueued;
+ const mayOverlap=shaded&&lod.tiles.length>lod.capacity.residentTiles;
+ if((residentReady||mayOverlap)&&!panorama.pending&&panorama.key!==key&&(!shaded||iris.presented)){
+  const frustum=captureFrustum(camera);
+  let candidates=lod.visibleTiles(frustum,origin);
+  if(!residentReady&&candidates.length<=lod.capacity.residentTiles)return;
+  if(lod.residentRevision!==lod.info.revision||candidates.some(tile=>!lod.hasCurrentTile(tile.key))){
+   const frozen=camera.clone();
+   if(shaded){
+    iris.discardBackground();
+    iris.queued=null;
+    const worldPoint=point=>point.toArray().map((n,i)=>n+origin[i]);
+    const visible=new Set(candidates.map(tile=>tile.key));
+    const near=lod.wanted(worldPoint(camera.position),worldPoint(controls.target),frustum,origin,lod.capacity.residentTiles)
+     .filter(tile=>visible.delete(tile.key));
+    candidates=[...near,...candidates.filter(tile=>visible.has(tile.key))];
+   }
+   panorama.start(key,(signal,progress)=>shaded?
+    composeShadedPanorama({iris,data:{lod,chunks,snapshot,region,lighting,modelGroup:placedModels.group,
+     animationTime:now,width:renderer.domElement.width,height:renderer.domElement.height,maxTextureSize:renderer.capabilities.maxTextureSize},
+     camera:frozen,candidates,spatialAA:sceneAntialias&&!lighting.low_power,key:irisPreviewKey},signal,progress):
+    composePanorama({renderer,scene:captureScene(settings.display_mode,lighting),liveScene:scene,terrain:worldGeometry,
+     source:lod,camera:frozen,candidates,origin,supersample:sceneAntialias,now},signal,progress),{shaded});
+  }else{
+   panorama.key=key;
+   $('source-status').textContent='当前视口已完整显示';
+  }
+ }
+ if(panorama.ready){
+  const stats=panorama.stats;
+  $('render-stats').textContent=stats.tiles+' 图块 · 完整视口';
+  $('source-status').textContent='当前视口已完整显示 · '+stats.batches+' 批';
+ }else if(panorama.failed){
+  $('source-status').textContent='全景补齐失败 · '+panorama.error;
+ }else if(panorama.stats.pending){
+  const {phase,prepared,visible}=panorama.stats;
+  const action={materials:'正在准备全景光影材质',geometry:'正在提交全景光影图块',lighting:'正在绘制完整光影'}[phase]??'正在补齐全景';
+  $('source-status').textContent=action+' · '+prepared+' / '+visible+' 图块';
+ }
 }
 function restoredSettings(defaults,saved,bounds){
  if(!saved)return defaults;
@@ -1020,8 +1095,9 @@ async function captureScope(callback){
  const cleanup=[];
  captureAnimationTime=performance.now();
  capturing=true;resetNavigation();controls.enabled=false;
+ panorama.invalidate();
  renderer.domElement.setAttribute('aria-busy','true');
- try{return await callback(cleanup);}
+ try{await panorama.pending?.task;return await callback(cleanup);}
  finally{
   for(const visuals of cleanup)visuals.dispose();
   controls.enabled=previous;capturing=false;
@@ -1697,13 +1773,18 @@ function updatePlanningTarget(now){
 }
 let lastSessionPersist=0,lastLowPowerDecorationFrame=-Infinity;
 renderer.setAnimationLoop(()=>{
- const now=performance.now(),delta=Math.min(.1,(now-lastFrame)/1000);lastFrame=now;if(capturing||macro.active)return;
+ const now=performance.now(),delta=Math.min(.1,(now-lastFrame)/1000);lastFrame=now;
+ if(capturing||macro.active){if(panorama.key!==null)panorama.invalidate();return;}
  if(fly&&region&&!voxelStroke.active&&heldKeys.size){const direction=camera.getWorldDirection(new THREE.Vector3()),side=new THREE.Vector3().crossVectors(direction,camera.up).normalize(),move=new THREE.Vector3(),speed=delta*moveSpeed()*(heldKeys.has('ShiftLeft')||heldKeys.has('ShiftRight')?4:1);if(heldKeys.has('KeyW'))move.add(direction);if(heldKeys.has('KeyS'))move.sub(direction);if(heldKeys.has('KeyD'))move.add(side);if(heldKeys.has('KeyA'))move.sub(side);if(heldKeys.has('Space'))move.y++;if(heldKeys.has('KeyC')||heldKeys.has('KeyQ'))move.y--;if(move.lengthSq())move.normalize().multiplyScalar(speed);camera.position.add(move);controls.target.add(move);}
  if(!fly)controls.update();
  updatePlanningOverlay();
  const cameraChanged=drawnPosition.distanceToSquared(camera.position)>1e-12||1-Math.abs(drawnRotation.dot(camera.quaternion))>1e-12;
  if(cameraChanged)lastCameraMove=now;
+ if(cameraChanged||needsDraw)updateViewportDepth();
  const shaded=usesIris(),lowPower=shaded&&previewLighting.low_power;
+ const largePanorama=region?.panorama&&lod.meshes.size>0&&
+  (lod.tiles.length>lod.capacity.residentTiles||lod.budgetLimited);
+ if(cameraChanged&&largePanorama&&lod.loading){lod.cancelUpdate();volumeQueued=true;}
  const spatialAA=settings.display_mode==='scene'&&now-lastCameraMove>=400;
  if(spatialAA!==sceneAntialias){sceneAntialias=spatialAA;requestDraw();}
  const animate=!lowPower||needsDraw;
@@ -1714,11 +1795,10 @@ renderer.setAnimationLoop(()=>{
  const visualAnimation=settings.display_mode==='scene'&&(worldVisuals?.summary.particles>0||worldVisuals?.summary.captives>0)&&now-lastVisualFrame>=(lowPower?125:50);
  if(visualAnimation||cameraChanged&&worldVisuals){worldVisuals.animate(camera,now);if(visualAnimation)lastVisualFrame=now;}
  if(cameraChanged&&region&&now-lastSessionPersist>350){lastSessionPersist=now;ui.recovery.schedule();}
- scheduleVolumeRefresh(now,cameraChanged,lowPower&&!!iris.presented);
+ schedulePanorama(now,cameraChanged,shaded);
+ scheduleVolumeRefresh(now,cameraChanged,lowPower&&!!iris.presented||largePanorama);
  if(needsDraw||cameraChanged||localAnimation||sceneAnimation||modelAnimation||visualAnimation){
   if(!needsDraw&&!cameraChanged&&(localAnimation&&chunks.texturesChanged||sceneAnimation&&lod.texturesChanged))textureAnimationFrames++;
-  camera.far=Math.max(5000,camera.position.distanceTo(controls.target)*4+1024);
-  camera.updateProjectionMatrix();
   requestPlanOverlay(!usesIris());
   drawViewport();
   viewportFrames++;
@@ -1726,7 +1806,7 @@ renderer.setAnimationLoop(()=>{
   drawnRotation.copy(camera.quaternion);
   needsDraw=false;
   needsCameraSync=true;
- }else if(shaded&&!lowPower&&iris.shouldAnimate(now)){drawViewport();viewportFrames++;}
+ }else if(shaded&&!lowPower&&!panorama.ready&&!panorama.pending?.shaded&&iris.shouldAnimate(now)){drawViewport();viewportFrames++;}
  updatePlanningTarget(now);
  if(planOverlayDirty){planOverlayDirty=false;drawPlanningOverlay();}
  if(needsCameraSync&&now-lastAngles>250){lastAngles=now;syncCameraFields();needsCameraSync=false;}

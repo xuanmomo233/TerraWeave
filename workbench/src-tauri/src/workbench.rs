@@ -392,7 +392,7 @@ impl Drop for ProjectOperation{
  }
 }
 fn background_read(tool:&str)->bool{
- matches!(tool,"ui_snapshot"|"world_map_info"|"world_map_tile"|"world_model_tile"|"world_scene_info"
+ matches!(tool,"ui_snapshot"|"world_map_info"|"world_map_tile"|"world_model_tile"|"world_model_tiles"|"world_scene_info"|"offline_iris_inputs"
   |"world_volume_tile"|"planning_state"|"workspace_status"|"workbench_status"|"list_regions"|"list_drafts"
   |"list_history"|"list_captures"|"read_editor_state"|"project_locations"|"list_projects"|"render_settings"|"iris_scene_inputs"
   |"model_library"|"read_bbmodel"|"list_workbench_plugins"|"workbench_render_plugins"|"world_source")

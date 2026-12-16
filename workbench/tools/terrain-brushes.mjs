@@ -1,12 +1,13 @@
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
-const valueTypes={raise:'amount',level:'height',smooth:'strength',material:'material',trees:'density'};
+export const terrainBiomes=['auto','plains','forest','birch_forest','taiga','jungle','desert','savanna','meadow','swamp','mangrove_swamp','river','beach','ocean','deep_ocean','snowy_plains','stony_peaks'];
+const valueTypes={raise:'amount',level:'height',smooth:'strength',material:'material',trees:'density',water:'height',biome:'biome'};
 const surfaceBrushes=new Set(['material','trees']);
 const inside=(value,low,high)=>Number.isFinite(value)&&value>=low&&value<=high;
 
-export function terrainStrokes(strokes,width,depth,materials){
+export function terrainStrokes(strokes,width,depth,materials,localWater=false){
  if(!Array.isArray(strokes)||strokes.length>128)throw Error('地形配方最多保存 128 个笔划');
  return strokes.map(stroke=>{
-  if(!stroke||!Object.hasOwn(valueTypes,stroke.kind))throw Error('未知地形笔刷');
+  if(!stroke||!Object.hasOwn(valueTypes,stroke.kind)||['water','biome'].includes(stroke.kind)&&!localWater)throw Error('未知地形笔刷');
   const {kind,points,shape='stroke',radius=shape==='polygon'?0:4,
    feather=shape==='polygon'?0:Math.min(radius,4),min_y,max_y}=stroke;
   const parameter=valueTypes[kind],value=stroke[parameter];
@@ -15,7 +16,8 @@ export function terrainStrokes(strokes,width,depth,materials){
     !inside(radius,shape==='polygon'?0:1,256)||!inside(feather,0,shape==='polygon'?128:radius))
    throw Error('地形笔划需要有效的地图本地坐标、半径和羽化距离');
   const allowed={raise:()=>inside(value,-96,96),level:()=>inside(value,-64,298),smooth:()=>inside(value,0,1),
-   material:()=>materials.includes(value),trees:()=>inside(value,0,2)};
+   material:()=>materials.includes(value),trees:()=>inside(value,0,2),water:()=>Number.isInteger(value)&&inside(value,-65,319),
+   biome:()=>terrainBiomes.includes(value)};
   if(!allowed[kind]()||!surfaceBrushes.has(kind)&&(min_y!==undefined||max_y!==undefined)||
    min_y!==undefined&&!inside(min_y,-64,298)||max_y!==undefined&&!inside(max_y,-64,298)||
    (min_y??-64)>(max_y??298))throw Error('地形笔刷参数无效');
@@ -29,7 +31,7 @@ function segmentDistance(x,z,[ax,az],[bx,bz]){
  return Math.hypot(x-ax-t*dx,z-az-t*dz);
 }
 
-function brushCells(field,brush,apply){
+export function brushCells(field,brush,apply){
  const {width,depth}=field,{points,shape,radius,feather}=brush;
  const polygon=shape==='polygon',ends=polygon?[...points,points[0]]:points;
  const reach=polygon?feather:radius;

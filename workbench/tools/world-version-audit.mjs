@@ -50,7 +50,7 @@ function saveFiles(root,regionDirectory,record){
 
 export function auditWorldVersion({targetVersion,folder,atomic}){
  const index=worldIndex();
- if(!index.directory)throw Error('请先关联要检查的 Java 版存档');
+ if(!index.region_directory)throw Error('请先关联要检查的 Java 版存档');
  if(!supportedMinecraft(targetVersion))throw Error('目标版本超出当前检查范围');
  if(index.minecraft===targetVersion)throw Error('请选择和当前存档不同的版本');
  const catalog=new Map(),converters=new Map(),versions=new Map();

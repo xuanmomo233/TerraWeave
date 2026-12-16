@@ -59,6 +59,7 @@ export function modelSession(config,system,history,images=[]){
  const contents=protocol==='gemini'?history.map(({role,text})=>({role:role==='assistant'?'model':'user',parts:[{text}]})):[];
  if(protocol==='gemini'&&images.length)contents.at(-1).parts.push(...images.map(i=>({inlineData:{mimeType:i.mime,data:i.data}})));
  const functions=tools=>tools.map(t=>({name:t.name,description:t.description,parameters:t.inputSchema}));
+ let expireToolImages;
  return {async turn(tools,signal,onText,{finalize=false}={}){
   const instructions=finalize?system+'\n本轮已结束工具调用。现在根据已有回执交付最终答复，清楚标记未完成事项和缺少证据的结论。':system;
   const headers={'content-type':'application/json'};
@@ -78,7 +79,10 @@ export function modelSession(config,system,history,images=[]){
     ...(tools.length?{tools:functions(tools).map(t=>({type:'function',function:t}))}:{})};
   }
   if(key&&!['gemini','anthropic'].includes(protocol))headers.authorization='Bearer '+key;
-  const response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),signal,redirect:'error'});
+  const payload=JSON.stringify(body);
+  expireToolImages?.();
+  expireToolImages=undefined;
+  const response=await fetch(url,{method:'POST',headers,body:payload,signal,redirect:'error'});
   if(!response.ok)throw Error('模型接口返回 HTTP '+response.status+' · '+(await response.text()).slice(0,350).replaceAll(key||'\u0000','***'));
   let text='',reasoning='',output,ended=false;
   const calls=[],parts=[],fragments=new Map();
@@ -143,5 +147,34 @@ export function modelSession(config,system,history,images=[]){
   else if(protocol==='gemini')contents.push({role:'user',parts:rows.map(c=>({functionResponse:{name:c.name,...(c.id?{id:c.id}:{}),response:{output:c.result}}}))});
   else for(const c of rows)messages.push(protocol==='responses'?{type:'function_call_output',call_id:c.id,output:c.result}:
    {role:'tool',...(protocol==='ollama'?{tool_name:c.name}:{tool_call_id:c.id}),content:c.result});
+ },toolImages(images){
+  if(!images.length)return;
+  const text='以下是本轮工具生成的实际图片，按对应文件名查看。';
+  const evidence='已通过本轮工具查看图片：'+images.map(i=>i.label).join('、');
+  const labeled=render=>images.flatMap(image=>[render.label(image.label),render.image(image)]);
+  const url=i=>'data:'+i.mime+';base64,'+i.data;
+  if(protocol==='gemini'){
+   const current={role:'user',parts:[{text},...labeled({label:text=>({text}),image:i=>({inlineData:{mimeType:i.mime,data:i.data}})})]};
+   contents.push(current);expireToolImages=()=>{current.parts=[{text:evidence}];};
+  }else if(protocol==='anthropic'){
+   const parts=messages.at(-1).content,start=parts.length;
+   parts.push({type:'text',text},...labeled({
+    label:text=>({type:'text',text}),image:i=>({type:'image',source:{type:'base64',media_type:i.mime,data:i.data}}),
+   }));
+   expireToolImages=()=>parts.splice(start,Infinity,{type:'text',text:evidence});
+  }else if(protocol==='responses'){
+   const current={role:'user',content:[{type:'input_text',text},...labeled({
+    label:text=>({type:'input_text',text}),image:i=>({type:'input_image',image_url:url(i)}),
+   })]};
+   messages.push(current);expireToolImages=()=>{current.content=evidence;};
+  }else if(protocol==='ollama'){
+   const current={role:'user',content:text+'\n'+images.map(i=>i.label).join('\n'),images:images.map(i=>i.data)};
+   messages.push(current);expireToolImages=()=>{current.content=evidence;delete current.images;};
+  }else{
+   const current={role:'user',content:[{type:'text',text},...labeled({
+    label:text=>({type:'text',text}),image:i=>({type:'image_url',image_url:{url:url(i)}}),
+   })]};
+   messages.push(current);expireToolImages=()=>{current.content=evidence;};
+  }
  }};
 }

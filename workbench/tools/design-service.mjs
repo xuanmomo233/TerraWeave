@@ -210,9 +210,12 @@ export function designService(ctx){
   if(name==='review_draft'){
    const d=draft(args.draft_id);
    if(d.revision!==args.draft_revision)throw Error('草稿修订已变化，请重新打开验收');
+   const extra=args.component_checks;
+   if(extra!==undefined&&!Array.isArray(extra))throw Error('构件验收规格需要模板列表');
+   const components=extra?.length?[...(d.component_checks??[]),...extra]:d.component_checks;
    const world=ctx.reviewWorld(d.world_uuid),version=readRegionMetadata(d.base_region_id).minecraft;
    return {draft_id:d.id,draft_revision:d.revision,world_revision:world.revision,minecraft:version,
-    ...reviewDraft(d.changes,world.block,version,{...args,components:d.component_checks,bridgeAxis:d.bridge_axis&&resolveBridgeAxis(d.bridge_axis,planning)})};
+    ...reviewDraft(d.changes,world.block,version,{...args,components,bridgeAxis:d.bridge_axis&&resolveBridgeAxis(d.bridge_axis,planning)})};
   }
   if(name==='create_draft'){
    if(args.component_checks!==undefined)validateComponents(args.component_checks);

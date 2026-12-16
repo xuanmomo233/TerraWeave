@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {PRIMARY_ROOT,ROOT,projectDescriptor,registeredProject} from './workspace-paths.mjs';
 import {identifyWorld,saveWorldSource,worldSource} from './world-source.mjs';
 import {writeVoidWorld} from './void-world.mjs';
@@ -51,9 +51,9 @@ export function listProjects(status,{includeHidden=false}={}){
 function projectDetails(project){
  const source=worldSource(project.root,project.id==='primary'?primaryWorld:undefined);
  const worlds=path.join(project.root,'worlds');
- const owned=source?.void_world&&fs.existsSync(worlds)&&
+ const owned=source?.directory&&fs.existsSync(worlds)&&
   path.dirname(source.directory)===fs.realpathSync(worlds);
- const source_kind=source?.error?'unavailable':owned?'project-world':source?'linked':'blank';
+ const source_kind=source?.error?'unavailable':source?.terrain?'terrain-design':owned?'project-world':source?'linked':'blank';
  return {id:project.id,name:project.name,hidden:project.hidden===true,project_directory:project.root,world:source?.world??null,
   directory:source?.directory??null,dimension:source?.dimension,error:source?.error??null,source_kind};
 }
@@ -141,6 +141,55 @@ export function createProject({name,type,directory,dimension}){
   fs.rmSync(root,{recursive:true,force:true});
   throw error;
  }
+}
+
+// Publish only complete projects. A second worker importing the same frozen revision
+// either wins the directory rename or reads the first worker's completed project.
+export function importTerrainProject(sourceRoot,designId,revision){
+ if(!/^[a-f0-9-]{36}$/.test(designId)||!Number.isSafeInteger(revision)||revision<1)throw Error('无效的地形修订');
+ const recipeDir=path.join(sourceRoot,'authoring','terrain-designs',designId);
+ const recipeFile=revision+'.json';
+ const recipe=JSON.parse(fs.readFileSync(path.join(recipeDir,recipeFile),'utf8'));
+ if(recipe.design_id!==designId||recipe.revision!==revision||!recipe.canvas)throw Error('地形方案修订不匹配或缺少画布');
+ const active=worldSource(sourceRoot);
+ if(active?.terrain?.design_id===designId&&active.terrain.revision===revision&&registered(path.basename(sourceRoot))?.root===sourceRoot)
+  return {...projectLocations(path.basename(sourceRoot)),chunks:worldIndex(active).chunk_count,reused:true};
+ const name=projectName(recipe.name.replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,64).replace(/[\uD800-\uDBFF]$/,''));
+ const hex=createHash('sha256').update(JSON.stringify(['terrain-design',designId,revision])).digest('hex');
+ const id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20,32)].join('-');
+ const existing=()=>{
+  const project=readDescriptor(id);
+  if(!project)return null;
+  if(project.terrain_import?.world_uuid!==id||project.terrain_import?.design_id!==designId||
+     project.terrain_import?.revision!==revision)throw Error('目标工程标识已被占用');
+  const saved=path.join(projects,id,'authoring','terrain-designs',designId,recipeFile);
+  if(JSON.stringify(JSON.parse(fs.readFileSync(saved,'utf8')))!==JSON.stringify(recipe))
+   throw Error('已有工程的同名地形修订与此次导入的内容不同');
+  return {...projectLocations(id),chunks:worldIndex(worldSource(projectFor(id).root)).chunk_count};
+ };
+ let found=existing();
+ if(found)return {...found,reused:true};
+ fs.mkdirSync(projects,{recursive:true});
+ const stage=fs.mkdtempSync(path.join(projects,'.terrain-import-'));
+ try{
+  const copy=path.join(stage,'authoring','terrain-designs',designId);
+  fs.mkdirSync(copy,{recursive:true});
+  fs.copyFileSync(path.join(recipeDir,recipeFile),path.join(copy,recipeFile));
+  for(const hash of new Set([...(recipe.canvas?.tiles??[]),...(recipe.base_canvas?.tiles??[])])){
+   if(!/^[a-f0-9]{64}$/.test(hash))throw Error('无效的地形图块标识');
+   fs.mkdirSync(path.join(copy,'tiles'),{recursive:true});
+   fs.copyFileSync(path.join(recipeDir,'tiles',hash+'.bin'),path.join(copy,'tiles',hash+'.bin'));
+  }
+  fs.writeFileSync(path.join(copy,'current.json'),JSON.stringify({revision}));
+  fs.writeFileSync(path.join(stage,'world-source.json'),JSON.stringify({type:'terrain_design',design_id:designId,world_uuid:id}));
+  const index=worldIndex(worldSource(stage));
+  if(!index.terrain||!index.chunk_count)throw Error('导入的地形画布无法读取');
+  fs.writeFileSync(path.join(stage,'project.json'),JSON.stringify({schema:1,id,name,created_at:new Date().toISOString(),
+   terrain_import:{design_id:designId,revision,world_uuid:id}}));
+  try{fs.renameSync(stage,path.join(projects,id));}
+  catch(error){found=existing();if(!found)throw error;return {...found,reused:true};}
+  return {...projectLocations(id),chunks:index.chunk_count,reused:false};
+ }finally{fs.rmSync(stage,{recursive:true,force:true});}
 }
 
 export async function createRestoredProject(name,install){

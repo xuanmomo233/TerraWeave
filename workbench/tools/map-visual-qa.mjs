@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import {pathToFileURL} from 'node:url';
+import {launchQaBrowser} from './qa-browser.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {PROJECT,ROOT,TOOLS,callTool,loadRegionData} from './creative-workbench.mjs';
@@ -11,17 +11,17 @@ import {snapshotBytes} from './project-store.mjs';
 import {snapshotDelta} from '../snapshot-delta.js';
 import {savedDetailSnapshot,savedRenderContext} from './render-context.mjs';
 import {sampleSurface,worldIndex} from './world-surface.mjs';
-import {reviewDraft} from './draft-review.mjs';
 import {withPanelContext} from './panel-context-script.mjs';
 const snapshotHash=snapshot=>createHash('sha256').update(snapshotBytes(snapshot)).digest('hex');
 
-const {chromium}=await import(pathToFileURL(process.env.TERRAWEAVE_PLAYWRIGHT??'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
-const out=process.env.TERRAWEAVE_UI_QA_OUTPUT??'D:/IDEA/project/.codex-tmp/terraweave-map-qa';fs.mkdirSync(out,{recursive:true});
+const out=process.env.TERRAWEAVE_UI_QA_OUTPUT??path.join(PROJECT,'packages/map-visual-qa');
+fs.mkdirSync(out,{recursive:true});
 const original=await callTool('planning_state'),fixture=path.join(out,'planning-fixture');fs.mkdirSync(fixture,{recursive:true});fs.writeFileSync(path.join(fixture,'planning.json'),JSON.stringify({...original,undo:[],redo:[]}));
 const planner=planningService(fixture,()=>[],()=>original.world_uuid),rr=await callTool('list_regions');
 const savedRegion=rr.find(r=>r.label==='客栈规划区域')??rr[0];
 const constructionAnalysisOnly=process.argv.includes('--construction-analysis');
 const contextMenusOnly=process.argv.includes('--context-menus');
+const panoramaStreamingOnly=process.argv.includes('--panorama-streaming');
 const contextPanel={id:'editor',title:'右键测试面板',plugin:'qa_context',revision:'fixture'};
 function analysisPreviewFixture(){
  const index=worldIndex();
@@ -38,7 +38,7 @@ function analysisPreviewFixture(){
  }
  throw Error('建造设计界面验收需要至少一块可读取的已生成地形');
 }
-if(!savedRegion&&!constructionAnalysisOnly&&!contextMenusOnly)throw Error('界面验收需要已有的保留区域');
+if(!savedRegion&&!constructionAnalysisOnly&&!contextMenusOnly&&!panoramaStreamingOnly)throw Error('界面验收需要已有的保留区域');
 const local=savedRegion?loadRegionData(savedRegion.id):analysisPreviewFixture();
 if(!local.snapshot.context_blocks){
  local.snapshot.context_blocks=savedRenderContext(local.snapshot.bounds);
@@ -71,6 +71,7 @@ const fixtureMap=mapService({
 });
 let job={request:{id:'qa-map',kind:'map'}},reply,view,sequence=0,barrierWait=null,modelReads=0,clipboardText='',selectionDelay=0,browseReads=0,fullscreen=false,sceneAckHold,detailWait,residencyFixture,previewHold;const captures=[],openedPackFolders=[],openedProjectFolders=[],desktopQueue=[];
 let editorState=null;
+let panoramaTileGate;
 const tileReads={started:0,completed:0,failed:0};
 const preparedTabs=[];
 let missingDraftRequests=0;
@@ -132,11 +133,6 @@ async function bridge(command,args){
   if(editorState&&editorState.updated_at>input.state.updated_at)return {saved:false};
   editorState=structuredClone(input.state);
   return {saved:true};
- }
- if(tool==='recommend_build_sites')return fixtureMap.execute(tool,input);
- if(tool==='review_draft'&&draftFixture.has(input.draft_id)){
-  assert.equal(input.draft_revision,draftFixture.get(input.draft_id).revision);
-  return reviewDraft({[changeFocus.join(',')]:'minecraft:oak_door[half=lower,facing=south]'},()=>'minecraft:air','1.20.1',input);
  }
  if(tool==='render_settings'){
   const settings=await callTool(tool,input);
@@ -230,12 +226,15 @@ async function bridge(command,args){
   if(!input.preview)return residencyFixture;
   return {...residencyFixture,preview_index:true,occupied_chunks:[...residencyFixture.occupied_chunks,[20,20,64,64]]};
  }
+ if(tool==='world_model_tiles')return Promise.all(input.tiles.map(tile=>bridge(command,{tool:'world_model_tile',args:{world_revision:input.world_revision,...tile}})));
  if(tool==='world_model_tile'){
   modelReads++;
   if(residencyFixture&&input.world_revision===residencyFixture.revision){
    const {x,z}=input;
+   if(panoramaTileGate){panoramaTileGate.started.resolve();await panoramaTileGate.release.promise;}
+   const positions=panoramaStreamingOnly?Array.from({length:64},(_,i)=>128*1024+32*(12+Math.floor(i/8))+12+i%8):[128*1024];
    return {x,z,minecraft:local.snapshot.minecraft,bounds:[x*32,-64,z*32,x*32+32,320,z*32+32],
-    groups:[{state:'minecraft:stone',mask:0,positions:[128*1024]}]};
+    groups:[{state:'minecraft:stone',mask:0,positions}]};
   }
  }
  if(TOOLS.find(t=>t.name===tool)?.annotations?.readOnlyHint)return callTool(tool,input);
@@ -330,7 +329,7 @@ const server=http.createServer(async(req,res)=>{
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
 workflow:try{
- browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-networking']});
+ browser=await launchQaBrowser();
  const mapStarted=performance.now();
  const deviceScaleFactor=Number(process.env.TERRAWEAVE_QA_DPR??1.5),page=await browser.newPage({viewport:{width:1600,height:1000},deviceScaleFactor}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>window.__qaComplete>=1,{},{timeout:60000});if(reply?.ok!==true)throw Error(reply?.error??'Map failed to open');
  if(process.argv.includes('--stale-draft-tab')){
@@ -394,6 +393,82 @@ workflow:try{
   console.log('右键验收通过 · 键盘焦点、地图点按与拖动、插件管理、面板移动和插件内复制、引用');
   break workflow;
  }
+ if(panoramaStreamingOnly){
+  const scene=await callTool('world_scene_info');
+  const total=400;
+  residencyFixture={...scene,revision:scene.revision+'-panorama-streaming',bounds:[0,64,0,639,64,639],
+   dimension:'minecraft:overworld',day_time:6000,
+   occupied_chunks:Array.from({length:total},(_,i)=>[2*(i%20),2*Math.floor(i/20),64,64]),helper_chunks:[]};
+  const pose={world_uuid:scene.world_uuid,mode:'free',position:[320,1250,319],target:[320,64,320]};
+  await send({kind:'world_scene',scene:residencyFixture,camera:pose});
+  for(const deadline=Date.now()+30000;Date.now()<deadline;){
+   const {render_stats:stats}=await send({kind:'scene_view'});
+   if(stats.model_tiles===stats.render_capacity.resident_tiles&&!stats.loading)break;
+   await page.waitForTimeout(100);
+  }
+  const gate={started:Promise.withResolvers(),release:Promise.withResolvers()};
+  panoramaTileGate=gate;
+  try{
+   await Promise.race([gate.started.promise,new Promise((_,reject)=>{const timeout=setTimeout(()=>reject(Error('未开始读入溢出图块')),30000);timeout.unref();})]);
+   const before=await send({kind:'scene_view'});
+   assert.ok(before.render_stats.panorama.pending);
+   assert.equal(before.render_stats.panorama.visible,total);
+   const canvas=page.locator('#view>canvas').first();
+   await canvas.hover();
+   await page.locator('#view').focus();
+   await page.keyboard.down('KeyD');
+   let moved;
+   try{
+    for(const deadline=Date.now()+3500;Date.now()<deadline;){
+     moved=await send({kind:'scene_view'});
+     if(Math.abs(moved.position[0]-before.position[0])>1&&moved.render_stats.panorama.cancelled>before.render_stats.panorama.cancelled)break;
+     await page.waitForTimeout(100);
+    }
+   }finally{await page.keyboard.up('KeyD');}
+   assert.ok(Math.abs(moved.position[0]-before.position[0])>1,'图块读入未完成时相机必须仍然能移动');
+   assert.ok(moved.render_stats.viewport_frames>before.render_stats.viewport_frames);
+   assert.equal(moved.render_stats.panorama.cancelled,before.render_stats.panorama.cancelled+1);
+   assert.equal(moved.render_stats.model_tiles,before.render_stats.model_tiles);
+  }finally{panoramaTileGate=undefined;gate.release.resolve();}
+  let final;
+  for(const deadline=Date.now()+90000;Date.now()<deadline;){
+   final=await send({kind:'scene_view'});
+   if(final.render_stats.panorama.tiles===total||final.render_stats.panorama.failed)break;
+   await page.waitForTimeout(300);
+  }
+  const stats=final.render_stats;
+  assert.equal(stats.panorama.tiles,total,JSON.stringify(stats.panorama));
+  assert.ok(stats.panorama.batches>1);
+  assert.ok(stats.model_tiles<=stats.render_capacity.resident_tiles&&stats.model_tiles<total);
+  await page.waitForFunction(()=>document.querySelector('#source-status').textContent.startsWith('当前视口已完整显示 ·'));
+  const picture=await page.locator('#view>canvas').first().evaluate(async canvas=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const gl=canvas.getContext('webgl2'),{width,height}=canvas;
+   const pixels=new Uint8Array(width*height*4);
+   gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+   const seen=new Uint8Array(width*height),background=pixels.slice(0,3);
+   const stone=i=>Math.abs(pixels[i*4]-background[0])+Math.abs(pixels[i*4+1]-background[1])+Math.abs(pixels[i*4+2]-background[2])>30;
+   let groups=0;
+   for(let i=0;i<seen.length;i++){
+    if(seen[i]||!stone(i))continue;
+    const stack=[i];seen[i]=1;let size=0;
+    while(stack.length){
+     const pos=stack.pop();size++;
+     for(const next of [pos-width,pos+width,pos%width?pos-1:-1,pos%width===width-1?-1:pos+1]){
+      if(next<0||next>=seen.length||seen[next]||!stone(next))continue;
+      seen[next]=1;stack.push(next);
+     }
+    }
+    if(size>=4)groups++;
+   }
+   return {groups,width,height,background:Array.from(background),glError:gl.getError()};
+  });
+  assert.equal(picture.groups,total,'验证最终合成帧确实画出了所有测试图块 '+JSON.stringify(picture));
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({resident:stats.model_tiles,drawn:stats.panorama.tiles,batches:stats.panorama.batches,
+   cancelled:stats.panorama.cancelled,visiblePatches:picture.groups}));
+  break workflow;
+ }
  if(process.argv.includes('--camera-residency')){
   const scene=await callTool('world_scene_info');
   residencyFixture={...scene,revision:scene.revision+'-camera-residency',progressive_loading:true,
@@ -423,21 +498,13 @@ workflow:try{
  }
  if(constructionAnalysisOnly){
   const anchor=page.locator('.planning-object .name').filter({hasText:anchorName}).first();
-  await anchor.click();await page.locator('#plan-sites').click();
-  await page.locator('#site-width').fill('2');await page.locator('#site-depth').fill('2');
-  await page.locator('#analysis-submit').click();
-  await page.waitForFunction(()=>/检查 \d+ 个位置/.test(document.querySelector('#analysis-results').textContent));
-  const sites=await page.locator('#analysis-results').textContent();
-  const first=page.locator('#analysis-results button').first();
-  if(await first.count())await first.click();else await page.locator('#analysis-close').click();
+  await anchor.click();
+  assert.equal(await page.locator('#plan-sites, #construction-analysis').count(),0);
   await page.locator('[data-draft-id="qa-attached"]').click({button:'right'});
-  await page.getByRole('menuitem',{name:'草稿验收',exact:true}).click();
-  await page.locator('#analysis-submit').click();
-  await page.locator('#analysis-results button').filter({hasText:'门的上下半部'}).click();
-  await page.waitForFunction(()=>document.querySelector('#map-host').hidden);
-  assert.deepEqual(draftPreviewArgs.focus,changeFocus);
+  await page.getByRole('menuitem',{name:'打开方案',exact:true}).waitFor();
+  assert.equal(await page.getByRole('menuitem',{name:'草稿验收',exact:true}).count(),0);
   assert.deepEqual(errors,[]);
-  console.log('选址与草稿验收界面通过 · '+sites);break workflow;
+  console.log('启用建造设计后，规划属性和草稿菜单不显示人工分析入口');break workflow;
  }
  const startupTerrain={elapsed_ms:Math.round(performance.now()-mapStarted),...tileReads};
  console.log('地图加载 · '+JSON.stringify(startupTerrain));

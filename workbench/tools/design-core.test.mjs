@@ -61,6 +61,43 @@ test('draft junction review distinguishes a false slab support from an intention
  assert.equal(fs.readFileSync(file,'utf8'),stored);
  await assert.rejects(service.execute('review_draft_junctions',{...args,draft_revision:6}),/修订已变化/);
 });
+test('草稿验收同时检查原有门洞规格和本次楼梯及平台净空',async t=>{
+ const storage=testStorage(t),id='entry',air='minecraft:air',stone='minecraft:stone';
+ const file=path.join(storage.folder('drafts'),id+'.json');
+ const clearance=(role,origin,length)=>({
+  name:role,instances:[{origin,facing:'east'}],
+  checks:[{role,from:[0,0,0],to:[length-1,1,2],allow:[air]}]
+ });
+ const door=clearance('门洞',[3,65,0],1);
+ const stairs=clearance('楼梯踏面',[5,66,0],1);
+ const landing=clearance('平台及出口',[7,66,0],3);
+ function block(x,y,z){
+  if(x<0||x>9||z<0||z>2)return air;
+  if(x<5)return y===64?stone:air;
+  if(y!==65)return air;
+  return x===5?'minecraft:stone_slab[type=bottom,waterlogged=false]':stone;
+ }
+ const record={id,revision:1,world_uuid:'test-world',base_region_id:'base',component_checks:[door],
+  changes:{'3,65,0':stone,'5,66,2':stone,'8,66,2':stone}};
+ storage.atomic(file,record);
+ const service=designService({...storage,readRegionMetadata:()=>({minecraft:'1.20.1'}),
+  reviewWorld:()=>({revision:'world-r1',block})});
+ const args={draft_id:id,draft_revision:1,lighting:false,component_checks:[stairs,landing],
+  walk_start:[0,65,1],walk_targets:[[9,66,1]]};
+ const result=await service.execute('review_draft',args);
+ assert.equal(result.passed,false);
+ assert.equal(result.walk[0].status,'reachable');
+ assert.deepEqual(result.components,{instances:3,cells:30,errors:3,unknown:0});
+ assert.deepEqual(result.findings.filter(f=>f.rule==='component').map(f=>f.position),
+  [[3,65,0],[5,66,2],[8,66,2]]);
+ assert.deepEqual(storage.read(file),record);
+
+ storage.atomic(file,{...record,revision:2,changes:{}});
+ await assert.rejects(service.execute('review_draft',args),/修订已变化/);
+ const repaired=await service.execute('review_draft',{...args,draft_revision:2});
+ assert.equal(repaired.passed,true);
+ assert.equal(repaired.components.errors,0);
+});
 test('bundled draft edits display the saved revision and preserve it when preview fails',async t=>{
  const rendered=[],scope={...base,uuid:'world-test'};
  const region={id:'base',world_uuid:scope.uuid,snapshot_id:'base-hash',snapshot_hash:'base-hash',bounds:scope.bounds,source:'live_paper_main_thread',label:'基础区域'};

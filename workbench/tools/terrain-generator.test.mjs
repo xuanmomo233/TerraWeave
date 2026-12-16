@@ -107,6 +107,35 @@ test('invalid dimensions, seeds and export bounds are rejected', () => {
 
 const indexAt = (f, [x, z]) => Math.round(z * (f.depth - 1)) * f.width + Math.round(x * (f.width - 1));
 
+test('a stream through high ground retains its source and deep channel while easing both banks',()=>{
+ const options={seed:4612179,width:384,depth:256,waterY:64,layout:{
+  baseHeight:-5,climate:'temperate',
+  landforms:[{type:'plateau',center:[.27,.52],radius:[.32,.36],relief:39,rock:'sedimentary'}],
+  water:{ocean:['east'],channels:[{points:[[.08,.54],[.25,.52],[.55,.50],[1,.52]],
+   width:[.016,.016,.034,.071],depth:7}]},
+ }};
+ const legacy=generateTerrain({...options,terrainProfile:1}),field=generateTerrain(options);
+ const crossSection=f=>{
+  const center=indexAt(f,[.25,.52]);
+  return Array.from({length:39},(_,i)=>f.ground[center+(i-19)*f.width]);
+ };
+ const maxStep=section=>Math.max(...section.slice(1).map((height,i)=>Math.abs(height-section[i])));
+ assert.ok(maxStep(crossSection(legacy))>=6);
+ assert.ok(maxStep(crossSection(field))<=3);
+ assert.ok(Math.min(...crossSection(field))<=field.waterY-6);
+ for(const point of field.layout.water.channels[0].points)assert.equal(field.wet[indexAt(field,point)],1);
+ const turf=new Set(['grass_block','podzol'].map(n=>terrainMaterials.indexOf(n)));
+ let grass=0;
+ for(let z=1;z<field.depth-1;z++)for(let x=1;x<field.width-1;x++){
+  const i=z*field.width+x;
+  if(field.ground[i]<=field.waterY+5||field.slopes[i]<.43||!turf.has(field.surface[i]))continue;
+  grass++;
+  assert.ok([-field.width,field.width].some(row=>[-1,1].some(side=>
+   [i+row,i+side,i+row+side].every(j=>turf.has(field.surface[j])))));
+ }
+ assert.ok(grass>50,'retain usable patches of turf on the slope');
+});
+
 test('detached island masses, wet distributaries and an enclosed volcanic crater use distinct geometry', () => {
  const size = { width: 320, depth: 224, seed: 29 };
  const islands = generateTerrain({ ...size, kind: 'archipelago' });

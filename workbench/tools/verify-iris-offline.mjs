@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {pathToFileURL} from 'node:url';
+import {launchQaBrowser} from './qa-browser.mjs';
 import {readIrisArchive,inspectIrisArchive} from './iris-shaderpack.mjs';
 import {lowerLegacyProgram} from '../iris-legacy-glsl.js';
 
@@ -11,10 +11,7 @@ for(const [name,stages] of pack.programs('world0')){
   shaders[name]=lowerLegacyProgram(pack.expand(stages.vsh),pack.expand(stages.fsh));
  }
 }
-const runtime=process.env.TERRAWEAVE_PLAYWRIGHT??'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
-const {chromium}=await import(pathToFileURL(runtime));
-const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
- args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-networking']});
+const browser=await launchQaBrowser();
 try{
  const page=await browser.newPage();
  const result=await page.evaluate(sources=>{

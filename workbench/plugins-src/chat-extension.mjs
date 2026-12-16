@@ -28,17 +28,17 @@ function mcp(context,signal,forAgent=false,workflow){
   clearTimeout(p.timer);pending.delete(data.id);
   if(data.error)p.reject(Error(data.error.message));else p.resolve(data.result);
  });
- function request(method,params){
+ function request(method,params,timeout=120000){
   signal.throwIfAborted();
   if(child.exitCode!==null||child.stdin.destroyed)throw Error('工具服务不可用');
   const id=++serial;
   return new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>{pending.delete(id);reject(Error('工具调用超时，请核对操作回执'));},120000);
+   const timer=setTimeout(()=>{pending.delete(id);reject(Error('工具调用超时，请核对操作回执'));},timeout);
    pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:'2.0',method,params,id})+'\n');
   });
  }
  async function call(name,args){
-  const result=await request('tools/call',{name,arguments:args});
+  const result=await request('tools/call',{name,arguments:args},name==='capture_world_scene'?215000:120000);
   const raw=result?.content?.find(item=>item.type==='text')?.text;
   if(result?.isError||!raw)throw Error(raw?.slice(0,500)??'没有工具结果');
   return JSON.parse(raw);
@@ -62,6 +62,21 @@ const uploads=imageUploads();
 const maxToolRounds=24;
 const replyTimeoutMs=300000;
 const finalReplyReserveMs=60000;
+const visualTools=new Set(['capture_map','capture_views','capture_world_scene','capture_current_view','preview_terrain_design']);
+function readToolImage(root,name,output){
+ const filename=output.images?.[0]?.path;
+ if(typeof filename!=='string')return null;
+ const directory=fs.realpathSync(path.join(root,name==='preview_terrain_design'?'authoring/terrain-previews':'captures'));
+ const file=fs.realpathSync(filename),relative=path.relative(directory,file);
+ if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative)||
+    path.extname(file).toLowerCase()!=='.png')throw Error('截图不在当前工程的图片目录内');
+ const stat=fs.statSync(file);
+ if(!stat.isFile()||stat.size>1400000)throw Error('截图文件过大，请缩小范围或分辨率');
+ const bytes=fs.readFileSync(file);
+ if(bytes.length<24||bytes.toString('hex',0,8)!=='89504e470d0a1a0a'||
+    Math.max(bytes.readUInt32BE(16),bytes.readUInt32BE(20))>1024)throw Error('截图尺寸大于 1024 像素或格式无效');
+ return {label:name+' · '+path.basename(path.dirname(file))+'/'+path.basename(file),mime:'image/png',data:bytes.toString('base64')};
+}
 function flush(task,finished=false){
  const reply={id:task.id,role:'assistant',mode:task.mode,workflowTitle:task.workflowTitle,stage:finished?undefined:task.stage,project:task.project,projectId:task.projectId,text:task.text,receipts:task.receipts,error:task.error};
  return task.store.update(task.chat,reply,finished);
@@ -83,6 +98,9 @@ async function run(task,config,context,options){
    if(projectRules.catalog.length)system+='\n\n当前工程技能清单\n'+JSON.stringify(projectRules.catalog)+
     '\n任务符合技能描述时，先调用 read_project_skill 阅读该技能的 SKILL.md，再按需读取其中引用的资料。';
    if(options.workflow)system+='\n\n仅本次任务的工作流 '+options.workflow.title+'\n'+options.workflow.instructions;
+   system+='\n地形任务先核对工程、地形方案及修订。先用样点核对坡度、水位和材质。连通区域填充或批量操作先用 dry_run 检查影响范围。'+
+    '改动后可用 browse_world 打开指定坐标，再用 capture_views 检查河岸、岩坡和草带。'+
+    '只有用户要求看图或三维验收时，才在截图工具中显式传 include_image:true。收到图片后记下观察结果，便于后续步骤引用。仅有图片路径时依据数据和元信息报告。';
   }
   const images=options.images.map(i=>({data:i.bytes.toString('base64'),mime:i.mime}));
   if(options.image){
@@ -103,6 +121,7 @@ async function run(task,config,context,options){
    (row.receipts?.length?'\n工具回执 '+JSON.stringify(row.receipts):'')+(row.error?'\n'+row.error:'')}));
   const session=modelSession(config,system,history,images);
   const revisions=new Map(),completed=new Map();
+  let attachedToolImages=0;
   if(context.selection?.draft_id&&Number.isSafeInteger(context.selection.draft_revision))revisions.set(context.selection.draft_id,context.selection.draft_revision);
   for(let round=0;round<maxToolRounds&&Date.now()<finalizeAt;round++){
    task.stage=options.tools?'正在分析下一步':'正在回复';
@@ -111,7 +130,7 @@ async function run(task,config,context,options){
    let turnText='';
    const calls=await session.turn([...enabled.values()],signal,delta=>{task.text+=delta;turnText+=delta;});
    if(!calls.length){if(!turnText.trim())throw Error('模型没有返回文字');return;}
-   const rows=[];
+   const rows=[],visualEvidence=[];
    for(const c of calls){
     signal.throwIfAborted();
     const tool=enabled.get(c.name);
@@ -120,7 +139,18 @@ async function run(task,config,context,options){
     task.stage=c.name;const receipt={name:c.name,status:'执行中'};task.receipts.push(receipt);
     try{
      const args={...c.args};
-     if(c.name.startsWith('capture_')&&Object.hasOwn(tool.inputSchema.properties,'include_image'))args.include_image=false;
+     const visual=visualTools.has(c.name)&&Object.hasOwn(tool.inputSchema.properties,'include_image');
+     const inspectImage=visual&&args.include_image===true;
+     if(visual){
+      args.include_image=false;
+      if(inspectImage&&c.name==='preview_terrain_design')args.max_side=Math.min(args.max_side??1024,1024);
+      if(inspectImage&&Object.hasOwn(tool.inputSchema.properties,'width')){
+       const width=args.width??900,height=args.height??620,scale=Math.min(1,1024/Math.max(width,height));
+       if(scale<1&&Number.isFinite(scale)&&scale>0){
+        args.width=Math.max(256,Math.floor(width*scale));args.height=Math.max(256,Math.floor(height*scale));
+       }else{args.width=width;args.height=height;}
+      }
+     }
      if((c.name==='edit_draft'||c.name==='import_building_template')&&args.expected_revision===undefined){
       const revision=revisions.get(args.draft_id);
       if(revision===undefined)throw Error('请先调用 inspect_draft 获取该草稿修订');
@@ -128,6 +158,15 @@ async function run(task,config,context,options){
      }
      const isProjectSkill=tool===readProjectSkillTool;
      const result=isProjectSkill?projectRules.readSkill(args):await client.call(c.name,args);
+     if(inspectImage){
+      if(attachedToolImages<2){
+       try{
+        const image=readToolImage(context.root,c.name,result);
+        if(image){visualEvidence.push(image);attachedToolImages++;result.visual_evidence={attached:1,source:c.name};}
+        else result.visual_evidence={attached:0,reason:'此调用未返回图片文件'};
+       }catch(error){result.visual_evidence={attached:0,reason:error.message};}
+      }else result.visual_evidence={attached:0,reason:'本轮已提供两张检查图片，此次保留路径和元数据'};
+     }
      receipt.status='完成';receipt.draft_id=result.draft_id??result.draft?.id??args.draft_id??(c.name==='create_draft'?result.id:undefined);
      receipt.revision=result.draft_revision??result.draft?.revision??result.revision;
      if((receipt.draft_id||args.draft_id)&&Number.isSafeInteger(receipt.revision))revisions.set(receipt.draft_id??args.draft_id,receipt.revision);
@@ -137,6 +176,7 @@ async function run(task,config,context,options){
     if(c.id)completed.set(c.id,rows.at(-1).result);
    }
    session.results(rows);
+   session.toolImages(visualEvidence);
   }
   task.stage='正在整理已取得的证据';
   let finalText='';

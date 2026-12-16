@@ -10,7 +10,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::os::windows::fs::OpenOptionsExt;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 
 #[derive(Deserialize)]
 pub struct SceneSource {
@@ -29,7 +30,16 @@ pub struct SceneSource {
     #[serde(default)]
     pub placement_atlas: Option<String>,
     pub light: Vec<LightChunkSource>,
+    #[serde(default)]
+    panorama_residency: Option<PanoramaResidency>,
 }
+#[derive(Deserialize)]
+struct PanoramaResidency {
+    scope: String,
+    keys: Vec<PanoramaResidentTile>,
+}
+#[derive(Deserialize)]
+struct PanoramaResidentTile { key:String, x:i32, z:i32 }
 #[derive(Deserialize)]
 pub struct Model {
     pub positions: Vec<f32>,
@@ -53,6 +63,24 @@ pub struct CaptureBatchSource {
     models: Vec<Model>,
     batches: Vec<Batch>,
     light: Vec<LightChunkSource>,
+}
+#[derive(Deserialize)]
+pub struct PanoramaPageSource {
+    light: Vec<LightChunkSource>,
+    #[serde(default)]
+    temporary_light: Vec<[i32;2]>,
+    tiles: Vec<PanoramaTileSource>,
+}
+#[derive(Deserialize)]
+struct PanoramaTileSource {
+    key: String,
+    reusable: bool,
+    parts: Vec<PanoramaTilePart>,
+}
+#[derive(Deserialize)]
+struct PanoramaTilePart {
+    models: Vec<Model>,
+    batches: Vec<Batch>,
 }
 #[derive(Deserialize)]
 pub struct LightChunkSource {
@@ -267,6 +295,7 @@ struct Mesh {
     handle: u32,
     arena: Option<Rc<VertexArena>>,
     count: i32,
+    first: i32,
     capacity: usize,
     blend_centers: Vec<Vec3>,
     blend_bases: Vec<u32>,
@@ -459,7 +488,7 @@ impl Mesh {
                     }
                 }
             } else {
-                gl::DrawArrays(gl::TRIANGLES, 0, self.count);
+                gl::DrawArrays(gl::TRIANGLES, self.first, self.count);
             }
             for (loc, ..) in attributes {
                 if loc >= 0 {
@@ -915,43 +944,125 @@ fn bake_terrain(
     Ok(vertices)
 }
 
-pub struct CaptureTerrain {
+pub struct CaptureTileCache {
+    scope: Option<String>,
+    entries: HashMap<String, Rc<TerrainSpool>>,
+    order: VecDeque<String>,
+    bytes: usize,
+    gpu: CaptureGpuPool,
+}
+impl Default for CaptureTileCache {
+    fn default() -> Self {
+        Self { scope: None, entries: HashMap::new(), order: VecDeque::new(), bytes: 0, gpu:CaptureGpuPool::default() }
+    }
+}
+impl CaptureTileCache {
+    pub fn select_scope(&mut self, scope: String, gpu_budget: usize) {
+        if self.scope.as_ref() != Some(&scope) {
+            *self = Self { scope: Some(scope), ..Self::default() };
+        }
+        self.gpu.limit=gpu_budget.min(192*1024*1024)/VERTEX_SIZE;
+    }
+    pub fn has(&self, scope: &str, key: &str) -> bool {
+        self.scope.as_deref() == Some(scope) && self.entries.contains_key(key)
+    }
+    fn get(&mut self, key: &str) -> Option<Rc<TerrainSpool>> {
+        let tile = self.entries.get(key)?.clone();
+        self.order.retain(|entry| entry != key);
+        self.order.push_back(key.to_owned());
+        Some(tile)
+    }
+    fn insert(&mut self, key: String, tile: Rc<TerrainSpool>) {
+        const MAX_BYTES: usize = 1024 * 1024 * 1024;
+        const MAX_TILES: usize = 2048;
+        let bytes = tile.vertices * VERTEX_SIZE;
+        if bytes > MAX_BYTES { return; }
+        self.order.retain(|entry| entry != &key);
+        if let Some(old) = self.entries.insert(key.clone(), tile) {
+            self.bytes -= old.vertices * VERTEX_SIZE;
+        }
+        self.bytes += bytes;
+        self.order.push_back(key);
+        while self.bytes > MAX_BYTES || self.entries.len() > MAX_TILES {
+            let oldest = self.order.pop_front().unwrap();
+            self.bytes -= self.entries.remove(&oldest).unwrap().vertices * VERTEX_SIZE;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CaptureGpuSpan { arena: Rc<VertexArena>, first: i32 }
+
+#[derive(Default)]
+struct CaptureGpuPool {
+    current: Option<CaptureGpuSpan>,
+    allocated: usize,
+    limit: usize,
+}
+impl CaptureGpuPool {
+    fn upload(&mut self, vertices: &[Vertex], transfers: &mut CaptureTransfers) -> Option<CaptureGpuSpan> {
+        if self.allocated>self.limit { return None; }
+        let length=vertices.len();
+        if self.current.as_ref().is_none_or(|part| part.first as usize+length>part.arena.capacity) {
+            let capacity=(16*1024*1024/VERTEX_SIZE).max(length).min(self.limit-self.allocated);
+            if capacity<length { return None; }
+            let arena=VertexArena::new(capacity).ok()?;
+            self.allocated+=capacity;
+            self.current=Some(CaptureGpuSpan{arena,first:0});
+        }
+        let part=self.current.as_mut().unwrap();
+        let stored=part.clone();
+        let started=Instant::now();
+        unsafe {
+            gl::BindBuffer(gl::ARRAY_BUFFER,part.arena.handle);
+            gl::BufferSubData(gl::ARRAY_BUFFER,part.first as isize * VERTEX_SIZE as isize,
+                std::mem::size_of_val(vertices) as isize,vertices.as_ptr().cast());
+            gl::BindBuffer(gl::ARRAY_BUFFER,0);
+            if gl::GetError()!=gl::NO_ERROR {self.limit=0;return None;}
+        }
+        transfers.stage_upload+=started.elapsed();
+        transfers.stage_bytes+=length*VERTEX_SIZE;
+        part.first+=length as i32;
+        Some(stored)
+    }
+}
+
+struct TerrainSpool {
     file: File,
     stages: HashMap<String, Vec<CaptureSlice>>,
-    scratch: Vec<u8>,
-    mesh: Mesh,
-    origin: [i32; 3],
-    pub vertices: usize,
-    pub batches: usize,
+    vertices: usize,
+    batches: usize,
 }
 struct CaptureSlice {
     offset: u64,
     length: usize,
     center: Vec3,
+    faces: Vec<Vec3>,
+    gpu: Option<CaptureGpuSpan>,
 }
+struct BorrowedCaptureSlice { stage: String, slice: CaptureSlice }
 fn capture_io(error: std::io::Error) -> String {
     format!("全景光影临时网格读写失败：{error}")
 }
-impl CaptureTerrain {
-    pub fn new(origin: [i32; 3]) -> Result<Self, String> {
+impl TerrainSpool {
+    fn new() -> Result<Self, String> {
         static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
         const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
         let name = format!("terraweave-iris-{}-{}.mesh", std::process::id(), NEXT_FILE.fetch_add(1, Ordering::Relaxed));
         let file = OpenOptions::new().read(true).write(true).create_new(true)
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(std::env::temp_dir().join(name)).map_err(capture_io)?;
-        Ok(Self {
-            file, origin, stages: HashMap::new(), scratch: Vec::new(), mesh: Mesh::default(),
-            vertices: 0, batches: 0,
-        })
+        Ok(Self { file, stages: HashMap::new(), vertices: 0, batches: 0 })
     }
-    pub fn append(&mut self, source: CaptureBatchSource) -> Result<(), String> {
-        if source.models.len() > 20_000 || source.batches.len() > 100_000 || source.light.len() > 2000 {
+    fn append(&mut self, models: &[Model], batches: &[Batch], light: &Light, origin: [i32; 3], cancelled: Option<&AtomicBool>,
+        mut device: Option<(&mut CaptureGpuPool,&mut CaptureTransfers)>) -> Result<(), String> {
+        check_capture_cancelled(cancelled)?;
+        if models.len() > 20_000 || batches.len() > 100_000 {
             return Err("全景光影图块批次超出网格限制".into());
         }
-        let light = make_light(source.light)?;
-        let triangles = source.models.iter().map(Model::triangles).collect::<Result<Vec<_>, _>>()?;
+        let triangles = models.iter().map(Model::triangles).collect::<Result<Vec<_>, _>>()?;
         self.file.seek(SeekFrom::End(0)).map_err(capture_io)?;
-        let vertices = bake_terrain(&source.models, &triangles, &source.batches, self.origin, &light, 0, false, |stage, vertices, _| {
+        let vertices = bake_terrain(models, &triangles, batches, origin, light, 0, false, |stage, vertices, _| {
+            check_capture_cancelled(cancelled)?;
             let offset = self.file.stream_position().map_err(capture_io)?;
             // Vertex has a fixed, padding-free GPU layout, checked above.
             let bytes = unsafe { std::slice::from_raw_parts(vertices.as_ptr().cast(), std::mem::size_of_val(vertices.as_slice())) };
@@ -968,39 +1079,236 @@ impl CaptureTerrain {
                 }
                 center=std::array::from_fn(|axis|(bottom[axis]+top[axis])*0.5);
             }
-            self.stages.entry(stage).or_default().push(CaptureSlice{offset,length:vertices.len(),center});
+            let faces=if stage=="gbuffers_water" {
+                vertices.chunks_exact(3).map(|face|face_center(std::array::from_fn(|i|face[i].position))).collect()
+            } else { Vec::new() };
+            let gpu=device.as_mut().and_then(|(pool,transfers)|pool.upload(&vertices,transfers));
+            self.stages.entry(stage).or_default().push(CaptureSlice{offset,length:vertices.len(),center,faces,gpu});
             Ok(())
         })?;
         self.vertices += vertices;
         self.batches += 1;
         Ok(())
     }
-    pub fn draw(&mut self, stage: &str, program: &Program, blend_eye: Option<Vec3>) -> Result<(), String> {
-        if let Some(slices) = self.stages.get(stage) {
-            let mut order:Vec<_>=slices.iter().collect();
-            if let Some(eye)=blend_eye {
-                order.sort_by(|a,b|distance_squared(b.center,eye).total_cmp(&distance_squared(a.center,eye)));
+}
+
+#[derive(Default)]
+pub struct CaptureTransfers {
+    pub file_read: Duration,
+    pub vertex_upload: Duration,
+    pub index_upload: Duration,
+    pub vertex_bytes: usize,
+    pub vertex_uploads: usize,
+    pub stage_upload: Duration,
+    pub stage_bytes: usize,
+    pub drawn_gpu_bytes: usize,
+}
+impl CaptureTransfers {
+    fn stream(&mut self, mesh: &mut Mesh, bytes: &[u8], count: usize) {
+        let started=Instant::now();
+        mesh.stream(bytes,count);
+        self.vertex_upload+=started.elapsed();
+        self.vertex_bytes+=bytes.len();
+        self.vertex_uploads+=1;
+    }
+}
+
+pub struct CaptureTerrain {
+    spool: Option<TerrainSpool>,
+    tile_keys: Vec<String>,
+    tiles: HashMap<String, Rc<TerrainSpool>>,
+    borrowed: HashMap<String,Vec<BorrowedCaptureSlice>>,
+    saved_light: Light,
+    scratch: Vec<u8>,
+    mesh: Mesh,
+    device_mesh: Mesh,
+    origin: [i32; 3],
+    cancelled: Option<Arc<AtomicBool>>,
+    pub vertices: usize,
+    pub batches: usize,
+    pub reused_tiles: usize,
+    pub prepared_tiles: usize,
+    pub prepared_vertices: usize,
+    pub borrowed_tiles: usize,
+    pub borrowed_vertices: usize,
+    pub transfers: CaptureTransfers,
+}
+impl CaptureTerrain {
+    pub fn new(origin: [i32; 3], cancelled: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            spool: None, tile_keys: Vec::new(), tiles: HashMap::new(), borrowed:HashMap::new(),saved_light:Light::new(),
+            scratch: Vec::new(), mesh: Mesh::default(),device_mesh:Mesh::default(), origin, cancelled,
+            vertices: 0, batches: 0, reused_tiles: 0, prepared_tiles: 0, prepared_vertices: 0,
+            borrowed_tiles:0,borrowed_vertices:0,
+            transfers:CaptureTransfers::default(),
+        }
+    }
+    pub fn use_cached_tiles(&mut self, keys: Vec<String>, cache: &mut CaptureTileCache) {
+        for key in &keys {
+            if let Some(tile) = cache.get(key) {
+                self.vertices += tile.vertices;
+                self.batches += tile.batches;
+                self.reused_tiles += 1;
+                self.tiles.insert(key.to_owned(), tile);
             }
-            for part in order {
-                self.file.seek(SeekFrom::Start(part.offset)).map_err(capture_io)?;
-                self.scratch.resize(part.length * VERTEX_SIZE, 0);
-                self.file.read_exact(&mut self.scratch).map_err(capture_io)?;
-                self.mesh.stream(&self.scratch, part.length);
-                if let Some(eye)=blend_eye{
-                    self.mesh.blend_centers.extend(self.scratch.chunks_exact(3*VERTEX_SIZE).map(|face|{
-                        let points=std::array::from_fn(|vertex|std::array::from_fn(|axis|{
-                            let offset=vertex*VERTEX_SIZE+axis*4;
-                            f32::from_ne_bytes(face[offset..offset+4].try_into().unwrap())
-                        }));
-                        face_center(points)
-                    }));
-                    self.mesh.sort_faces(eye, false);
+        }
+        self.tile_keys = keys;
+    }
+    pub fn borrow_preview(&mut self, scope: &str, scene: &Scene) -> Vec<String> {
+        let Some(resident)=scene.panorama_residency.as_ref().filter(|resident|resident.scope==scope && scene.origin==self.origin) else {return Vec::new()};
+        let coordinates:HashMap<_,_>=resident.keys.iter().map(|tile|(tile.key.as_str(),(tile.x,tile.z))).collect();
+        let mut borrowed=Vec::new();
+        for key in &self.tile_keys {
+            if self.tiles.contains_key(key){continue;}
+            let Some(&coordinate)=coordinates.get(key.as_str()) else {continue;};
+            let slices=scene.terrain_slices(coordinate);
+            if slices.is_empty(){continue;}
+            let vertices=slices.iter().map(|entry|entry.slice.length).sum::<usize>();
+            self.borrowed_vertices+=vertices;
+            self.vertices+=vertices;
+            self.batches+=1;
+            self.borrowed_tiles+=1;
+            self.reused_tiles+=1;
+            self.borrowed.insert(key.clone(),slices);
+            borrowed.push(key.clone());
+        }
+        borrowed
+    }
+    pub fn check_cancelled(&self) -> Result<(), String> {
+        check_capture_cancelled(self.cancelled.as_deref())
+    }
+    pub fn append(&mut self, source: CaptureBatchSource) -> Result<(), String> {
+        self.check_cancelled()?;
+        if source.light.len() > 2000 { return Err("全景光影图块批次超出光照限制".into()); }
+        let light = make_light(source.light)?;
+        if self.spool.is_none() { self.spool = Some(TerrainSpool::new()?); }
+        let spool = self.spool.as_mut().unwrap();
+        spool.append(&source.models, &source.batches, &light, self.origin, self.cancelled.as_deref(),None)?;
+        self.vertices = spool.vertices;
+        self.batches = spool.batches;
+        Ok(())
+    }
+    pub fn append_page(&mut self, page: PanoramaPageSource, cache: &mut CaptureTileCache) -> Result<(), String> {
+        self.check_cancelled()?;
+        if page.light.len() > 2000 { return Err("全景光影图块批次超出光照限制".into()); }
+        let fresh=page.light.into_iter().filter(|light|!self.saved_light.contains_key(&(light.x,light.z))).collect();
+        self.saved_light.extend(make_light(fresh)?);
+        let result=(||{
+            for PanoramaTileSource { key, reusable, parts } in page.tiles {
+                self.check_cancelled()?;
+                if self.tiles.contains_key(&key)||self.borrowed.contains_key(&key) { return Err("全景光影图块重复提交".into()); }
+                let mut spool = TerrainSpool::new()?;
+                for part in parts {
+                    let device=reusable.then_some((&mut cache.gpu,&mut self.transfers));
+                    spool.append(&part.models, &part.batches, &self.saved_light, self.origin, self.cancelled.as_deref(),device)?;
                 }
+                let tile = Rc::new(spool);
+                self.vertices += tile.vertices;
+                self.batches += tile.batches;
+                self.prepared_tiles += 1;
+                self.prepared_vertices += tile.vertices;
+                if reusable { cache.insert(key.clone(), tile.clone()); }
+                self.tiles.insert(key, tile);
+            }
+            Ok(())
+        })();
+        for [x,z] in page.temporary_light {
+            self.saved_light.remove(&(x,z));
+        }
+        result
+    }
+    pub fn check_complete(&self) -> Result<(), String> {
+        self.check_cancelled()?;
+        if self.tile_keys.iter().any(|key| !self.tiles.contains_key(key)&&!self.borrowed.contains_key(key)) {
+            return Err("全景光影图块尚未准备完整".into());
+        }
+        Ok(())
+    }
+    pub fn draw(&mut self, stage: &str, program: &Program, blend_eye: Option<Vec3>) -> Result<(), String> {
+        let disk_stage=|spool:&TerrainSpool| spool.stages.get(stage).map_or(0,Vec::len);
+        let mut order=Vec::new();
+        if let Some(spool)=self.spool.as_ref().filter(|spool|disk_stage(spool)>0){
+            order.extend(spool.stages[stage].iter().map(|part|(Some(&spool.file),part)));
+        }
+        for key in &self.tile_keys {
+            if let Some(spool)=self.tiles.get(key).filter(|spool|disk_stage(spool)>0){
+                order.extend(spool.stages[stage].iter().map(|part|(Some(&spool.file),part)));
+            }else if let Some(borrowed)=self.borrowed.get(key){
+                order.extend(borrowed.iter().filter(|part|part.stage==stage).map(|part|(None,&part.slice)));
+            }
+        }
+        if !order.is_empty() {
+            if let Some(eye)=blend_eye {
+                order.sort_by(|(_,a),(_,b)|distance_squared(b.center,eye).total_cmp(&distance_squared(a.center,eye)));
+            }
+            // Merging nearby small input slices keeps the streaming GPU buffer bounded
+            // while reducing the number of transfers and draw calls for opaque stages.
+            let merge_limit=400_000 * VERTEX_SIZE;
+            let mut merged=0;
+            let mut pieces=order.into_iter().peekable();
+            while let Some((file,part))=pieces.next(){
+                check_capture_cancelled(self.cancelled.as_deref())?;
+                let bytes=part.length * VERTEX_SIZE;
+                if merged>0 && (merged+bytes>merge_limit||part.gpu.is_some()) {
+                    self.transfers.stream(&mut self.mesh,&self.scratch[..merged],merged/VERTEX_SIZE);
+                    self.mesh.draw(program);
+                    merged=0;
+                }
+                if let Some(span)=part.gpu.as_ref(){
+                    let mesh=&mut self.device_mesh;
+                    mesh.arena=Some(span.arena.clone());
+                    mesh.first=span.first;
+                    mesh.count=part.length as i32;
+                    mesh.blend_cell=None;
+                    if let Some(eye)=blend_eye{
+                        mesh.blend_centers.clear();
+                        mesh.blend_centers.extend_from_slice(&part.faces);
+                        mesh.blend_bases.clear();
+                        mesh.blend_bases.extend((span.first as u32..(span.first+mesh.count) as u32).step_by(3));
+                        let sorting=Instant::now();
+                        mesh.sort_faces(eye,false);
+                        self.transfers.index_upload+=sorting.elapsed();
+                    }else{
+                        while let Some((_,next))=pieces.peek().filter(|(_,next)|next.gpu.as_ref().is_some_and(|next_span|
+                            Rc::ptr_eq(&span.arena,&next_span.arena)&&next_span.first==span.first+mesh.count)){
+                            mesh.count+=next.length as i32;
+                            pieces.next();
+                        }
+                    }
+                    self.transfers.drawn_gpu_bytes+=mesh.count as usize*VERTEX_SIZE;
+                    mesh.draw(program);
+                    continue;
+                }
+                let mut file=file.ok_or("光影网格缺少可读的顶点数据")?;
+                let read=Instant::now();
+                file.seek(SeekFrom::Start(part.offset)).map_err(capture_io)?;
+                self.scratch.resize(merged+bytes, 0);
+                file.read_exact(&mut self.scratch[merged..]).map_err(capture_io)?;
+                self.transfers.file_read+=read.elapsed();
+                if blend_eye.is_none()&&!self.tile_keys.is_empty(){merged+=bytes;continue;}
+                self.transfers.stream(&mut self.mesh,&self.scratch[..bytes],part.length);
+                if let Some(eye)=blend_eye{
+                    self.mesh.blend_centers.extend_from_slice(&part.faces);
+                    let sorting=Instant::now();
+                    self.mesh.sort_faces(eye, false);
+                    self.transfers.index_upload+=sorting.elapsed();
+                }
+                self.mesh.draw(program);
+            }
+            if merged>0 {
+                self.transfers.stream(&mut self.mesh,&self.scratch[..merged],merged/VERTEX_SIZE);
                 self.mesh.draw(program);
             }
         }
         Ok(())
     }
+}
+
+fn check_capture_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("全景光影预览已取消".into());
+    }
+    Ok(())
 }
 
 pub struct Scene {
@@ -1015,6 +1323,7 @@ pub struct Scene {
     pub origin: [i32; 3],
     placements: PlacementGeometry,
     light: Light,
+    panorama_residency: Option<PanoramaResidency>,
 }
 
 pub struct BakedScene {
@@ -1026,6 +1335,7 @@ pub struct BakedScene {
     placement_models: HashMap<usize, (Model, Vec<Triangle>)>,
     placements: Vec<usize>,
     light: Light,
+    panorama_residency: Option<PanoramaResidency>,
 }
 struct BakedMesh {
     stage: String,
@@ -1191,6 +1501,7 @@ pub struct SceneUpload {
     origin: [i32; 3],
     placements: PlacementGeometry,
     light: Light,
+    panorama_residency: Option<PanoramaResidency>,
     pub residency: PreviewResidency,
 }
 impl SceneUpload {
@@ -1202,7 +1513,7 @@ impl SceneUpload {
             atlas_mips: source.atlas_mips,
             uploaded_meshes: HashMap::new(),
             texture: None, mesh: None, offset: 0, fence: None,
-            vertices: source.vertices, origin: source.origin, light: source.light,
+            vertices: source.vertices, origin: source.origin, light: source.light,panorama_residency:source.panorama_residency,
             residency: PreviewResidency::default(),
             placements: PlacementGeometry { models:source.placement_models, instances:source.placements, ..PlacementGeometry::default() },
         }
@@ -1270,7 +1581,7 @@ impl SceneUpload {
         for mesh in self.uploaded_meshes.values() { mesh.remember_ranges(); }
         Scene { atlas:atlas.unwrap(), atlas_mip:self.atlas_mips[0], placement_atlas_mip:self.atlas_mips[1], placement_atlas, sun:sun.unwrap(), moon:moon.unwrap(),
             meshes:self.uploaded_meshes, vertices:self.vertices, origin:self.origin,
-            placements:self.placements, light:self.light }
+            placements:self.placements, light:self.light,panorama_residency:self.panorama_residency }
     }
 }
 
@@ -1329,7 +1640,7 @@ impl Scene {
         let placement_models = models.into_iter().zip(triangles).enumerate()
             .filter(|(i, _)| placed_models.contains(i)).collect();
         Ok(BakedScene { textures, atlas_mips:[source.atlas_mip, source.placement_atlas_mip], meshes, vertices, origin: source.origin, placement_models,
-            placements:source.placements, light })
+            placements:source.placements, light,panorama_residency:source.panorama_residency })
     }
     pub fn upload(source: BakedScene) -> Result<Self, String> {
         let [atlas, placement_atlas, sun, moon] = source.textures.map(|texture| texture.map(DecodedTexture::upload));
@@ -1344,7 +1655,7 @@ impl Scene {
         let placements = PlacementGeometry { models:source.placement_models, instances:source.placements,
             ..PlacementGeometry::default() };
         Ok(Self { atlas:atlas.unwrap(), atlas_mip:source.atlas_mips[0], placement_atlas_mip:source.atlas_mips[1], placement_atlas, sun:sun.unwrap(), moon:moon.unwrap(), meshes, vertices:source.vertices,
-            origin:source.origin, placements, light:source.light })
+            origin:source.origin, placements, light:source.light,panorama_residency:source.panorama_residency })
     }
     pub fn update_placements(&mut self, transforms: &[[f32; 16]]) -> Result<(), String> {
         self.placements.update(transforms, self.origin, &self.light)
@@ -1375,6 +1686,26 @@ impl Scene {
     pub fn visible_opaque_vertices(&self, clip: &CameraClip) -> usize {
         self.meshes.iter().filter(|(stage, _)| *stage != "gbuffers_water")
             .flat_map(|(_, mesh)| mesh.visible_ranges(clip)).map(|range| range.count as usize).sum()
+    }
+    fn terrain_slices(&self, tile: (i32,i32)) -> Vec<BorrowedCaptureSlice> {
+        let mut slices=Vec::new();
+        for (stage,mesh) in &self.meshes {
+            let Some(arena)=mesh.arena.as_ref() else {continue;};
+            let mut first_face=0;
+            for range in &mesh.ranges {
+                let length=range.count as usize;
+                let faces=length/3;
+                if range.tile==tile {
+                    let center=std::array::from_fn(|i|(range.min[i]+range.max[i])*0.5);
+                    let centers=if mesh.blend_centers.is_empty(){Vec::new()}
+                        else{mesh.blend_centers[first_face..first_face+faces].to_vec()};
+                    slices.push(BorrowedCaptureSlice{stage:stage.clone(),slice:CaptureSlice{offset:0,length,center,faces:centers,
+                        gpu:Some(CaptureGpuSpan{arena:arena.clone(),first:range.first})}});
+                }
+                first_face+=faces;
+            }
+        }
+        slices
     }
     pub fn eye_light(&self, camera: [f32; 3]) -> [i32; 2] {
         sample_light(&self.light, camera.map(|n| n.floor() as i32))

@@ -1,14 +1,14 @@
 //! Tauri IPC for the persistent, workbench-owned renderer.
 use crate::{
-    iris_mesh::{BakedScene, Batch, CaptureBatchSource, LightChunkSource, Model, Scene, SceneSource},
+    iris_mesh::{BakedScene, Batch, CaptureBatchSource, LightChunkSource, Model, PanoramaPageSource, Scene, SceneSource},
     iris_pack::PackSources,
-    iris_pipeline::{DrawFrame, Engine},
+    iris_pipeline::{DrawFrame, Engine, PanoramaSelection},
 };
 use serde_json::Value;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Sender},
-    Mutex,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 use tauri::ipc::Response;
@@ -28,6 +28,7 @@ const PREVIEW_BYTES: usize = 1920 * 1920 * 4;
 static PREVIEW: Mutex<Option<PreviewMapping>> = Mutex::new(None);
 static PREVIEW_SOURCE: Mutex<Option<(String, String, SceneSource)>> = Mutex::new(None);
 static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static PANORAMA: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
 
 struct PreviewMapping {
     token: String,
@@ -75,12 +76,14 @@ pub fn iris_preview_buffer(window: tauri::WebviewWindow, token: String) -> bool 
 
 enum Request {
     Check(PackSources, Sender<Result<Value, String>>),
-    Prepare(u64, PackSources, BakedScene, bool, Sender<Result<Value, String>>),
+    Prepare(u64, PackSources, BakedScene, bool, Option<Arc<AtomicBool>>, Option<PanoramaSelection>, Sender<Result<Value, String>>),
     Stage(u64, String, String, BakedScene, Sender<Result<bool, String>>),
     Upload(String, Sender<Result<Option<bool>, String>>),
     Activate(String, Sender<Result<bool, String>>),
     Discard(String, Sender<Result<(), String>>),
     CaptureBatch(CaptureBatchSource, Sender<Result<(), String>>),
+    PanoramaHits(PanoramaSelection, Sender<Result<Vec<String>, String>>),
+    PanoramaPage(PanoramaPageSource, Sender<Result<(), String>>),
     EndCapture(Sender<Result<(), String>>),
     Draw(DrawFrame, Sender<Result<Vec<u8>, String>>),
     Report(Sender<Result<Value, String>>),
@@ -114,9 +117,10 @@ impl RenderWorker {
                             let result = open_engine(&mut engine).and_then(|e| e.check(pack));
                             let _ = reply.send(result);
                         }
-                        Request::Prepare(generation, pack, scene, batched, reply) => {
-                            let result = if generation == CACHE_GENERATION.load(Ordering::Acquire) {
-                                open_engine(&mut engine).and_then(|e| e.prepare(pack, scene, batched))
+                        Request::Prepare(generation, pack, scene, batched, cancelled, selection, reply) => {
+                            let result = if generation == CACHE_GENERATION.load(Ordering::Acquire)
+                                && cancelled.as_ref().is_none_or(|flag| !flag.load(Ordering::Acquire)) {
+                                open_engine(&mut engine).and_then(|e| e.prepare(pack, scene, batched, cancelled, selection))
                             } else { Err("光影准备已取消".into()) };
                             let _ = reply.send(result);
                         }
@@ -137,6 +141,12 @@ impl RenderWorker {
                         }
                         Request::CaptureBatch(source, reply) => {
                             let _ = reply.send(prepared_engine(&mut engine).and_then(|e| e.add_capture_batch(source)));
+                        }
+                        Request::PanoramaHits(selection, reply) => {
+                            let _ = reply.send(Ok(engine.as_ref().map_or_else(Vec::new, |e| e.panorama_hits(selection))));
+                        }
+                        Request::PanoramaPage(page, reply) => {
+                            let _ = reply.send(prepared_engine(&mut engine).and_then(|e| e.add_panorama_page(page)));
                         }
                         Request::EndCapture(reply) => {
                             if let Some(e) = engine.as_mut() { e.end_capture(); }
@@ -180,10 +190,34 @@ pub async fn iris_check_pack(pack: PackSources) -> Result<Value, String> {
     call(|reply| Request::Check(pack, reply)).await
 }
 #[tauri::command]
-pub async fn iris_prepare(pack: PackSources, scene: SceneSource, batched: Option<bool>) -> Result<Value, String> {
+pub async fn iris_prepare(pack: PackSources, scene: SceneSource, batched: Option<bool>, panorama_token: Option<String>, panorama: Option<PanoramaSelection>) -> Result<Value, String> {
     let generation = CACHE_GENERATION.load(Ordering::Acquire);
+    let cancelled = if let Some(token) = panorama_token {
+        let current = PANORAMA.lock().unwrap();
+        Some(current.as_ref().filter(|(id, _)| id == &token).map(|(_, flag)| flag.clone()).ok_or("全景光影预览已取消")?)
+    } else { None };
     let scene = bake(scene, None).await?;
-    call(|reply| Request::Prepare(generation, pack, scene, batched.unwrap_or(false), reply)).await
+    call(|reply| Request::Prepare(generation, pack, scene, batched.unwrap_or(false), cancelled, panorama, reply)).await
+}
+
+#[tauri::command]
+pub async fn iris_panorama_hits(selection: PanoramaSelection) -> Result<Vec<String>, String> {
+    if WORKER.lock().unwrap().is_none() { return Ok(Vec::new()); }
+    call(|reply| Request::PanoramaHits(selection,reply)).await
+}
+
+#[tauri::command]
+pub fn iris_begin_panorama(token: String) {
+    let previous = PANORAMA.lock().unwrap().replace((token, Arc::new(AtomicBool::new(false))));
+    if let Some((_, flag)) = previous { flag.store(true, Ordering::Release); }
+}
+
+#[tauri::command]
+pub fn iris_cancel_panorama(token: String) {
+    let mut current = PANORAMA.lock().unwrap();
+    if current.as_ref().is_some_and(|(id, _)| id == &token) {
+        if let Some((_, flag)) = current.take() { flag.store(true, Ordering::Release); }
+    }
 }
 
 async fn bake(scene: SceneSource, preview_eye: Option<[f32; 3]>) -> Result<BakedScene, String> {
@@ -258,6 +292,11 @@ pub async fn iris_capture_batch(source: CaptureBatchSource) -> Result<(), String
 }
 
 #[tauri::command]
+pub async fn iris_panorama_page(page: PanoramaPageSource) -> Result<(), String> {
+    call(|reply| Request::PanoramaPage(page, reply)).await
+}
+
+#[tauri::command]
 pub async fn iris_end_capture() -> Result<(), String> {
     call(Request::EndCapture).await
 }
@@ -283,6 +322,7 @@ pub async fn iris_report() -> Result<Value, String> {
 #[tauri::command]
 pub async fn iris_release_gpu() -> Result<(), String> {
     CACHE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if let Some((_, flag)) = PANORAMA.lock().unwrap().take() { flag.store(true, Ordering::Release); }
     PREVIEW_SOURCE.lock().unwrap().take();
     PREVIEW.lock().unwrap().take();
     tauri::async_runtime::spawn_blocking(|| {

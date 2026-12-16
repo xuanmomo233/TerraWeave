@@ -202,7 +202,3 @@ dialog .dialog-actions > button {width:auto;min-inline-size:70px;flex:0 1 auto;m
 @media(max-width:1100px){
  .project-title#project-name {position:static;transform:none;margin-left:auto;max-width:17vw;}
 }
-#construction-analysis {max-width:min(36rem,92vw);max-height:85vh;overflow:auto}
-#construction-analysis fieldset:not([hidden]),#analysis-results {display:grid;gap:.45rem}
-#analysis-results {margin-top:.75rem}
-#analysis-results button {text-align:left;white-space:normal}

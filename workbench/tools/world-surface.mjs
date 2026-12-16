@@ -8,6 +8,7 @@ import {decodeAnvilLz4} from './anvil-lz4.mjs';
 import {normalizeAnvilPalette} from './anvil-block-palette.mjs';
 import {normalizeLegacyAnvil} from './anvil-legacy.mjs';
 import {parseNbt,readLevelNbt} from './nbt.mjs';
+import {readTerrainProjectChunk,readTerrainProjectSurface,terrainProjectIndex} from './terrain-project-source.mjs';
 export {parseNbt,readLevelNbt} from './nbt.mjs';
 
 let lastIndex;
@@ -33,6 +34,13 @@ export function worldClock(ticks){
  return {day_time:Number((time%24000n+24000n)%24000n),moon_phase:Number((time/24000n%8n+8n)%8n)};
 }
 export function worldIndex(source=worldSource()){
+ if(source?.terrain){
+  const stamp=source.directory+'\0'+source.terrain.digest;
+  if(lastIndex?.stamp===stamp)return lastIndex.index;
+  const index=terrainProjectIndex(source);
+  lastIndex={stamp,index};
+  return index;
+ }
  const directory=source?.error?undefined:source?.directory;
  const region_directory=directory?source.region_directory:null;
  const dimension=directory?source.dimension??overworld:overworld;
@@ -170,6 +178,7 @@ function chunkSource(source,voidWorld){
 export function readWorldChunk(cx,cz,source,voidWorld){
  source=chunkSource(source,voidWorld);
  if(!source||source.error)return null;
+ if(source.terrain)return readTerrainProjectChunk(cx,cz,source);
  const missing=source.void_world?voidAirChunk:null;
  const region=source.region_directory??(source.directory&&overworldRegionDirectory(source.directory));
  if(!region)return missing;
@@ -189,7 +198,11 @@ function surfaceChunk(nbt,dimension){
  if(nbt===voidAirChunk)return {block:()=>'minecraft:air',surface:()=>({y:null,state:'minecraft:air',empty:true})};
  return nbt?decodeSurfaceChunk(nbt,dimension):null;
 }
-export function readSurfaceChunk(cx,cz,source,voidWorld){source=chunkSource(source,voidWorld);return surfaceChunk(readWorldChunk(cx,cz,source),source?.dimension);}
+export function readSurfaceChunk(cx,cz,source,voidWorld){
+ source=chunkSource(source,voidWorld);
+ if(source?.terrain)return readTerrainProjectSurface(cx,cz,source);
+ return surfaceChunk(readWorldChunk(cx,cz,source),source?.dimension);
+}
 export function sampleSurface(x,z,visibleOnly=false,source,voidWorld){if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||Math.abs(x)>30000000||Math.abs(z)>30000000)throw Error('Invalid world coordinate');const chunk=readSurfaceChunk(Math.floor(x/16),Math.floor(z/16),source,voidWorld);return chunk?.surface((x%16+16)%16,(z%16+16)%16,visibleOnly)??null;}
 export function materialColor(state){const id=state.replace('minecraft:','').split('[')[0];
  if(/water|bubble_column/.test(id))return 0x397ba8;if(/lava|fire/.test(id))return 0xd65b25;if(/snow|quartz|white_concrete|white_wool/.test(id))return 0xdce4e3;if(/sand|sandstone|end_stone/.test(id))return 0xc9bd88;if(/grass|moss/.test(id))return 0x738a4b;if(/leaves|vine|fern/.test(id))return 0x405f3b;if(/log|wood|planks|stairs|slab/.test(id)&&/oak|spruce|birch|jungle|acacia|mangrove|cherry/.test(id))return /dark_oak|spruce/.test(id)?0x69533b:0xa08658;if(/dirt|mud|farmland/.test(id))return 0x7f6950;if(/terracotta|bricks/.test(id))return 0xa77963;if(/glass/.test(id))return 0x99c2c2;if(/ice/.test(id))return 0x97bdcf;if(/deepslate|blackstone|basalt/.test(id))return 0x4f5357;return 0x8a8c85;
@@ -201,7 +214,7 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
  const file=sliceY===null?path.join(cacheRoot,`tile-${level}-${tx}-${tz}.json`):null;
  const step=2**level,size=64,span=step*size,minX=tx*span,minZ=tz*span;
  const parts=index.regions.filter(r=>r.x*512<minX+span&&(r.x+1)*512>minX&&r.z*512<minZ+span&&(r.z+1)*512>minZ);
- const revision=createHash('sha256').update(JSON.stringify([4,index.world_uuid,index.minecraft,index.region_directory,index.void_world,parts.map(r=>[r.x,r.z,r.mtime,r.size])])+
+ const revision=createHash('sha256').update(JSON.stringify([4,index.world_uuid,index.minecraft,index.region_directory,index.void_world,parts.map(r=>[r.x,r.z,r.mtime,r.size]),index.terrain?.digest])+
   (sliceY===null?'':'/Y='+sliceY)).update(construction?.mapTileKey?.(tx,tz,level)??construction?.visibility_revision??'').digest('hex');
  if(file&&fs.existsSync(file)){try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===4&&old.revision===revision)return old;}catch{}}
  // Map tiles scan many columns in the same .mca. Keep one region open and read its location table once.
@@ -209,6 +222,7 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
  const missing=index.directory&&index.void_world?voidAirChunk:null;
  let reader;
  function readTileChunk(cx,cz){
+  if(index.terrain)return readSurfaceChunk(cx,cz,index);
   const regionFile=regions.get(Math.floor(cx/32)+','+Math.floor(cz/32));
   if(!regionFile)return missing&&!index.pristine_void?readSurfaceChunk(cx,cz,index):surfaceChunk(missing,index.dimension);
   if(reader?.file!==regionFile){
@@ -280,7 +294,9 @@ export function surfaceTile(tx,tz,level,cacheRoot,index=worldIndex(),sliceY=null
    availability[i]=filled?2:1;known++;
   }
  }finally{if(reader)fs.closeSync(reader.fd);}
- const result={version:4,x:tx,z:tz,level,size,step,bounds:[minX,minZ,minX+span,minZ+span],colors,heights,availability,coverage,known,revision,source:sliceY===null?'saved_anvil_surface':'saved_anvil_slice',...(sliceY===null?{}:{slice_y:sliceY})};
+ const source=index.terrain?(sliceY===null?'project_terrain_surface':'project_terrain_slice'):
+  (sliceY===null?'saved_anvil_surface':'saved_anvil_slice');
+ const result={version:4,x:tx,z:tz,level,size,step,bounds:[minX,minZ,minX+span,minZ+span],colors,heights,availability,coverage,known,revision,source,...(sliceY===null?{}:{slice_y:sliceY})};
  if(!file)return result;
  fs.mkdirSync(cacheRoot,{recursive:true});
  const temp=file+'.pending-'+process.pid;fs.writeFileSync(temp,JSON.stringify(result));fs.renameSync(temp,file);

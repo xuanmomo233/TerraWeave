@@ -95,7 +95,7 @@ export async function backupProject(project,directory,worldRecord){
   }
 
   const details=projectLocations(project.id);
-  const source=worldRecord?{...worldRecord,directory:details.source_kind==='project-world'
+  const source=worldRecord?.type==='terrain_design'?worldRecord:worldRecord?{...worldRecord,directory:details.source_kind==='project-world'
    ?path.relative(project.root,details.directory).split(path.sep).join('/'):worldRecord.directory,owned:details.source_kind==='project-world'}:null;
   await writeFile(path.join(stage,manifestName),JSON.stringify({format,version:1,name:project.name,created_at:new Date().toISOString(),
    files,directories,source},null,2),{flag:'wx'});
@@ -125,7 +125,14 @@ export async function restoreProjectBackup(directory,restoreLegacyProfile){
    const copied=await copyVerified(original,path.join(target,...portablePath(name)),name);
    if(copied.size!==file.size||copied.sha256!==file.sha256)throw Error('备份文件校验失败：'+name);
   }
-  if(data.source){
+  if(data.source?.type==='terrain_design'){
+   const {design_id,world_uuid}=data.source;
+   const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+   if(!uuid.test(design_id??'')||!uuid.test(world_uuid??'')||
+      !fs.statSync(path.join(target,'authoring','terrain-designs',design_id,'current.json'),{throwIfNoEntry:false})?.isFile())
+    throw Error('备份中的工程地形关联无效');
+   await writeFile(path.join(target,'world-source.json'),JSON.stringify({type:'terrain_design',design_id,world_uuid}),{flag:'wx'});
+  }else if(data.source){
    const {owned,directory,world_uuid,paper_world_uuid,level_sha256,dimension}=data.source;
    if(typeof directory!=='string'||typeof world_uuid!=='string'||!(/^(?:local-[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(world_uuid)))throw Error('备份中的存档关联无效');
    if(paper_world_uuid!==undefined&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(paper_world_uuid))throw Error('备份中的 Paper 世界 UUID 无效');

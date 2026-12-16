@@ -11,7 +11,7 @@ import {atlasFootprint} from './tools/atlas-footprint.mjs';
 const groupParts=new WeakMap();
 export const preparedModelParts=group=>groupParts.get(group)??[];
 
-export function createTextureAtlas(materials,previous,maxDimension=Infinity){
+export function createTextureAtlas(materials,previous,maxDimension=Infinity,reserveSlots=0){
   const maps=[...new Set([...materials].map(m=>m.map).filter(Boolean))];
   const preferredTileSize=2**Math.ceil(Math.log2(Math.max(16,...maps.map(m=>Math.max(m.image.width,m.image.height)))));
   const slots=new Map(),used=new Set([0]);
@@ -20,7 +20,9 @@ export function createTextureAtlas(materials,previous,maxDimension=Infinity){
    if(slot!==undefined){slots.set(map,slot);used.add(slot);}
   }
   const capacity=Math.max(maps.length+1,...[...used].map(slot=>slot+1));
-  const columns=2**Math.ceil(Math.log2(Math.sqrt(capacity)));
+  const nativeSlots=4**Math.floor(Math.log2(maxDimension/preferredTileSize));
+  const reserved=Math.min(reserveSlots,nativeSlots);
+  const columns=2**Math.ceil(Math.log2(Math.sqrt(Math.max(capacity,reserved))));
   const tileSize=Math.min(preferredTileSize,Math.floor(maxDimension/columns));
   if(tileSize<2)throw Error('场景模型贴图数量超出图集容量');
   const dimension=columns*tileSize;
@@ -108,6 +110,8 @@ export class TexturedWorld{
  coverageKey='';
  pendingTiles=new Map();
  preparedTiles=new WeakMap();
+ preparingTiles=new WeakMap();
+ tileReadRequests=0;
  tileCacheGeneration=0;
  tileReadMs=0;
  tilePrepareMs=0;
@@ -123,6 +127,7 @@ export class TexturedWorld{
   if(this.info?.revision!==info.revision){
    this.cancelUpdate();this.clearTileCache();this.signature='';
   }else if(this.info?.visibility_revision!==info.visibility_revision||this.info?.preview_index&&!info.preview_index)this.cancelUpdate();
+  if(this.info?.visibility_revision!==info.visibility_revision)this.tileRequestPage=null;
   this.info=info;this.tiles=this.indexTiles(info);this.completeResidency=undefined;return this.info;
  }
  cancelUpdate(){
@@ -141,14 +146,22 @@ export class TexturedWorld{
   }
   return true;
  }
- trimTileCache(){while(this.cache.size>this.capacity.cpuTiles)this.cache.delete(this.cache.keys().next().value);}
+ trimTileCache(){while(this.cache.size>this.capacity.cpuTiles+(this.tileCacheReserve?.count??0))this.cache.delete(this.cache.keys().next().value);}
+ reserveTileCache(count){
+  const reserve={count};
+  this.tileCacheReserve=reserve;
+  return ()=>{if(this.tileCacheReserve===reserve){this.tileCacheReserve=null;this.trimTileCache();}};
+ }
  setShowInvisible(value,map){this.showInvisible=value;if(map&&this.markerMaterial.map!==map){this.markerMaterial.map=map;this.markerMaterial.needsUpdate=true;}for(const group of this.meshes.values())for(const child of group.children)if(child.isPoints)child.visible=value;}
  dispose(group){for(const child of group.children)if(!child.userData.motion)child.geometry.dispose();}
  clearTileCache(){
   this.tileCacheGeneration++;
   this.cache.clear();
   this.pendingTiles.clear();
+  this.tileRequestPage=null;
   this.preparedTiles=new WeakMap();
+  this.preparingTiles=new WeakMap();
+  this.tileCacheReserve=null;
  }
  clear(){
   this.cancelUpdate();
@@ -191,8 +204,12 @@ export class TexturedWorld{
   box.max.set(x+32,tile.max_y+1-origin[1],z+32);
   return box;
  }
- wanted(eye,target,frustum,origin,limit=this.capacity.streamTiles,keepResidents=false){
-  limit=Math.min(limit,this.capacity.residentTiles);
+ visibleTiles(frustum,origin){
+  const box=new THREE.Box3();
+  return this.tiles.filter(tile=>frustum.intersectsBox(this.tileBox(tile,origin,box)));
+ }
+ wanted(eye,target,frustum,origin,limit=this.capacity.streamTiles,keepResidents=false,residentLimit=this.capacity.residentTiles){
+  limit=Math.min(limit,residentLimit);
   const box=new THREE.Box3();
   const ranked=this.tiles.map(tile=>{
    const x=tile.x*32,z=tile.z*32;
@@ -207,21 +224,42 @@ export class TexturedWorld{
   });
   ranked.sort((a,b)=>a.priority-b.priority||a.score-b.score||a.tile.x-b.tile.x||a.tile.z-b.tile.z);
   const wanted=ranked.slice(0,limit);
-  if(keepResidents)wanted.push(...ranked.slice(limit).filter(entry=>entry.retained).slice(0,this.capacity.residentTiles-wanted.length));
+  if(keepResidents)wanted.push(...ranked.slice(limit).filter(entry=>entry.retained).slice(0,residentLimit-wanted.length));
   return wanted.map(entry=>entry.tile);
  }
  tileResources(tile){
-  let vertices=0,bytes=0;
+  let vertices=0,bytes=0,animated=false;
   const materials=new Set();
   for(const group of tile.groups){
    bytes+=group.positions.length*(group.state==='minecraft:barrier'?16:4);
    for(const part of preparedModelParts(group)){
+    animated||=!!part.motion;
     vertices+=group.positions.length*indexCount(part.geometry);
     bytes+=group.positions.length*compactModelBytes(part.geometry);
     materials.add(part.material);
    }
   }
-  return {vertices,cost:Math.ceil(bytes/EXPANDED_VERTEX_BYTES),materials:[...materials]};
+  return {vertices,cost:Math.ceil(bytes/EXPANDED_VERTEX_BYTES),materials:[...materials],animated};
+ }
+ requestTile(args){
+  if(!this.batchTileReads){this.tileReadRequests++;return this.call('world_model_tile',args);}
+  const {world_revision,...tile}=args;
+  let page=this.tileRequestPage;
+  if(!page||page.world_revision!==world_revision||page.tiles.length>=8){
+   this.tileRequestPage=page={world_revision,tiles:[],waiters:[]};
+   queueMicrotask(async()=>{
+    if(this.tileRequestPage===page)this.tileRequestPage=null;
+    this.tileReadRequests++;
+    try{
+     const tiles=await this.call('world_model_tiles',{world_revision,tiles:page.tiles});
+     if(!Array.isArray(tiles)||tiles.length!==page.tiles.length||tiles.some((tile,i)=>tile?.x!==page.tiles[i].x||tile?.z!==page.tiles[i].z))
+      throw Error('返回的模型图块与请求批次不一致');
+     page.waiters.forEach(({resolve},i)=>resolve(tiles[i]));
+    }catch(error){for(const {reject} of page.waiters)reject(error);}
+   });
+  }
+  page.tiles.push(tile);
+  return new Promise((resolve,reject)=>page.waiters.push({resolve,reject}));
  }
  async tile(t,onRead){
   const {revision,visibility_revision}=this.info,visible=this.visibilityKey(t.key),key=revision+':'+t.key+(visible?':'+visible:'');
@@ -231,7 +269,7 @@ export class TexturedWorld{
   this.tileReads++;
   const started=performance.now();
   const generation=this.tileCacheGeneration;
-  const pending=this.call('world_model_tile',{x:t.x,z:t.z,world_revision:revision,...(visibility_revision!==undefined?{visibility_key:visible}:{})});
+  const pending=this.requestTile({x:t.x,z:t.z,world_revision:revision,...(visibility_revision!==undefined?{visibility_key:visible}:{})});
   this.pendingTiles.set(key,pending);
   try{
    const data=await pending;
@@ -244,9 +282,11 @@ export class TexturedWorld{
    if(this.pendingTiles.get(key)===pending)this.pendingTiles.delete(key);
   }
  }
- async prepare(data,current=()=>true){
+ async prepare(data,current=()=>true,yieldWork){
   const groups=[],position=n=>[n%32+data.bounds[0],Math.floor(n/1024)-64,Math.floor(n/32)%32+data.bounds[2]];
+  let deadline=performance.now()+BAKE_SLICE_MS;
   for(const g of data.groups){
+   if(yieldWork&&performance.now()>=deadline){await yieldWork();deadline=performance.now()+BAKE_SLICE_MS;}
    if(!current())return;
    if(helper(g.state)){groups.push(g);continue;}
    const modelState=g.model_state??g.state;
@@ -262,12 +302,12 @@ export class TexturedWorld{
   }
   return {...data,groups};
  }
- async prepareTile(raw,current){
+ async prepareTile(raw,current,yieldWork){
   const prepared=this.preparedTiles;
   let result=prepared.get(raw);
   if(!result){
    const started=performance.now();
-   const tile=await this.prepare(raw,current);
+   const tile=await this.prepare(raw,current,yieldWork);
    this.tilePrepareMs+=performance.now()-started;
    this.tilePrepares++;
    if(!tile)return;
@@ -275,6 +315,18 @@ export class TexturedWorld{
    if(this.preparedTiles===prepared)prepared.set(raw,result);
   }
   return result;
+ }
+ prepareSharedTile(raw,yieldWork){
+  const prepared=this.preparedTiles.get(raw);
+  if(prepared)return Promise.resolve(prepared);
+  const pending=this.preparingTiles.get(raw);
+  if(pending)return pending;
+  const generation=this.tileCacheGeneration,work=this.preparingTiles;
+  const task=this.prepareTile(raw,()=>generation===this.tileCacheGeneration,yieldWork);
+  work.set(raw,task);
+  const finish=()=>work.delete(raw);
+  task.then(finish,finish);
+  return task;
  }
  reuseCaptureTiles(source,revision){
   if(source.info?.revision!==revision)return;
@@ -343,11 +395,15 @@ export class TexturedWorld{
    this.coverageKey=[...this.meshes.keys()].sort().join('|');
    return await draw(groups);
   }finally{
-   for(const group of groups){this.scene.remove(group);this.dispose(group);}
+   for(const group of groups){
+    this.scene.remove(group);this.dispose(group);
+    const {x,z}=group.userData.tile;
+    this.lookups.delete(x+','+z);
+   }
    this.meshes.clear();
   }
  }
- createAtlas(materials,previous,maxDimension){return createTextureAtlas(materials,previous,maxDimension);}
+ createAtlas(materials,previous,maxDimension,reserveSlots){return createTextureAtlas(materials,previous,maxDimension,reserveSlots);}
  style(material){
   return JSON.stringify([material.transparent??false,material.opacity??1,material.side??0,material.wireframe??false,
    material.emissiveIntensity??0,material.emissive?.getHex()??0,material.alphaTest??.1,material.depthWrite??true,
@@ -419,7 +475,7 @@ export class TexturedWorld{
   }
   return group;
  }
- async update(x,z,distance,origin,bounds,eye=[x,0,z],_scale,frustum,budget=this.capacity.maxVertices,tileLimit,keepResidents=tileLimit===undefined){
+ async update(x,z,distance,origin,bounds,eye=[x,0,z],_scale,frustum,budget=this.capacity.maxVertices,tileLimit,keepResidents=tileLimit===undefined,residentLimit=this.capacity.residentTiles){
   if(!this.enabled)return;
   if(!this.info)await this.initialize();
   if(!this.enabled)return;
@@ -428,7 +484,7 @@ export class TexturedWorld{
   if(Number.isFinite(budget))budget=Math.min(budget,this.capacity.maxVertices);
   const stream=preview||totalTiles>this.capacity.residentTiles;
   const limit=tileLimit??(stream?this.capacity.streamTiles:this.capacity.residentTiles);
-  const wanted=this.wanted(eye,[x,0,z],frustum,origin,limit,keepResidents),keys=wanted.map(t=>t.key);
+  const wanted=this.wanted(eye,[x,0,z],frustum,origin,limit,keepResidents,residentLimit),keys=wanted.map(t=>t.key);
   const signature=[revision,budget,...[...keys].sort().map(key=>key+'='+this.visibilityKey(key))].join(':'),order=keys.join(':');
   const sameSet=this.signature===signature;
   const box=new THREE.Box3();
@@ -455,27 +511,33 @@ export class TexturedWorld{
   this.loadingSignature=loadingSignature;
   this.loadingGeneration=generation;
   progress();
-  const load=async()=>{
-   while(cursor<dirty.length&&current()){
-    const entry=dirty[cursor++],raw=await this.tile(entry,()=>reads++);
+  const loadEntry=async entry=>{
+    const raw=await this.tile(entry,()=>reads++);
     if(!current())return;
     if(raw.render_hash&&raw.render_hash===entry.tile?.render_hash){
      entry.tile={...raw,groups:entry.tile.groups};
     }else{
      entry.resident=undefined;
-     const prepared=await this.prepareTile(raw,current);
+     const prepared=this.batchTileReads?await this.prepareSharedTile(raw,globalThis.scheduler?.yield?.bind(globalThis.scheduler)):await this.prepareTile(raw,current);
      if(!current())return;
      Object.assign(entry,prepared);
     }
     finished++;progress();
-   }
+  };
+  const load=async()=>{
+   while(cursor<dirty.length&&current())await loadEntry(dirty[cursor++]);
   };
   const task=(async()=>{
    try{
-    const results=await Promise.allSettled([load(),load(),load(),load()]);
+    const finishReads=async jobs=>{
+     const results=await Promise.allSettled(jobs);
+     const failed=results.find(result=>result.status==='rejected');
+     if(current()&&failed)throw failed.reason;
+    };
+    if(this.batchTileReads){
+     for(let start=0;start<dirty.length&&current();start+=16)await finishReads(dirty.slice(start,start+16).map(loadEntry));
+    }else await finishReads([load(),load(),load(),load()]);
     if(!current())return;
-    const failed=results.find(r=>r.status==='rejected');
-    if(failed)throw failed.reason;
     let vertices=0,cost=0;
     const selected=entries.filter(({profile})=>{
      if(cost+profile.cost>budget)return false;

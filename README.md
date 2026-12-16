@@ -229,7 +229,7 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 内置 Agent 会从当前工程的 MCP 工具清单发现已启用的插件工具。启用「建筑模板导入」后，可以提供模板的本地路径、目标草稿和世界坐标，让 Agent 将模板导入草稿。插件停用后，其工具会从 Agent 的工具清单消失。
 
-启用「地形设计」插件后，AI 可以从平坦底图或种子预设开始，用笔划塑形、铺材质、控制植被，并布置河道和湖泊。地形方案按工程和修订保存，AI 可取样、预览并把选定地块导入规划所属的草稿。 [地形设计工具用法](workbench/SDK.md#自动生成地形)
+启用「地形设计」插件后，AI 可从空白画布、种子预设或灰度 PNG 高度图开始。把地形方案打开为工程后，地图和三维直接读取工程内的地形图块，编辑会保存为该工程的地形修订。需要在 Minecraft 使用时，可单独导出指定修订。 [地形设计工具用法](workbench/SDK.md#自动生成地形)
 
 ### Codex 面板
 
@@ -241,7 +241,7 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 输入框支持选模型和推理档位、添加或粘贴图片、在任务运行中补充要求或停止任务。工具调用、任务进度、命令输出和文件差异默认折叠，可逐项展开查看。可右键复制消息或引用，窄面板的表格会按条目排版。Codex 直接通过当前工程的 `map_workbench` MCP 查地图、编辑草稿和调用已启用的插件。需要采用建造规范时，可在任务中让 Codex 使用建造设计插件的指南。服务器写入继续使用独立的 `world_writer`。
 
-在「工具 → 插件」从文件安装并启用一次 [建造设计插件](workbench/plugins/build-design.twplugin.json)。选中规划或打开草稿，在 Agent 输入框的「工作流」中选择「选址分析」「建筑试段」或「草稿验收」，再发送任务。这次请求会带上当前目标、对应的建造规则、Skill 和工具。选中的工作流可在发送前取消，发送后会恢复为普通 Agent 的下一条消息。也可以直接用规划的「推荐建筑落点」或草稿右键菜单的「草稿验收」。点插件的「使用」查看规则、Skill 和参考资料。
+在「工具 → 插件」从文件安装并启用 [建造设计插件](workbench/plugins/build-design.twplugin.json)。选中规划或打开草稿后，可以直接对工坊内置 Codex、已连接工坊 MCP 的独立 Codex 或 Agent 说「验收当前草稿，列出问题坐标，先别修改」。AI 会按任务需要调用验收、选址和采样工具。内置 Codex 的「工作流 → 建造设计」可以把任务填到输入框，确认内容后再发送。Agent 也可以选用工作流，为本次请求加载对应建造规则和 Skill。
 
 需要让某个工程默认采用自定规则时，将[规则内容](workbench/plugins-src/build-design/AGENTS.md)合并到工程的 `AGENTS.md`，并把 [Skill 正文](workbench/plugins-src/build-design/SKILL.md)和[参考资料](workbench/plugins-src/build-design/reference.md)放入同一个 `.agents/skills/terraweave-build-design/` 目录。插件工具也可从外部 MCP 客户端按需调用。
 
@@ -286,7 +286,7 @@ Premium Wood 使用 1.20.4 JAR 验证资源。Timber Frames 的 Alpha 和 Beta �
 
 ## Codex 接口
 
-`workbench/.codex/config.toml` 配置 `map_workbench`。旧聊天尚未加载工具时，可以在 `workbench` 使用 `node tools/creative-workbench.mjs <工具名> '<JSON参数>'`。
+从可信任的源码根目录启动独立 Codex 时，项目的 `.codex/config.toml` 提供 `map_workbench`。在其他工程中连接工坊时，可按 SDK 配置该 MCP。启用插件后，新会话会发现新增工具。独立 Codex 的现有会话若仍显示旧清单，可在同一工程新建会话。
 
 - 总览与导航：`world_map_info`、`world_map_tile`、`world_surface_at`、`open_map`、`browse_world`、`open_plan_detail`。
 - 全景三维：`world_scene_info`、`world_model_tile`、`open_world_scene`、`get_scene_view`、`capture_world_scene`、`inspect_captured_scene`。`get_scene_view` 读取用户当前相机；`capture_world_scene` 未指定角度时保存当前视角。全景及精细窗口截图均支持 `show_invisible` 控制屏障图标。`world_volume_tile` 仅作为粗体块空间分析接口，不用于实景画面。
@@ -353,6 +353,10 @@ Java 1.20.1 的三维预览与截图会绘制盔甲架，并重建火把、营�
 
 `npm test` 为单元测试；`npm run test:map` 验证地表、模型及规划核心逻辑；`npm run test:storage` 检查去重与缓存。`npm run test:ui` 在隔离浏览器检查地图绘制、旋转、隐藏／删除／撤销、150% 缩放、面板边界、三维和截图恢复，不改动真实规划。`tools/verify-map-codex.mjs` 用独立 Codex 进程检查工具调用、实际读图及临时规划清理。`npm run test:writer:live` 独立启动已有测试服，执行一次可逆写入并关服。离线界面回归直接读取保存的世界。
 
-`npm run test:materials` 使用隔离场景复验原版和当前材质包的方块着色、特殊模型、贴图方向、加权变体与动画，并保存实际渲染图和检查报告。
+首次运行界面、材质或离线光影测试时，在 `workbench` 目录执行 `npm ci` 和 `npx playwright install chromium --only-shell`。Linux 环境缺少浏览器系统依赖时可使用 `npx playwright install --with-deps chromium --only-shell`。界面测试还需先执行 `npm run build`，并在工坊中配置可读取的存档、保留至少一个区域。
+
+三个脚本默认使用项目的 Playwright 和配套的无头 Chromium。需要指定路径时，可单独设置环境变量 `TERRAWEAVE_PLAYWRIGHT` 指向 Playwright 模块入口文件（如 `index.mjs`），或用 `TERRAWEAVE_CHROMIUM_EXECUTABLE_PATH` 指向 Chromium、Chrome 或 Edge 的可执行文件。
+
+`npm run test:materials` 使用隔离场景复验原版和当前材质包的方块着色、特殊模型、贴图方向、加权变体与动画，并保存实际渲染图和检查报告。界面和材质测试的默认输出目录分别为 `packages/map-visual-qa` 和 `packages/material-visual-qa`，可用 `TERRAWEAVE_UI_QA_OUTPUT` 和 `TERRAWEAVE_MATERIAL_QA_OUTPUT` 分别指定。
 
 跨版本审计可运行 `node tools/verify-vanilla-materials.mjs <客户端目录> <报告.json>`。客户端目录按 `1.20.1.jar` 等版本名放置 Mojang 原版客户端，脚本检查每版方块状态选出的模型、贴图与动画元数据。26.3 的玻璃和特殊方块可分别用 `npm run test:materials -- --glass-26.3` 和 `npm run test:materials -- --special-26.3` 出图复验。

@@ -4,6 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {PROJECT,ROOT} from './workspace-paths.mjs';
 import {readVoidWorld} from './void-world.mjs';
 import {readLevelNbt} from './nbt.mjs';
+import {terrainProjectSource} from './terrain-project-source.mjs';
 
 const localId=directory=>'local-'+createHash('sha256').update(directory.replaceAll('\\','/').toLowerCase()).digest('hex').slice(0,32);
 const localUuid=/^local-[a-f0-9]{32}$/;
@@ -110,6 +111,7 @@ export function worldSource(root=ROOT,override=root===ROOT?process.env.TERRAWEAV
  let directory,dimension;
  try{
   const link=readLink(root);
+  if(link?.type==='terrain_design')return terrainProjectSource(root,link);
   directory=link?.directory;
   dimension=link?.dimension;
   if(!directory&&override)directory=path.resolve(PROJECT,override);
@@ -148,6 +150,7 @@ function writeLink(root,source){
 export function worldLinkForBackup(expectedUuid,root=ROOT){
  const current=worldSource(root);
  if(!current?.directory)return null;
+ if(current.terrain)return {type:'terrain_design',design_id:current.terrain.design_id,world_uuid:current.world_uuid};
  if(!current.error)return {directory:current.directory,world_uuid:current.world_uuid,paper_world_uuid:current.paper_world_uuid,dimension:current.dimension,level_sha256:levelHash(current)};
  const link=readLink(root);
  const id=expectedUuid??link?.world_uuid??localId(current.directory);
@@ -158,6 +161,7 @@ export function relocateWorldSource(directory,expectedUuid,confirmLegacy,root=RO
  if(typeof directory!=='string'||!directory.trim())throw Error('请填写迁移后的存档目录');
  const old=worldLinkForBackup(expectedUuid,root);
  if(!old)throw Error('当前工程没有已关联的存档，请使用正常的读取入口');
+ if(old.type==='terrain_design')throw Error('工程地形的来源是本工程内的地形方案');
  const source=identifyWorld(directory.trim(),root,dimension??old.dimension);
  if(old.dimension&&source.dimension!==old.dimension)throw Error('迁移关联时必须保持原维度，请在独立工程打开其他维度');
  const established=expectedUuid??old.world_uuid;

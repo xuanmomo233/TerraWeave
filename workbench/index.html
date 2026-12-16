@@ -175,7 +175,6 @@
    <button id="save-plan" type="button">保存规划</button>
    <button id="delete-plan" type="button">删除规划</button>
    <button id="plan-detail" type="button">进入三维细化</button>
-   <button id="plan-sites" type="button" hidden>推荐建筑落点</button>
   </div></div></section><section id="layer-settings" class="property-section"><h3>图层管理</h3><label>图层名称<input id="layer-name" value="区域规划"></label><div class="property-actions"><button id="rename-layer">重命名</button><button id="delete-layer">删除图层</button></div></section></div><div id="inspector" hidden>
    <section class="property-section"><h3>基本信息</h3><label>名称<input id="label" aria-label="对象名称"></label><div class="property-summary" id="object-summary">未选择对象</div><div class="pending-edits" id="detail-pending-edits" hidden><span>未保存修改已暂存</span><button id="discard-detail-edits" type="button">放弃修改</button></div><div class="property-actions"><button id="save-notes">保存属性</button><button id="detail-object-action">返回地图</button></div></section>
    <section class="property-section"><h3>区域范围</h3><div class="axis-labels"><span class="x">X</span><span class="y">Y</span><span class="z">Z</span></div><div class="coords"><input id="b0" type="number" aria-label="最小 X"><input id="b1" type="number" aria-label="最小 Y"><input id="b2" type="number" aria-label="最小 Z"></div><div class="coords"><input id="b3" type="number" aria-label="最大 X"><input id="b4" type="number" aria-label="最大 Y"><input id="b5" type="number" aria-label="最大 Z"></div><div class="bounds-captions"><span>上：最小坐标</span><span>下：最大坐标</span></div><button id="save">更新区域范围</button></section>
@@ -287,25 +286,6 @@
    <button id="draft-action-submit" class="accent" type="submit">保存名称</button>
   </div>
  </form>
-</dialog>
-<dialog id="construction-analysis" aria-labelledby="analysis-title">
- <h2 id="analysis-title"></h2>
- <form id="analysis-form">
-  <fieldset id="site-options"><legend>建筑占地</legend>
-   <label>宽（格）<input id="site-width" type="number" min="1" max="128" value="12" required></label>
-   <label>深（格）<input id="site-depth" type="number" min="1" max="128" value="8" required></label>
-   <label><input id="site-rotate" type="checkbox" checked>允许旋转 90°</label>
-   <label><input id="site-water" type="checkbox">允许涉水</label>
-   <label>禁占区域（可多选）<select id="site-exclusions" multiple></select></label>
-  </fieldset>
-  <fieldset id="review-options"><legend>草稿检查</legend>
-   <label><input id="review-light" type="checkbox" checked>估算夜间暗点</label>
-   <label>入口脚部坐标（可选）<input id="walk-start" placeholder="X Y Z"></label>
-   <label>目标脚部坐标（每行一个）<textarea id="walk-targets" rows="2"></textarea></label>
-  </fieldset>
-  <div class="dialog-actions"><button type="button" id="analysis-close">关闭</button><button id="analysis-submit" class="accent">开始分析</button></div>
- </form>
- <section id="analysis-results" aria-live="polite"></section>
 </dialog>
 <dialog id="map-height-dialog">
  <form id="map-height-form">

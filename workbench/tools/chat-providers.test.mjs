@@ -226,7 +226,7 @@ for(const [protocol,rounds] of Object.entries(samples))test(protocol+' streams a
  const requests=[];
  const server=http.createServer(async(req,res)=>{
   let raw='';for await(const chunk of req)raw+=chunk;
-  const events=rounds[requests.length];requests.push(JSON.parse(raw));
+  const events=rounds[Math.min(requests.length,rounds.length-1)];requests.push(JSON.parse(raw));
   res.setHeader('content-type',protocol==='ollama'?'application/x-ndjson':'text/event-stream');
   for(const event of events){
    const data=JSON.stringify(event);
@@ -248,9 +248,14 @@ for(const [protocol,rounds] of Object.entries(samples))test(protocol+' streams a
  if(protocol==='chat')assert.deepEqual(request.messages.at(-1).content.slice(1).map(p=>p.image_url.url),images.map(i=>'data:'+i.mime+';base64,'+i.data));
  assert.equal(calls[0].name,tool.name);assert.deepEqual(calls[0].args,{});
  session.results([{...calls[0],result:'scope-verified'}]);
+ session.toolImages([{mime:'image/png',data:'dmlzdWFsLXRvb2w=',label:'河岸截图'}]);
  let answer='';
  assert.deepEqual(await session.turn([],AbortSignal.timeout(3000),delta=>answer+=delta,{finalize:true}),[]);
  assert.equal(answer,'完成');assert.match(JSON.stringify(requests[1]),/scope-verified/);
  assert.match(JSON.stringify(requests[1]),/已结束工具调用/);
+ assert.match(JSON.stringify(requests[1]),/dmlzdWFsLXRvb2w=/);
  assert.equal(requests[1].tools?.length??0,0);
+ await session.turn([],AbortSignal.timeout(3000),()=>{});
+ assert.doesNotMatch(JSON.stringify(requests[2]),/dmlzdWFsLXRvb2w=/);
+ assert.match(JSON.stringify(requests[2]),/河岸截图/);
 });

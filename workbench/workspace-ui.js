@@ -56,7 +56,6 @@ export function mountWorkspaceUI(context){
  }
  function setExtensions(flags,formats){
   extensions=flags??{model_library:true,building_templates:true};
-  macro?.setBuildDesignEnabled(extensions.build_design);
   templateFormats=formats??(extensions.building_templates?['.schem','.schematic','.litematic']:[]);
   $('template-path').placeholder=templateFormats.join(' / ');
   $('template-open').hidden=!extensions.building_templates;
@@ -1055,7 +1054,7 @@ export function mountWorkspaceUI(context){
     const name=text('strong',project.name);
     const dimension={'minecraft:the_nether':'下界','minecraft:the_end':'末地'}[project.dimension];
     const label=dimension?project.world+' · '+dimension:project.world;
-    const source=text('span',project.error?'存档不可读取':project.source_kind==='project-world'?'工程内存档 · '+label:
+    const source=text('span',project.error?'地形来源不可读取':project.source_kind==='terrain-design'?'工程地形 · '+label:project.source_kind==='project-world'?'工程内存档 · '+label:
      label?'关联存档 · '+label:'空白规划');
     if(project.directory)source.title=project.directory;
     detail.append(name,source);row.append(detail);

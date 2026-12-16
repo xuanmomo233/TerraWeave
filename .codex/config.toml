@@ -1,0 +1,7 @@
+[mcp_servers.map_workbench]
+command = "node"
+args = ["workbench/tools/creative-workbench.mjs", "--stdio"]
+startup_timeout_sec = 20
+tool_timeout_sec = 450
+default_tools_approval_mode = "approve"
+disabled_tools = ["archive_region", "archive_draft"]

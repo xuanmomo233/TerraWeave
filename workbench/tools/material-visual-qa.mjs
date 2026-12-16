@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import {fileURLToPath,pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
+import {launchQaBrowser} from './qa-browser.mjs';
 import {build} from 'vite';
 import {normalizeBlockState} from './block-states.mjs';
 import {assetRoots,ensurePackAnimationMetadata} from './render-packs.mjs';
@@ -17,8 +18,6 @@ fs.mkdirSync(out,{recursive:true});
 await ensureVanillaAssets(minecraft);
 ensurePackAnimationMetadata(assets,ROOT);
 const overlays=assetRoots(assets,ROOT);
-const {chromium}=await import(pathToFileURL(process.env.TERRAWEAVE_PLAYWRIGHT??
- 'C:/Users/杨骋达/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
 
 const colors=['white','orange','magenta','light_blue','yellow','lime','pink','gray',
  'light_gray','cyan','purple','blue','brown','green','red','black'];
@@ -276,8 +275,7 @@ const server=http.createServer((req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let browser;
 try{
- browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-networking']});
+ browser=await launchQaBrowser();
  const reports=[];
  for(const mode of glass||special?['vanilla']:['vanilla','active-pack']){
   const page=await browser.newPage();

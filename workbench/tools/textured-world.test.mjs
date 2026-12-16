@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import {TexturedWorld,preparedModelParts} from '../textured-world.js';
 import {modelPartsCache} from '../model-parts-cache.js';
 import {OfflineIrisView,irisTerrainBatches} from '../offline-iris-view.js';
+import {captureFrustum,farthestSceneDepth} from '../capture-renderer.js';
+import {composeShadedPanorama,panoramaTileReader} from '../panorama-viewport.js';
 import {applySceneLighting,changePreviewLighting,clockLabel,effectiveDayTime,nightVisionFill,previewLightingMode,readPreviewLighting,savePreviewLighting} from '../scene-lighting.js';
 
 test('selecting a shader pack leaves baked mode and changes to time do not change the mode',()=>{
@@ -822,6 +824,136 @@ test('a large world keeps the camera neighborhood and caps resident tile count',
  assert.ok(start.some(t=>t.x===0));assert.ok(end.some(t=>t.x===749));
  assert.equal(start.some(t=>t.x===749),false);
 });
+
+test('a fully visible panorama can enumerate overflow without extending residency',async()=>{
+ const world=new Harness(async(name,{x,z})=>({...tile,x,z}));
+ const capacity={...DEFAULT_RENDER_CAPACITY,residentTiles:2,streamTiles:1,maxVertices:1000};
+ const origin=[0,0,0],overhead={intersectsBox:()=>true};
+ world.setCapacity(capacity);
+ await world.initialize({revision:'overhead',occupied_chunks:[[0,0],[2,0],[4,0]]});
+ world.enabled=true;
+ assert.deepEqual(world.visibleTiles({intersectsBox:box=>box.min.x<64},origin).map(tile=>tile.key),['0,0','1,0']);
+ assert.equal(world.visibleTiles(overhead,origin).length,3);
+ const update=()=>world.update(0,0,0,origin,null,[0,80,0],undefined,overhead,world.capacity.maxVertices,3,true);
+ await update();
+ assert.equal(world.meshes.size,2);
+ assert.equal(world.allTilesResident,false);
+
+ world.setCapacity({...capacity,maxVertices:1});
+ await update();
+ assert.equal(world.meshes.size,0);
+ assert.equal(world.allTilesResident,false);
+ assert.equal(world.budgetLimited,true);
+ world.clear();
+});
+test('panorama coverage can reach terrain farther than the default camera plane',async()=>{
+ const bounds=[-12000,0,-12000,12000,127,12000],origin=bounds.slice(0,3);
+ const camera=new THREE.PerspectiveCamera(50,1,0.1,5000);
+ camera.position.set(12000,20000,12000);
+ camera.lookAt(12000,19976,11999);
+ const world=new Harness(async()=>tile);
+ await world.initialize({revision:'far',bounds,occupied_chunks:[[0,0,64,64],[500,0,64,64]]});
+ assert.equal(world.visibleTiles(captureFrustum(camera),origin).length,0);
+ camera.far=farthestSceneDepth(camera,bounds,origin)+16;
+ camera.updateProjectionMatrix();
+ assert.equal(world.visibleTiles(captureFrustum(camera),origin).length,2);
+});
+test('a shaded panorama reads only new or visibility-changed tiles while retaining its atlas',async t=>{
+ const original=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>({fillRect(){}})})};
+ t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
+ const reads=[],rendered=[];
+ const lod=new Harness(async(name,{x,z,visibility_key})=>{
+  assert.equal(name,'world_model_tile');
+  reads.push([x,z,visibility_key]);
+  return {...tile,x,z};
+ });
+ const info={revision:'saved',environment_revision:'light',visibility_revision:'original',occupied_chunks:[[0,0],[2,0],[4,0]]};
+ await lod.initialize(info);
+ const region={world_uuid:'same-world'},snapshot={bounds:[0,-64,0,95,319,31]};
+ const cache=new Set();
+ const iris={shader:'shade.zip',panoramaHits:async({keys})=>keys.filter(key=>cache.has(key)),
+  async previewPanorama(_data,pages,_view,{selection,hits,spatialAA}){
+   assert.equal(spatialAA,true);
+   const prepared=[];
+   for await(const page of pages())for(const {key} of page){prepared.push(key);cache.add(key);}
+   rendered.push({prepared,reused:hits.size});
+   return {canvases:[{}],report:{capture_batches:selection.keys.length,spatial_samples:4}};
+  },presentPanorama(){} };
+ const draw=candidates=>composeShadedPanorama({iris,data:{lod,region,snapshot},candidates,spatialAA:true},new AbortController().signal,()=>{});
+ await draw(lod.tiles.slice(0,2));
+ const scope=iris.panoramaAtlas.scope;
+ await draw(lod.tiles.slice(1));
+ assert.deepEqual(rendered[1],{prepared:['["2,0",""]'],reused:1});
+ assert.deepEqual(reads,[[0,0,''],[1,0,''],[2,0,'']]);
+ await lod.initialize({...info,visibility_revision:'updated',visibility_tiles:{'1,0':'hidden'}});
+ await draw(lod.tiles.slice(1));
+ assert.deepEqual(rendered[2],{prepared:['["1,0","hidden"]'],reused:1});
+ assert.equal(iris.panoramaAtlas.scope,scope);
+ assert.deepEqual(reads.at(-1),[1,0,'hidden']);
+ iris.panoramaAtlas.atlas.texture.dispose();
+});
+test('resident and panorama preparation share a batched tile read and the prepared model',async()=>{
+ const calls=[],started=deferred(),gate=deferred();
+ const world=new Harness(async(name,request)=>{
+  calls.push({name,request});
+  started.resolve();
+  await gate.promise;
+  return request.tiles.map(({x,z})=>({...tile,x,z}));
+ });
+ world.enabled=true;
+ world.batchTileReads=true;
+ await world.initialize({revision:'shared',visibility_revision:'current',occupied_chunks:[[0,0],[2,0]]});
+ const reader=panoramaTileReader(world,new THREE.Scene()),first=world.tiles[0];
+ const resident=world.tile(first).then(raw=>world.prepareSharedTile(raw));
+ const panorama=reader.read(first,new AbortController().signal);
+ const second=reader.read(world.tiles[1],new AbortController().signal);
+ await started.promise;
+ gate.resolve();
+ const [fromResident,fromPanorama]=await Promise.all([resident,panorama,second]);
+ assert.equal(fromPanorama,fromResident);
+ assert.equal(world.tilePrepares,2);
+ assert.deepEqual(calls,[{name:'world_model_tiles',request:{world_revision:'shared',tiles:[{x:0,z:0,visibility_key:''},{x:1,z:0,visibility_key:''}]}}]);
+ reader.staged.clear();reader.staged.markerMaterial.dispose();world.clear();
+});
+test('a late high resolution panorama texture rebuilds the atlas at native size',async t=>{
+ const original=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>({fillRect(){},clearRect(){},drawImage(){}})})};
+ t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
+ const map=new THREE.Texture({width:128,height:128});
+ const lod=new Harness(async()=>tile,new THREE.MeshBasicMaterial({map}));
+ await lod.initialize(info('saved'));
+ const region={world_uuid:'same-world'},snapshot={bounds:[0,-64,0,31,319,31]};
+ const sizes=[],scopes=[];
+ const iris={shader:'shade.zip',async previewPanorama(_data,pages,_view,{atlas,selection}){
+  sizes.push(atlas.tileSize);scopes.push(selection.scope);
+  for await(const page of pages())assert.equal(page.length,1);
+  return {canvases:[{}],report:{capture_batches:1,spatial_samples:4}};
+ },presentPanorama(){} };
+ await composeShadedPanorama({iris,data:{lod,region,snapshot,maxTextureSize:256},candidates:lod.tiles},new AbortController().signal,()=>{});
+ assert.deepEqual(sizes,[16,128]);
+ assert.notEqual(scopes[0],scopes[1]);
+ assert.equal(iris.panoramaAtlas.atlas.rects.get(map).w,127);
+ iris.panoramaAtlas.atlas.texture.dispose();map.dispose();
+});
+test('native panorama residency skips submitting a borrowed tile',async t=>{
+ const original=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>({fillRect(){}})})};
+ t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
+ const reads=[],submitted=[];
+ const lod=new Harness(async(_name,{x,z})=>{reads.push(x);return {...tile,x,z};});
+ await lod.initialize({revision:'same-world',occupied_chunks:[[0,0],[2,0]]});
+ const data={lod,region:{world_uuid:'saved'},snapshot:{bounds:[0,0,0,63,319,31]}};
+ const iris={shader:'shade.zip',async previewPanorama(_data,geometry,_view,{selection}){
+  assert.equal(selection.keys.length,2);
+  for await(const page of geometry(new Set([selection.keys[0]])))for(const {key} of page)submitted.push(key);
+  return {canvases:[{}],report:{capture_batches:2,spatial_samples:4}};
+ },presentPanorama(){} };
+ await composeShadedPanorama({iris,data,candidates:lod.tiles},new AbortController().signal,()=>{});
+ assert.deepEqual(reads,[1]);
+ assert.deepEqual(submitted,['["1,0",""]']);
+ iris.panoramaAtlas.atlas.texture.dispose();
+});
 test('initial preview only reads the nearest requested tiles even when the target is far away',async()=>{
  const calls=[];
  const world=new Harness(async(name,{x,z})=>{calls.push([x,z]);return {...tile,x,z};});
@@ -1275,6 +1407,29 @@ test('Iris reads only newly resident lighting columns and invalidates reuse on a
  iris.inputs=await iris.readInputs(data(1),'sky.zip','changed','light');
  assert.equal(requests.at(-1).light_only,false);
  assert.equal(requests.at(-1).chunk_positions.length,16);
+});
+test('the first shaded panorama shares pending resident lighting without rereading overlapping columns',async t=>{
+ const previous=globalThis.window,requests=[],started=deferred(),gate=deferred();
+ globalThis.window={__TAURI_INTERNALS__:{invoke:async(command,{args})=>{
+  assert.equal(command,'workbench_call');
+  requests.push(args);
+  if(requests.length===1){started.resolve();await gate.promise;}
+  return {pack:args.light_only?undefined:{profile:'test'},world:{world_uuid:'same',world_revision:'saved',environment_revision:'light',
+   chunks:args.chunk_positions.map(([x,z])=>({x,z}))}};
+ }}};
+ t.after(()=>{if(previous===undefined)delete globalThis.window;else globalThis.window=previous;});
+ const iris=Object.create(OfflineIrisView.prototype),data={region:{panorama:true,world_uuid:'same'},
+  lod:{enabled:true,meshes:new Map([['tile',{userData:{tile:{x:0,z:0}}}]])}};
+ const resident=iris.readInputs(data,'shade.zip','saved','light');
+ await started.promise;
+ const panorama=iris.readSavedLight(data,'shade.zip','saved','light',[[0,0],[1,1],[3,3]]);
+ gate.resolve();
+ const [preview,complete]=await Promise.all([resident,panorama]);
+ assert.equal(preview.world.chunks.length,16);
+ assert.deepEqual(complete.world.chunks,[{x:0,z:0},{x:1,z:1},{x:3,z:3}]);
+ assert.equal(preview.pack,complete.pack);
+ assert.deepEqual(requests[1].chunk_positions,[[3,3]]);
+ assert.equal(requests[1].light_only,true);
 });
 
 test('a paused Iris preview can resume presenting its resident scene before a replacement is available',async t=>{

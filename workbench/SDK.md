@@ -244,12 +244,26 @@ default_tools_approval_mode = 'prompt'
 
 ### 自动生成地形
 
-安装并启用 [地形设计插件](plugins/terrain-design.twplugin.json) 后，内置 Agent 和外接 MCP 客户端可以直接操作项目中的地形方案。方案是可回读的配方，包含种子、地貌、水系和按顺序叠加的笔划。
+安装并启用 [地形设计插件](plugins/terrain-design.twplugin.json) 后，内置 Agent 和外接 MCP 客户端可以编辑工程内的地形画布。2.0 将每列的浮点高程、整数水位、地表材质和树木密度保存到 128 × 128 图块。不同修订共享相同内容的图块；追加笔划时只写受影响的图块。旧配方可直接预览，在下一次编辑时转换为新修订。
 
 1. 用 `create_terrain_design` 创建方案。省略 `kind` 时从平坦底图开始，也可选河谷、海岛等地貌。可用 `origin: [X,Z]` 关联真实世界坐标。
 2. 用 `paint_terrain_design` 带上 `expected_revision`，追加抬高、削低、定高、平滑、材质和树木密度笔划。单点和折线可设半径与羽化，多边形可涂绘整个区域。笔划使用方案内的 `[x,z]`。河道、湖泊和海岸用 `layout.water` 定义，其控制点使用 0 到 1 的归一化坐标。修改时可替换笔划栈，或只提交需要调整的布局字段。
 3. 用 `read_terrain_design` 读取修订和取样点的高度、水位及表层方块。用 `preview_terrain_design` 获取全图俯视 PNG，默认返回文件路径和元数据，传 `include_image: true` 可附图。预览显示生成配方，可继续修改后重新预览。
 4. 选中或新建规划后用 `create_draft` 建立归属草稿。用 `prepare_terrain_tile` 冻结指定修订的窗口，再把返回的 `path` 和 `origin` 交给 `import_building_template`，并传入当前草稿修订。窗口容量沿用现有草稿导入上限，超出时按窗口分批。通过草稿差异和实际三维核对方块。
+
+**高度图与图层**。创建时可传 `heightmap_path`、`min_y`、`max_y`。输入为与画布同尺寸的 8/16 位非交错灰度 PNG，黑白值线性映射到标高范围。栅格画布每边最多 4096 格，总面积最多 4194304 列。导入后可独立编辑。用 `apply_terrain_mask` 传 `design_id`、`expected_revision`、`mask_path`、`layer` 和 `value`。抬高、定高及树木密度按灰度加权，材质和水位取 50% 轮廓。蒙版提交后成为新的笔刷基底，之前的修订仍可打开。水位笔刷使用 `kind: "water"` 和绝对 `height`；地面低于当地水位时该列出水，设为 -65 可排干。
+
+**打开为工坊工程**。调用 `generate_terrain_project` 并指定 `design_id` 和 `revision`。完成后返回 `project_id`、`project_name` 和工程内的 `terrain_directory`。地图和三维使用工程地形方案的当前修订，刷新视图即可读取最新笔刷或蒙版改动。同一成品重复导入会复用已登记的工程。
+
+**导出 Minecraft 存档**。调用 `export_terrain_world` 并指定修订。若返回 `complete: false`，继续对同一修订调用，完成后返回独立存档的 `world_directory`。导出范围为地形方案本身。三维编辑的方块草稿仍按草稿流程单独处理。
+
+蒙版可用 `min_y`、`max_y` 以及以度为单位的 `min_slope`、`max_slope` 筛选列。设 `layer: "biome"` 可涂绘生物群系，设值为 `auto` 可恢复按气候和水域选择群系。群系在 Java 存档中按 4 × 4 × 4 单元采样。预览工具的 `layer` 可选 `surface`、`height`、`water` 或 `trees`，分别查看地表、高度、水深或植被密度。
+
+**条件涂绘与连续填充**。在 `apply_terrain_mask` 或 `fill_terrain_selection` 的 `filter` 中可组合设置画布范围、高程、坡度、干湿、材质和群系。填充传入画布局部 `start: [x,z]` 时仅处理经过上下左右连通的区域。可用 `match_start` 保持起点的材质、群系或干湿类型。先传 `dry_run: true` 取得匹配列数、实际会变化的列数及边界，再用同一 `expected_revision` 提交。
+
+**工程修订和高度图**。用 `list_terrain_revisions` 查询保存记录，用 `restore_terrain_revision` 将旧修订恢复成同一方案的新修订。用 `export_terrain_heightmap` 保存整张或局部 16 位灰度 PNG。回执含 `min_y`、`max_y`、`origin` 和裁切列数，再导入时沿用同一高度映射。
+
+**内置 Agent 的三维检查**。可用 `browse_world` 查看局部，或用 `open_world_scene` 打开全景。用 `get_scene_view` 核对当前视图，再用 `set_scene_camera` 设置相机。用 `read_world_blocks` 按世界修订核对指定坐标，未知区块返回 `null`。用户要求目视检查时，Agent 可在截图工具中显式传 `include_image: true`。视觉模型每任务最多收到两张工具图片，每张随下一次模型请求提交一次，后续保留文件名和观察记录。
 
 给出地图尺寸即可自动选取地貌。省略 `seed` 时抽取并返回种子。复现时保留返回的 `kind`、种子和尺寸。可组合地貌还会返回解析后的 `layout`，可将其原样交回生成器，或只调整其中一个山体、河道或气候带。
 
@@ -365,22 +379,24 @@ Windows 开发构建需要 Visual Studio C++ 工具和 Windows SDK。macOS 开�
 
 ## 草稿验收与建筑选址
 
-启用「建造设计」插件后，可以直接使用本节的编辑器入口。内置 Agent 在输入框选择所需工作流后，会为当前请求加载选中的规则、Skill 和工具。外部 MCP 可用 `read_build_design_guide` 读取指南。要让工程默认采用自定规则，可以配置工程的 `AGENTS.md` 和 Skill 目录。
+启用「建造设计」插件后，普通 Agent 会话、工坊内置 Codex 和连接 `map_workbench` 的独立 Codex 均可发现并按需调用本节工具。用户明确要求采用插件的建造规则时，AI 可用 `read_build_design_guide` 读取指南。内置 Agent 也可选用工作流，为当前请求加载对应规则、Skill 和工具。要让工程默认采用自定规则，可以配置工程的 `AGENTS.md` 和 Skill 目录。
 
-右键工程树中的设计方案，选择「草稿验收」。`review_draft` 接收 `draft_id` 和 `draft_revision`，检查该修订改动及紧邻的存档方块。报告包含错误、待核实项和提示的总数，优先返回错误，最多列出 500 个坐标。点击问题可在三维预览中定位。相邻道路、围栏等尚未应用的其他草稿可单独验收。
+`review_draft` 接收 `draft_id` 和 `draft_revision`，检查该修订改动及紧邻的存档方块。报告包含错误、待核实项和提示的总数，优先返回错误，最多列出 500 个坐标。AI 可用 `preview_draft` 的 `focus` 参数在三维预览定位问题。相邻道路、围栏等尚未应用的其他草稿可单独验收。
 
 独立栏柱还会检查上下接触面。四侧连接均关闭时，若上下两端都有明确空隙，报告标出栏柱坐标。例如下半砖托住上方栏柱时，柱脚与砖面相隔半格。可在柱脚这一格把台阶补成双半砖，让柱础与栏柱接实。
 
 ### 重复构件的用途与位置
 
-`create_draft` 和 `update_draft` 可保存 `component_checks` 模板列表。每个模板包含名称 `name`、一组 `instances` 和一组 `checks`。实例用世界坐标 `origin` 和水平朝向 `facing` 定位。每个检查用 `role` 说明用途，`from`、`to` 定义含两端的局部方块范围，三项坐标依次为沿朝向、向上、向右。每格应匹配 `allow` 中的一个方块 ID。可选 `facing` 使用 forward、right、back、left，可选 `properties` 核对诸如半砖的 type 和楼梯的 half。传空列表可移除模板。
+`create_draft` 和 `update_draft` 可保存 `component_checks` 模板列表。每个模板包含名称 `name`、一组 `instances` 和一组 `checks`。实例用世界坐标 `origin` 和水平朝向 `facing` 定位。每个检查用 `role` 说明用途，`from`、`to` 定义含两端的局部方块范围，三项坐标依次为沿朝向、向上、向右。每格应匹配 `allow` 中的一个方块 ID。可选 `facing` 使用 forward、right、back、left，可选 `properties` 核对诸如半砖的 type 和楼梯的 half。更新草稿时传空列表可移除模板。
+
+`review_draft` 也接受本次调用的 `component_checks`。这些临时规格会同草稿原有规格一起检查，请求结束后无需写回草稿。墙柱合并后可用它复查最新修订里楼梯、门洞和平台的净空。
 
 例如以四格长凳的第一格座面为原点、沿凳长定朝向。座面从 `[0,0,0]` 到 `[3,0,0]` 应为向右的云杉楼梯；右侧栏顶从 `[0,1,1]` 到 `[3,1,1]` 应为下半砖；再上一层应留空。普通草稿验收会把每个实例的错位、多放、缺件和未知方块分别定位。预期来自施工设计，先确定样件，再登记实例。尚未声明的用途和位置仍需人工复核。
 
 ### 直桥与折线桥的桥轴
 
 
-在 `create_draft` 或 `update_draft` 中保存 `bridge_axis`。以后每次从桌面或 MCP 验收这份草稿，都会用当前修订和存档重测。可以引用 `route_plan_id`，验收时按该路线当前的 X/Z 控点顺序分段。也可以在草稿中固定设计控点 `points`。两个控点定义直桥，三个及以上控点定义折线。坐标以方块中心的格索引计，偶数宽的直桥可用半格中心。
+在 `create_draft` 或 `update_draft` 中保存 `bridge_axis`。每次调用草稿验收工具都会用当前修订和存档重测。可以引用 `route_plan_id`，验收时按该路线当前的 X/Z 控点顺序分段。也可以在草稿中固定设计控点 `points`。两个控点定义直桥，三个及以上控点定义折线。坐标以方块中心的格索引计，偶数宽的直桥可用半格中心。
 
 云梁直桥的草稿验收参数如下。每个横断面在指定 Y 范围内找到所列材料的最高一排，量两端的中点。桥面用铺装标高，屋脊用覆盖高低屋盖的高度带。半径按横断面格数设置，给实际边缘留出空隙。
 
@@ -398,6 +414,6 @@ Windows 开发构建需要 Visual Studio C++ 工具和 Windows SDK。macOS 开�
 
 可选的 `walk_start` 和 `walk_targets` 使用脚部格坐标，例如入口 `[10,65,20]` 与楼上平台 `[[18,69,20]]`。步行估算支持整砖、半砖、直楼梯和可开启的木门，按端点外扩八格检查，允许一格下落。未知区块、复杂碰撞形状或搜索预算不足时，未找到的路线可返回待核实。`lighting` 默认为 true，按附近常见方块光源估算暴露整砖上方的夜间暗点。特殊光源、局部遮光和具体生物生成条件需要游戏内复核。
 
-选中地图的区域规划，点击「推荐建筑落点」。`recommend_build_sites` 接收 `plan_id`、`width` 和 `depth`（各 1–128 格），默认同时考虑 0° 与 90° 两种占地方向。使用 `rotate: false` 固定朝向，`allow_water: true` 允许涉水，`exclude_plan_ids` 可指定其他区域为禁占范围。
+`recommend_build_sites` 接收区域规划的 `plan_id`、`width` 和 `depth`（各 1–128 格），默认同时考虑 0° 与 90° 两种占地方向。使用 `rotate: false` 固定朝向，`allow_water: true` 允许涉水，`exclude_plan_ids` 可指定其他区域为禁占范围。
 
-候选矩形需完整落在规划内。工具从存档读取地表，穿过常见植被和水体寻找地面，排除已知空域、未知列和可识别的建筑材料。地坪取占地标高的中位数，在设有规划高度时按高度范围筛选。结果中的 `cut`、`fill` 是估计的挖填格数，`water_columns`、`vegetated_columns` 是受影响的地表列数。按挖填总量加上涉水和植被代价排序，地图最多显示五个互不重叠的候选。大规划的 `stride` 表示候选起点的采样步距，每个入选占地都逐列检查。
+候选矩形需完整落在规划内。工具从存档读取地表，穿过常见植被和水体寻找地面，排除已知空域、未知列和可识别的建筑材料。地坪取占地标高的中位数，在设有规划高度时按高度范围筛选。结果中的 `cut`、`fill` 是估计的挖填格数，`water_columns`、`vegetated_columns` 是受影响的地表列数。工具按挖填总量加上涉水和植被代价排序，最多返回五个互不重叠的候选。大规划的 `stride` 表示候选起点的采样步距，每个入选占地都逐列检查。

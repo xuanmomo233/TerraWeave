@@ -4,11 +4,12 @@ type Pending=Arc<Mutex<HashMap<u64,Sender<Result<Value,String>>>>>;
 struct Worker{child:Child,input:ChildStdin,pending:Pending,state:PathBuf}
 static WORKER:OnceLock<Mutex<Option<Worker>>>=OnceLock::new();
 static TERRAIN_WORKER:OnceLock<Mutex<Option<Worker>>>=OnceLock::new();
+static LIGHT_WORKER:OnceLock<Mutex<Option<Worker>>>=OnceLock::new();
 static MAP_WORKER:OnceLock<Mutex<Option<Worker>>>=OnceLock::new();
 static IDS:AtomicU64=AtomicU64::new(1);
-fn terrain(tool:&str)->bool{matches!(tool,"world_model_tile"|"world_scene_info")}
+fn terrain(tool:&str)->bool{matches!(tool,"world_model_tile"|"world_model_tiles"|"world_scene_info")}
 pub fn handles(tool:&str)->bool{
- terrain(tool)||matches!(tool,"world_map_tile"|"render_settings"|"save_render_settings"|"ui_snapshot"|"planning_state"|"create_layer"|"update_layer"|"delete_layer"|"save_plan"|"delete_plan"|"select_plan"|"undo_plan"|"redo_plan"|"save_map_view"|"world_map_info"|"save_workspace"|"update_draft"|"list_regions"|"list_drafts"|"list_history"|"list_captures"|"workspace_status"|"workbench_status"|"read_editor_state"|"save_editor_state"|
+ terrain(tool)||matches!(tool,"offline_iris_inputs"|"world_map_tile"|"render_settings"|"save_render_settings"|"ui_snapshot"|"planning_state"|"create_layer"|"update_layer"|"delete_layer"|"save_plan"|"delete_plan"|"select_plan"|"undo_plan"|"redo_plan"|"save_map_view"|"world_map_info"|"save_workspace"|"update_draft"|"list_regions"|"list_drafts"|"list_history"|"list_captures"|"workspace_status"|"workbench_status"|"read_editor_state"|"save_editor_state"|
   "read_navigation_preferences"|"save_navigation_preference"|"workbench_panel_event"|"list_workbench_plugins"|"set_workbench_plugin_enabled"|"set_workbench_plugins_enabled"|"install_workbench_plugin"|"install_workbench_plugins"|"uninstall_workbench_plugin"|"model_library"|"read_bbmodel"|"load_mod_assets"|"workbench_render_plugins"|"world_source"|"create_draft"|"edit_draft"|"delete_draft"|"set_selection")
 }
 impl Worker{
@@ -42,22 +43,23 @@ pub fn request_in_view(tool:&str,args:Value,state:&Path,view_epoch:Option<String
  let result=receiver.recv_timeout(Duration::from_secs(175));if let Ok(mut p)=pending.lock(){p.remove(&id);}match result{Ok(result)=>result,Err(error)=>Err(format!("界面操作未完成：{error}"))}
 }
 pub fn retire(state:&Path){
- for slot in [&WORKER,&TERRAIN_WORKER,&MAP_WORKER]{
+ for slot in [&WORKER,&TERRAIN_WORKER,&LIGHT_WORKER,&MAP_WORKER]{
   if let Some(mut manager)=slot.get().and_then(|slot|slot.lock().ok()){
    if manager.as_ref().is_some_and(|worker|worker.state==state){*manager=None;}
   }
  }
 }
 fn worker_slot(tool:&str)->&'static OnceLock<Mutex<Option<Worker>>>{
- if terrain(tool){&TERRAIN_WORKER}else if tool=="world_map_tile"{&MAP_WORKER}else{&WORKER}
+ if terrain(tool){&TERRAIN_WORKER}else if tool=="offline_iris_inputs"{&LIGHT_WORKER}else if tool=="world_map_tile"{&MAP_WORKER}else{&WORKER}
 }
 #[cfg(test)]
 mod tests{
  use super::*;
  #[test]
  fn terrain_reads_reuse_workers_separate_from_editor_commands(){
-  for tool in ["select_plan","ui_snapshot","world_model_tile","world_map_tile"]{assert!(handles(tool));}
+  for tool in ["select_plan","ui_snapshot","world_model_tile","world_model_tiles","world_map_tile","offline_iris_inputs"]{assert!(handles(tool));}
   assert!(std::ptr::eq(worker_slot("world_scene_info"),worker_slot("world_model_tile")));
+  assert!(!std::ptr::eq(worker_slot("offline_iris_inputs"),worker_slot("world_model_tiles")));
   assert!(!std::ptr::eq(worker_slot("world_map_tile"),worker_slot("world_model_tile")));
   assert!(!std::ptr::eq(worker_slot("world_map_tile"),worker_slot("ui_snapshot")));
   assert!(!std::ptr::eq(worker_slot("world_model_tile"),worker_slot("ui_snapshot")));

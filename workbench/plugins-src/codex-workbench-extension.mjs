@@ -150,18 +150,19 @@ class ProjectSession {
   this.pins=this.store.pins(context.root);
   this.unreads=new Map(this.store.unread(context.root).map(entry=>[entry.id,entry]));
   this.resumed=new Set();
+  this.retiredRpcs=new Map();
   this.revision=0;
  }
  changed(){this.revision++;}
- onEvent(method,params){
+ onEvent(rpc,method,params){
   if(method==='disconnected'){
    if(this.closing)return;
-   this.ready=false;this.error=params.message;
-   for(const task of this.activeTasks)this.finish(task,'failed',params.message);
+   if(rpc===this.rpc){this.ready=false;this.error=params.message;}
+   for(const task of this.activeTasks)if(task.rpc===rpc)this.finish(task,'failed',params.message);
    this.changed();return;
   }
   if(method==='account/updated'){
-   const rpc=this.rpc;
+   if(rpc!==this.rpc)return;
    rpc?.request('account/read',{refreshToken:false}).then(info=>{
     if(rpc!==this.rpc||this.closing)return;
     this.setAccount(info);
@@ -170,7 +171,7 @@ class ProjectSession {
    return;
   }
   const view=this.views.get(params.threadId),task=view?.task;
-  if(!task)return;
+  if(!task||task.rpc!==rpc)return;
   const turnId=params.turnId??params.turn?.id;
   if(task.turn&&turnId&&turnId!==task.turn)return;
   const {rows}=view;
@@ -222,6 +223,7 @@ class ProjectSession {
   if(!view.id&&task.previous&&this.current===view){
    this.current=task.previous;this.current.error=error;this.current.notice=view.notice;
   }
+  this.releaseRetiredRpc(task.rpc);
   this.changed();
  }
  setAccount(info){
@@ -245,7 +247,8 @@ class ProjectSession {
  async connect(){
   if(this.connection)return this.connection;
   this.connection=(async()=>{
-   this.rpc=await connectCodex(this.context,(method,params)=>this.onEvent(method,params));
+   this.mcpLoadedRevision=this.mcpToolRevision;
+   this.rpc=await this.openRpc();
    this.setAccount(await this.rpc.request('account/read',{refreshToken:false}));
    this.ready=true;
    void this.loadModels();
@@ -255,10 +258,42 @@ class ProjectSession {
   })().catch(error=>{this.ready=false;this.error=error.message;this.changed();});
   return this.connection;
  }
+ async openRpc(){
+  let rpc;
+  rpc=await connectCodex(this.context,(method,params)=>{if(rpc)this.onEvent(rpc,method,params);});
+  return rpc;
+ }
+ releaseRetiredRpc(rpc){
+  const retired=this.retiredRpcs.get(rpc);
+  if(retired&&!retired.closing&&![...this.activeTasks].some(task=>task.rpc===rpc)){
+   retired.closing=rpc.close().finally(()=>{
+    retired.resolve();
+    this.retiredRpcs.delete(rpc);
+   });
+  }
+ }
+ async refreshMcpTools(){
+  while(this.mcpRefresh)await this.mcpRefresh;
+  const revision=this.mcpToolRevision;
+  if(revision===undefined||revision===this.mcpLoadedRevision)return;
+  // Some Codex versions cache tools for the lifetime of a loaded session.
+  this.mcpRefresh=this.openRpc().then(rpc=>{
+   const previous=this.rpc;
+   const retired={resumed:this.resumed};
+   retired.closed=new Promise(resolve=>{retired.resolve=resolve;});
+   this.rpc=rpc;this.resumed=new Set();this.mcpLoadedRevision=revision;
+   this.retiredRpcs.set(previous,retired);
+   this.releaseRetiredRpc(previous);
+  });
+  try{await this.mcpRefresh;}finally{this.mcpRefresh=null;}
+ }
  async close(){
   this.closing=true;
   await this.connection?.catch(()=>{});
-  await this.rpc?.close();
+  await this.mcpRefresh?.catch(()=>{});
+  await Promise.allSettled([this.rpc?.close(),...[...this.retiredRpcs].map(([rpc,retired])=>
+   rpc.close().finally(retired.resolve))]);
+  this.retiredRpcs.clear();
  }
  async reconnect(){
   if(this.activeTasks.size)throw Error('请先结束所有正在执行的会话');
@@ -470,37 +505,50 @@ class ProjectSession {
  async send(task,text,selection,images){
   const {view}=task;
   const {root}=this.context;
+  await this.refreshMcpTools();
+  if(this.closing||task.cancelled)throw Error('任务已停止');
+  const rpc=task.rpc=this.rpc,resumed=this.resumed;
+  const previous=[...this.retiredRpcs.values()].find(connection=>connection.resumed.has(view.id));
+  if(previous){
+   task.waitingForTools=true;
+   view.notice='等待后台任务让出会话，以刷新插件工具';
+   this.changed();
+   await previous.closed;
+   task.waitingForTools=false;
+   if(this.closing||task.cancelled)return;
+   view.notice=null;
+  }
   const rules=projectAgentRules(root).rules;
   const developerInstructions='你在织境工坊内协助 Minecraft 地图、规划和草稿。用 map_workbench 查询实际工程，按用户授权操作。'+
-   '通过同一个 MCP 使用已启用的插件工具。只有用户要求采用建造规范时才读取对应指南。'+
+   '通过同一个 MCP 按任务需要使用已启用的插件工具。建造设计的选址、地表采样和草稿验收可在普通会话里调用。只有用户要求采用建造规范时才读取对应指南。'+
    '作品的草稿由工坊编辑和验收，服务器写入由独立写入工具负责。'+(rules?'\n\n当前工程规则\n'+rules:'');
   const options={cwd:root,approvalPolicy:'never',sandbox:'read-only',developerInstructions};
   if(!view.id){
    const edit=task.edit;
-   const {thread,model}=edit?.lastTurnId?await this.rpc.request('thread/fork',{
+   const {thread,model}=edit?.lastTurnId?await rpc.request('thread/fork',{
     ...options,cwd:edit.cwd,threadId:edit.thread,lastTurnId:edit.lastTurnId,excludeTurns:true,
-   }):await this.rpc.request('thread/start',edit?{...options,cwd:edit.cwd}:options);
+   }):await rpc.request('thread/start',edit?{...options,cwd:edit.cwd}:options);
    if(view.task!==task)return;
    view.id=thread.id;view.origin=thread;view.model=model;view.unreadToken=null;
    this.views.set(view.id,view);this.pending.delete(view.key);
    if(this.current===view)this.remember(view);
    this.changed();
-   await verifyWorkbenchTools(this.rpc,thread.id);
-   this.resumed.add(thread.id);
+   await verifyWorkbenchTools(rpc,thread.id);
+   resumed.add(thread.id);
    if(edit?.lastTurnId)await this.history(false,view);
-  }else if(!this.resumed.has(view.id)){
-   const {model}=await this.rpc.request('thread/resume',{...options,cwd:view.origin?.cwd??root,
+  }else if(!resumed.has(view.id)){
+   const {model}=await rpc.request('thread/resume',{...options,cwd:view.origin?.cwd??root,
     threadId:view.id,excludeTurns:true});
    view.model=model;
-   await verifyWorkbenchTools(this.rpc,view.id);
-   this.resumed.add(view.id);
+   await verifyWorkbenchTools(rpc,view.id);
+   resumed.add(view.id);
   }
   const {plan_id,plan_name,draft_id,draft_label,draft_revision}=selection??{};
   const details={工程:projectName(root),规划:plan_name,规划ID:plan_id,草稿:draft_label,草稿ID:draft_id,草稿修订:draft_revision};
   const input=[...(text?[{type:'text',text,text_elements:[]}]:[]),...images,
    {type:'text',text:contextPrefix+JSON.stringify(details),text_elements:[]}];
   if(task.cancelled)throw Error('任务已停止');
-  const {turn}=await this.rpc.request('turn/start',{threadId:view.id,input,
+  const {turn}=await rpc.request('turn/start',{threadId:view.id,input,
    ...(task.settings.model?{model:task.settings.model}:{}),...(task.settings.effort?{effort:task.settings.effort}:{})});
   this.store.save(root,view.id,(!task.edit&&(view.origin?.name||view.origin?.preview?.slice(0,60)))||titleFrom(text));
   if(view.task===task){
@@ -512,8 +560,9 @@ class ProjectSession {
  async stopTask(task){
   if(!task)return;
   task.cancelled=true;
+  if(task.waitingForTools){this.finish(task,'interrupted');return;}
   if(task.turn){
-   try{await this.rpc.request('turn/interrupt',{threadId:task.view.id,turnId:task.turn});}
+   try{await task.rpc.request('turn/interrupt',{threadId:task.view.id,turnId:task.turn});}
    catch(error){task.cancelled=false;this.changed();throw error;}
   }
   this.changed();
@@ -525,7 +574,7 @@ class ProjectSession {
   const view=this.requireCurrent(viewKey),task=view.task;
   if(!task?.turn||task.cancelled)throw Error('当前任务尚未开始或已经结束');
   if(typeof text!=='string'||!text.trim()||text.length>28000)throw Error('请输入要补充的内容');
-  await this.rpc.request('turn/steer',{threadId:view.id,expectedTurnId:task.turn,
+  await task.rpc.request('turn/steer',{threadId:view.id,expectedTurnId:task.turn,
    input:[{type:'text',text:text.trim(),text_elements:[]}]});
  }
  async accountDetails(){
@@ -587,7 +636,11 @@ async function handle(event,context){
  if(event.action==='upload_cancel'){uploads.cancel(event.batch,context.root);return true;}
  let session=sessions.get(context.root);
  if(!session){session=new ProjectSession(context);sessions.set(context.root,session);}
- if(event.action==='state'){await session.connect();return {...session.state(event.since),selection:context.selection};}
+ session.mcpToolRevision=context.mcpToolRevision;
+ if(event.action==='state'){
+  await session.connect();
+  return {...session.state(event.since),selection:context.selection,agentWorkflows:context.agentWorkflows??[]};
+ }
  if(event.action==='reconnect')await session.reconnect();
  else if(event.action==='account')return session.accountDetails();
  else if(event.action==='configure')session.configure(event.model??null,event.effort??null);

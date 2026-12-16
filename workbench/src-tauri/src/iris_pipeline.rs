@@ -1,13 +1,13 @@
 use crate::{
     iris_context::{gl, Context},
     iris_lighting::{LegacyLightmap, ShaderLighting, TorchFlicker},
-    iris_mesh::{BakedScene, CameraClip, CaptureBatchSource, CaptureTerrain, Scene, SceneUpload, Texture},
+    iris_mesh::{BakedScene, CameraClip, CaptureBatchSource, CaptureTerrain, CaptureTileCache, PanoramaPageSource, Scene, SceneUpload, Texture},
     iris_pack::{driver, image_format, Pack, PackSources, Program},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use base64::{engine::general_purpose::STANDARD,Engine as _};
-use std::{ptr::null, time::Instant};
+use std::{ptr::null, sync::{Arc, atomic::AtomicBool}, time::Instant};
 
 const IDENTITY: [f32; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
@@ -1184,6 +1184,8 @@ pub struct Engine {
     resources: Option<Resources>,
     staged_scene: Option<(String, SceneUpload)>,
     capture: Option<CaptureTerrain>,
+    capture_tiles: CaptureTileCache,
+    preview_scene: Option<Scene>,
     checked: Option<Pack>,
     framebuffer: Framebuffer,
     scratch: Framebuffer,
@@ -1200,6 +1202,8 @@ impl Engine {
             resources: None,
             staged_scene: None,
             capture: None,
+            capture_tiles: CaptureTileCache::default(),
+            preview_scene: None,
             checked: None,
             framebuffer: Framebuffer::new(),
             scratch: Framebuffer::new(),
@@ -1233,19 +1237,36 @@ impl Engine {
         self.checked=Some(pack);
         Ok(json!({"compiled_programs":count,"driver":driver()}))
     }
-    pub fn prepare(&mut self, pack: PackSources, scene: BakedScene, batched: bool) -> Result<Value, String> {
+    pub fn prepare(&mut self, pack: PackSources, scene: BakedScene, batched: bool,
+        cancelled: Option<Arc<AtomicBool>>, selection: Option<PanoramaSelection>) -> Result<Value, String> {
+        let interactive = cancelled.is_some();
+        if interactive && self.resources.as_ref().is_none_or(|active| active.pack.hash != pack.hash) {
+            return Err("驻留光影因配置变化需要重新准备".into());
+        }
         self.staged_scene = None;
         let started = self.profile.then(Instant::now);
         let scene = Scene::upload(scene)?;
         if let Some(started) = started {
             eprintln!("iris-prepare {}", json!({"upload_ms":started.elapsed().as_secs_f64()*1000.,"vertices":scene.vertices,"batched":batched}));
         }
-        let capture = batched.then(|| CaptureTerrain::new(scene.origin)).transpose()?;
+        let mut capture = batched.then(|| CaptureTerrain::new(scene.origin, cancelled));
+        let mut borrowed=Vec::new();
+        if let (Some(capture), Some(selection)) = (capture.as_mut(), selection) {
+            self.capture_tiles.select_scope(selection.scope.clone(),selection.gpu_budget);
+            capture.use_cached_tiles(selection.keys, &mut self.capture_tiles);
+            if let Some(active)=self.resources.as_ref(){borrowed=capture.borrow_preview(&selection.scope,&active.scene);}
+        }
         if let Some(active)=self.resources.as_mut().filter(|r|r.pack.hash==pack.hash){
-            active.replace_scene(scene);
-            active.buffers=None;
+            if interactive {
+                self.preview_scene = Some(std::mem::replace(&mut active.scene, scene));
+                active.previous = None;
+                active.shadow_bake = None;
+            } else {
+                active.replace_scene(scene);
+                active.buffers=None;
+            }
             self.capture=capture;
-            return Ok(json!({"compiled_programs":active.pack.programs.len(),"driver":driver(),"reused":true}));
+            return Ok(json!({"compiled_programs":active.pack.programs.len(),"driver":driver(),"reused":true,"borrowed":borrowed}));
         }
         if self.checked.as_ref().is_none_or(|p|p.hash!=pack.hash){self.check(pack)?;}
         let compiled=self.checked.take().unwrap();
@@ -1296,12 +1317,28 @@ impl Engine {
         if let Some(state)=self.resources.as_mut(){state.shadow_bake=None;}
         self.capture.as_mut().ok_or("尚未开始全景光影出图")?.append(source)
     }
+    pub fn panorama_hits(&self, selection: PanoramaSelection) -> Vec<String> {
+        selection.keys.into_iter().filter(|key| self.capture_tiles.has(&selection.scope, key)).collect()
+    }
+    pub fn add_panorama_page(&mut self, source: PanoramaPageSource) -> Result<(), String> {
+        let started = self.profile.then(Instant::now);
+        let capture = self.capture.as_mut().ok_or("尚未开始全景光影出图")?;
+        let result = capture.append_page(source, &mut self.capture_tiles);
+        if let Some(started) = started {
+            eprintln!("iris-panorama-prepare {}", json!({"elapsed_ms":started.elapsed().as_secs_f64()*1000.}));
+        }
+        result
+    }
     pub fn end_capture(&mut self) {
         self.capture = None;
-        if let Some(state)=self.resources.as_mut(){state.shadow_bake=None;}
+        if let Some(state)=self.resources.as_mut(){
+            if let Some(scene)=self.preview_scene.take(){state.replace_scene(scene);}
+            state.shadow_bake=None;
+        }
     }
     pub fn draw(&mut self, mut frame: DrawFrame) -> Result<Vec<u8>, String> {
         frame.validate()?;
+        if let Some(capture)=self.capture.as_ref(){capture.check_complete()?;}
         let mut max_size = 0;
         unsafe { gl::GetIntegerv(gl::MAX_TEXTURE_SIZE, &mut max_size); }
         if frame.width > max_size || frame.height > max_size {
@@ -1403,6 +1440,7 @@ impl Engine {
                 rendering.sequence += 1;
             }
             if let Some(timers) = &timers { timers.mark(2); }
+            if let Some(capture)=capture.as_ref(){capture.check_cancelled()?;}
             let resolve = if antialias { state.resolved_screen.as_ref().map(|(_,_,tex)|tex) } else { None };
             let rgba = rendering.read_final(output_width, output_height, resolve)?;
             if let Some(timers) = &timers { timers.mark(3); }
@@ -1430,9 +1468,15 @@ impl Engine {
             }
             state.sequence = sequence + u64::from(frame.samples);
             let (capture_batches, capture_vertices) = capture.as_ref().map_or((0, 0), |c| (c.batches, c.vertices));
+            let capture_cache=capture.as_ref().map(|c|json!({"reused_tiles":c.reused_tiles,"prepared_tiles":c.prepared_tiles,
+                "prepared_vertices":c.prepared_vertices,"vertex_upload_bytes":c.transfers.vertex_bytes,
+                "vertex_uploads":c.transfers.vertex_uploads,"vertex_upload_cpu_ms":c.transfers.vertex_upload.as_millis(),
+                "index_sort_upload_cpu_ms":c.transfers.index_upload.as_millis(),"mesh_read_cpu_ms":c.transfers.file_read.as_millis(),
+                "staged_vertex_bytes":c.transfers.stage_bytes,"staged_upload_cpu_ms":c.transfers.stage_upload.as_millis(),
+                "gpu_draw_bytes":c.transfers.drawn_gpu_bytes,"resident_gpu_tiles":c.borrowed_tiles,"resident_gpu_vertices":c.borrowed_vertices}));
             self.report = json!({"archive":state.pack.name,"archive_sha256":state.pack.archive_sha256,"render_profile_sha256":state.pack.hash,"driver":driver(),
               "compiled_programs":state.pack.programs.len(),"stages":passes,"vertices":state.scene.vertices+capture_vertices,"placed_model_vertices":state.scene.placement_vertices(),
-              "capture_batches":capture_batches,"baked_shadow":frame.baked_shadow,"shadow_reused":reuse_shadow,"shadow_bakes":state.shadow_bakes,
+              "capture_batches":capture_batches,"capture_cache":capture_cache,"baked_shadow":frame.baked_shadow,"shadow_reused":reuse_shadow,"shadow_bakes":state.shadow_bakes,
               "frame":state.sequence,"temporal_samples":frame.samples,"history_reset":reset,
               "shader_time":frame.time_counter,"width":output_width,"height":output_height,"spatial_samples":if antialias {4} else {1},"night_vision":frame.night_vision,"shadow_size":shadow_size,
               "client_lightmap":frame.vanilla_day_cos.is_some().then_some("java-1.20.1"),"eye_brightness":eye_light,
@@ -1451,11 +1495,21 @@ impl Engine {
     }
     pub fn release(&mut self) {
         self.capture = None;
+        self.capture_tiles = CaptureTileCache::default();
+        self.preview_scene = None;
         self.staged_scene = None;
         self.resources = None;
         self.checked = None;
         unsafe { gl::Finish(); }
     }
+}
+
+#[derive(Deserialize)]
+pub struct PanoramaSelection {
+    pub scope: String,
+    pub keys: Vec<String>,
+    #[serde(default)]
+    pub gpu_budget: usize,
 }
 impl Drop for Engine {
     fn drop(&mut self) {

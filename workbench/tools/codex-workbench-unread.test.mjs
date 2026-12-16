@@ -9,13 +9,14 @@ import {build} from 'esbuild';
 test('Codex completion and failure stay unread until the matching displayed result is acknowledged',async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'tw-codex-unread-'));
  const project=fileURLToPath(new URL('../',import.meta.url));
- const context={root,primary:root,project};
+ const context={root,primary:root,project,mcpToolRevision:'before-install'};
  const threads=new Map();
- let serial=0,onEvent;
+ let serial=0,connections=0;
+ const closed=new Set(),eventsByThread=new Map();
  const transportKey='tw-codex-unread-transport';
  globalThis[transportKey]={
   connect(callback){
-   onEvent=callback;
+   const connection=++connections;
    return {async request(method,params){
     if(method==='account/read')return {account:{type:'chatgpt',email:'fixture@example.invalid'}};
     if(method==='model/list')return {data:[]};
@@ -33,11 +34,12 @@ test('Codex completion and failure stay unread until the matching displayed resu
       {id:'message-'+n,type:'userMessage',content:params.input},
      ]};
      thread.name??=params.input[0].text;thread.turns.unshift(turn);
-     onEvent('turn/started',{threadId:thread.id,turn});
+     eventsByThread.set(thread.id,callback);
+     callback('turn/started',{threadId:thread.id,turn});
      return {turn};
     }
     throw Error('Unexpected Codex method: '+method);
-   },async close(){}};
+   },async close(){closed.add(connection);}};
   },
  };
  let extension;
@@ -72,7 +74,7 @@ test('Codex completion and failure stay unread until the matching displayed resu
   const [turn]=threads.get(threadId).turns;
   turn.status=status;
   if(status==='failed')turn.error={message:'模拟任务失败'};
-  onEvent('turn/completed',{threadId,turn});
+  eventsByThread.get(threadId)('turn/completed',{threadId,turn});
  }
  function row(state,id){return state.threads.find(item=>item.id===id);}
 
@@ -97,9 +99,34 @@ test('Codex completion and failure stay unread until the matching displayed resu
  const read=await send('mark_read',{viewKey:opened.viewKey,token:firstToken});
  assert.equal(row(read,completed).unread,false);
  assert.equal(row(read,failed).unread,true);
- await start('复核地形');
+ await start('复核准备');
+ finish(completed,'completed');
+ await send('select',{thread:null});
+ const background=await start('后台任务');
+ await send('select',{thread:completed});
+ const previousConnection=connections;
+ context.mcpToolRevision='after-install';
+ context.agentWorkflows=[{id:'build_design:review',pluginTitle:'建造设计',title:'草稿验收',requires:'draft'}];
+ assert.deepEqual((await send('state')).agentWorkflows,context.agentWorkflows);
+ assert.equal(connections,previousConnection);
+ await send('send',{text:'复核地形'});
+ let waiting;
+ for(let i=0;i<20&&!waiting?.notice;i++){
+  waiting=await send('state');
+  if(!waiting.notice)await new Promise(resolve=>setImmediate(resolve));
+ }
+ assert.match(waiting.notice,/刷新插件工具/);
+ assert.equal(connections,previousConnection+1);
+ assert.equal(closed.has(previousConnection),false);
+ finish(background,'completed');
+ assert.equal(closed.has(previousConnection),true);
+ for(let i=0;i<20&&!(await send('state')).canSteer;i++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal((await send('state')).canSteer,true);
  finish(completed,'completed');
  const afterRetry=await send('mark_read',{viewKey:opened.viewKey,token:firstToken});
  assert.notEqual(afterRetry.unreadToken,firstToken);
  assert.equal(row(afterRetry,completed).unread,true);
+ await start('再看地形');
+ assert.equal(connections,previousConnection+1);
+ finish(completed,'completed');
 });

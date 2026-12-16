@@ -14,8 +14,12 @@ mod clipboard;
  use serde_json::Value;
  const MESSAGE:&str="此平台尚未提供原版光影的 OpenGL 后端";
  #[tauri::command] pub async fn iris_check_pack(pack:Value)->Result<Value,String>{drop(pack);Err(MESSAGE.into())}
- #[tauri::command] pub async fn iris_prepare(pack:Value,scene:Value,batched:Option<bool>)->Result<Value,String>{let _=(pack,scene,batched);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_prepare(pack:Value,scene:Value,batched:Option<bool>,panorama_token:Option<String>,panorama:Option<Value>)->Result<Value,String>{let _=(pack,scene,batched,panorama_token,panorama);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_panorama_hits(selection:Value)->Result<Vec<String>,String>{drop(selection);Err(MESSAGE.into())}
+ #[tauri::command] pub fn iris_begin_panorama(token:String){drop(token);}
+ #[tauri::command] pub fn iris_cancel_panorama(token:String){drop(token);}
  #[tauri::command] pub async fn iris_capture_batch(source:Value)->Result<(),String>{drop(source);Err(MESSAGE.into())}
+ #[tauri::command] pub async fn iris_panorama_page(page:Value)->Result<(),String>{drop(page);Err(MESSAGE.into())}
  #[tauri::command] pub async fn iris_end_capture()->Result<(),String>{Err(MESSAGE.into())}
  #[tauri::command] pub async fn iris_draw(frame:Value)->Result<Value,String>{drop(frame);Err(MESSAGE.into())}
  #[tauri::command] pub fn iris_begin_preview(token:String,pack_hash:String,scene:Value){let _=(token,pack_hash,scene);}
@@ -280,7 +284,7 @@ fn main(){
  }).plugin(tauri_plugin_dialog::init()).setup(|app|{
   if let Some(window)=app.get_webview_window("main"){workbench::monitor_window(window);}
   Ok(())
- }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_capture_batch,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,open_reference_link,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
+ }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_begin_panorama,iris_native::iris_cancel_panorama,iris_native::iris_panorama_hits,iris_native::iris_capture_batch,iris_native::iris_panorama_page,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,open_reference_link,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
 }
 #[cfg(test)]mod tests{
  use super::*;

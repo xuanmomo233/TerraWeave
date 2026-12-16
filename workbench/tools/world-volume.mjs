@@ -50,7 +50,7 @@ export function greedyVolume(cells,dims,origin=[0,0,0],step=1){
 }
 export function volumeTile(tx,tz,level,root,index=worldIndex()){
  if(![tx,tz,level].every(Number.isSafeInteger)||level<0||level>6||Math.abs(tx)>500000||Math.abs(tz)>500000)throw Error('Invalid volume tile');
- const step=2**level,span=64*step,minX=tx*span,minZ=tz*span,parts=index.regions.filter(r=>r.x*512<minX+span+step&&(r.x+1)*512>minX-step&&r.z*512<minZ+span+step&&(r.z+1)*512>minZ-step),revision=digest([index.world_uuid,parts.map(r=>[r.x,r.z,r.size,r.mtime])]),file=path.join(root,`volume-${level}-${tx}-${tz}.json`);
+ const step=2**level,span=64*step,minX=tx*span,minZ=tz*span,parts=index.regions.filter(r=>r.x*512<minX+span+step&&(r.x+1)*512>minX-step&&r.z*512<minZ+span+step&&(r.z+1)*512>minZ-step),revision=digest([index.world_uuid,parts.map(r=>[r.x,r.z,r.size,r.mtime]),index.terrain?.digest]),file=path.join(root,`volume-${level}-${tx}-${tz}.json`);
  try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===2&&old.revision===revision)return old;}catch{}
  const {min_y=-64,max_y=319}=index;
  const dims=[64,(max_y-min_y+1)/step,64],stride=66,layer=stride*stride,cells=new Uint32Array(layer*(dims[1]+2)),tops=new Int16Array(cells.length);tops.fill(-32768);let chunks=0;const unreadable=[],barriers=new Map(),markerStep=Math.max(4,step);

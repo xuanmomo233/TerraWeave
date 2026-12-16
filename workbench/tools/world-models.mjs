@@ -51,7 +51,7 @@ function renderHash(tile){
 }
 export function modelTile(tx,tz,root,index=worldIndex(),construction){
  refreshModelAssets();
- if(![tx,tz].every(Number.isSafeInteger)||Math.abs(tx)>1000000||Math.abs(tz)>1000000)throw Error('Invalid model tile');const minecraft=index.minecraft??baselineMinecraft,minX=tx*32,minZ=tz*32,regions=index.regions.filter(r=>r.x*512<minX+33&&(r.x+1)*512>minX-1&&r.z*512<minZ+33&&(r.z+1)*512>minZ-1),revision=createHash('sha256').update(JSON.stringify([index.world_uuid,index.region_directory,minecraft,regions.map(r=>[r.x,r.z,r.mtime,r.size])])).update(packRevision).update(construction?.tileKey(tx,tz)??'').digest('hex'),file=path.join(root,`models-${tx}-${tz}.json`);
+ if(![tx,tz].every(Number.isSafeInteger)||Math.abs(tx)>1000000||Math.abs(tz)>1000000)throw Error('Invalid model tile');const minecraft=index.minecraft??baselineMinecraft,minX=tx*32,minZ=tz*32,regions=index.regions.filter(r=>r.x*512<minX+33&&(r.x+1)*512>minX-1&&r.z*512<minZ+33&&(r.z+1)*512>minZ-1),revision=createHash('sha256').update(JSON.stringify([index.world_uuid,index.region_directory,minecraft,regions.map(r=>[r.x,r.z,r.mtime,r.size]),index.terrain?.digest])).update(packRevision).update(construction?.tileKey(tx,tz)??'').digest('hex'),file=path.join(root,`models-${tx}-${tz}.json`);
  const cacheVersion=15,clockTime=Number.isFinite(index.day_time)?Math.floor(index.day_time/20)*20:null;
  try{const old=JSON.parse(fs.readFileSync(file,'utf8'));if(old.version===cacheVersion&&old.revision===revision&&
   (!Object.hasOwn(old,'clock_time')||old.clock_time===clockTime)&&savedMapDependenciesCurrent(index,old.map_files)){old.render_hash??=renderHash(old);return old;}}catch{}
@@ -74,12 +74,17 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
   if(chunks[slot]!==undefined)return chunks[slot];
   let n;try{n=readWorldChunk(cx,cz,index);}catch{}
   if(!completeAnvilChunk(n)){chunks[slot]=null;unknown.push([cx,cz]);return null;}
-  const sections=new Map();
+  const sections=new Map(),constant=new Map();
   for(const s of n.sections??[]){
    if(!s.block_states?.palette)continue;
-   const local=sectionIndices(s);if(!local)continue;
    const palette=s.block_states.palette.map(p=>idFor(stateName(p))),cells=new Uint32Array(4096);
-   for(let i=0;i<4096;i++)cells[i]=palette[local[i]];
+   if(palette.length===1){
+    cells.fill(palette[0]);
+    if(!construction)constant.set(s.Y,palette[0]);
+   }else{
+    const local=sectionIndices(s);if(!local)continue;
+    for(let i=0;i<4096;i++)cells[i]=palette[local[i]];
+   }
    sections.set(s.Y,cells);
   }
   const entities=new Map();
@@ -106,7 +111,7 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
     for(const [cy,cells] of sections)generated.section(cx,cz,cy,cells,names,idFor,handled.get(cy));
    }
   }
-  return chunks[slot]={sections,entities};
+  return chunks[slot]={sections,entities,constant};
  }
  function at(x,y,z){
   if(y< -64||y>319)return 0;
@@ -123,11 +128,17 @@ export function modelTile(tx,tz,root,index=worldIndex(),construction){
    const y0=sectionY*16;
    if(y0< -64||y0>319)continue;
    const below=c.sections.get(sectionY-1),above=c.sections.get(sectionY+1);
+   const uniform=traits[c.constant.get(sectionY)];
+   if(uniform?.air)continue;
+   const interiorSolid=uniform?.solid&&!uniform.helper&&!uniform.fluidOnly;
+   if(interiorSolid)total+=4096;
    for(let i=0;i<4096;i++){
+    const a=i&15,b=i>>8,d=(i>>4)&15;
+    if(interiorSolid&&a>0&&a<15&&b>0&&b<15&&d>0&&d<15)continue;
     const material=traits[cells[i]];
     if(material.air)continue;
-    total++;
-    const a=i&15,b=i>>8,d=(i>>4)&15,x=x0+a,y=y0+b,z=z0+d,kind=material.kind;
+    if(!interiorSolid)total++;
+    const x=x0+a,y=y0+b,z=z0+d,kind=material.kind;
     around[0]=a<15?cells[i+1]:at(x+1,y,z);
     around[1]=a>0?cells[i-1]:at(x-1,y,z);
     around[2]=b<15?cells[i+256]??0:y===319?0:above?.[i-3840]??0;

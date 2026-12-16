@@ -258,6 +258,54 @@ function composedMaterial(field, i, y, slope, patch, snowLine) {
  return patch > 0.17 ? soil : grass;
 }
 
+function valleyMaterial(field,i,x,z,slope,patch,snowLine){
+ const {ground,elevation,waterY,seed,width,depth}=field;
+ const y=ground[i],aboveWater=y-waterY,bank=field.riverBanks?.[i]??0;
+ const rock=field.geology[i],climate=field.biome[i];
+ if(field.lakeMargin?.[i]===sandyLakeMargin||field.dunes[i]||climate===aridCode)
+  return composedMaterial(field,i,y,slope,patch,snowLine);
+ if(field.wet[i]||field.highWet[i]){
+  if(bank&&climate!==tropicalCode)return slope>.66?gravel:patch>.12?sand:mud;
+  return composedMaterial(field,i,y,slope,patch,snowLine);
+ }
+ if(climate===borealCode&&y>snowLine+13*patch&&slope<1.02)return snow;
+ const left=Math.max(0,x-4),right=Math.min(width-1,x+4);
+ const north=Math.max(0,z-4),south=Math.min(depth-1,z+4);
+ const broadSlope=Math.hypot((elevation[z*width+right]-elevation[z*width+left])/(right-left),
+  (elevation[south*width+x]-elevation[north*width+x])/(south-north));
+ const seams=noise(x,z,26,seed+468),edge=noise(x,z,6,seed+471);
+ const exposed=0.67*broadSlope+0.33*slope+0.46*seams+0.20*edge+clamp(aboveWater/100)*0.12;
+ if(rock===volcanicCode&&aboveWater>13)return patch>0.06?basalt:blackstone;
+ if(exposed>0.79||slope>1.17){
+  if(rock===limestoneCode)return seams>0.20&&edge>-.13?calcite:stone;
+  if(rock===sedimentCode)return seams>0.17&&edge>-.19?sandRock:andesite;
+  return seams+edge*.2>0.08?andesite:stone;
+ }
+ if(exposed>0.59)return bank>.3&&patch>.06?gravel:seams+edge*.3>0.04?gravel:soil;
+ if(bank>.5&&aboveWater<=3&&patch>.06)return gravel;
+ if(climate===tropicalCode&&aboveWater<=3&&field.layout.water.ocean.length&&patch>-.08)return sand;
+ if(climate===borealCode&&patch>.06)return podzol;
+ return patch+edge*.2>0.17?soil:grass;
+}
+
+function consolidateSlopeCover(field,surface,slopes,counts){
+ const {width,depth,ground,waterY}=field;
+ const original=surface.slice();
+ const turf=i=>original[i]===grass||original[i]===podzol;
+ for(let z=1;z<depth-1;z++)for(let x=1;x<width-1;x++){
+  const i=z*width+x;
+  if(ground[i]<=waterY+5||slopes[i]<.43||!turf(i))continue;
+  // Soil and grass occupy shelves wide enough for a continuous patch.
+  const patch=[-width,width].some(row=>[-1,1].some(side=>
+   turf(i+row)&&turf(i+side)&&turf(i+row+side)));
+  if(patch)continue;
+  const adjacentRock=[i-width,i+width,i-1,i+1].map(j=>original[j]).filter(material=>rockSurface.has(material));
+  surface[i]=adjacentRock.length>=3?adjacentRock.find(m=>adjacentRock.filter(n=>n===m).length>=2)??adjacentRock[0]:
+   adjacentRock.length?gravel:soil;
+  if(rockSurface.has(surface[i]))counts.rock++;
+ }
+}
+
 // One buffered transfer pass. Preserve low cells, ridge faces and the protected thalweg.
 function settleSlopes(field) {
  const { elevation, width, depth, waterY, connectedTarget } = field;
@@ -301,7 +349,8 @@ function classify(field, step) {
   counts.hi = Math.max(counts.hi, y);
   let material;
   if (field.layout) {
-   material = composedMaterial(field, i, y, slope, patch, waterY + alpineSnow);
+   material = field.terrainProfile===1?composedMaterial(field,i,y,slope,patch,waterY+alpineSnow):
+    valleyMaterial(field,i,x,z,slope,patch,waterY+alpineSnow);
   } else if (kind === 'estuary') {
    const exposure = x / (width - 1) + 0.32 * patch;
    material = wet[i] || highWet[i]
@@ -329,10 +378,11 @@ function classify(field, step) {
   if (material === snow) counts.snow++;
   if (rockSurface.has(material)) counts.rock++;
  }
+ if(field.layout&&field.terrainProfile!==1)consolidateSlopeCover(field,surface,slopes,counts);
  return { surface, slopes, counts };
 }
 
-function plant(field, step) {
+export function plant(field, step) {
  const { width, depth, waterY, kind, seed, ground, highWet, surface, slopes } = field;
  const trees = [];
  const spacing = Math.max(7, Math.round(Math.min(step, 1.35) * (kind === 'alpine' ? 9 : 8)));
@@ -341,7 +391,7 @@ function plant(field, step) {
   const tx = x + Math.floor(spacing * (0.19 + 0.61 * random(x, z, seed + 143)));
   const tz = z + Math.floor(spacing * (0.19 + 0.61 * random(x, z, seed + 157)));
   const i = tz * width + tx, y = ground[i];
-  if (highWet[i] || y <= waterY + 2 || slopes[i] > 0.58) continue;
+  if (highWet[i] || y <= (field.waterLevels?.[i]??waterY) + 2 || slopes[i] > 0.58) continue;
   if (kind === 'badlands' ? surface[i] !== soil : ![grass, soil, podzol].includes(surface[i])) continue;
   const grove = noise(tx, tz, 34 * step, seed + 167);
   const chance = kind === 'badlands' ? 0.44 : 0.87;
@@ -360,6 +410,7 @@ function plant(field, step) {
 
 export function generateTerrain(input = {}) {
  const field = dimensions(input);
+ field.terrainProfile=input.terrainProfile??2;
  const { width, depth, kind, waterY } = field;
  const brushes=terrainStrokes(input.strokes??[],width,depth,terrainMaterials);
  const step = Math.max(0.63, Math.min(width, depth) / 192);
@@ -402,7 +453,7 @@ function treeBlocks(field, minX, minZ, maxX, maxZ) {
  const wood = new Map(), leaves = new Map();
  const inWindow = (x, z) => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
  function put(map, x, y, z, state) {
-  if (!inWindow(x, z) || terrainSolid(field, x, y, z) || (field.wet[z * field.width + x] && y <= field.waterY)) return;
+  if (!inWindow(x, z) || terrainSolid(field, x, y, z) || (field.wet[z * field.width + x] && y <= (field.waterLevels?.[z*field.width+x]??field.waterY))) return;
   map.set([x, y, z].join(','), { x, y, z, state });
  }
  for (const tree of field.trees) {
@@ -444,7 +495,23 @@ function treeBlocks(field, minX, minZ, maxX, maxZ) {
  return [...wood.values(), ...leaves.values()];
 }
 
-export function* terrainBlocks(field, options = {}) {
+function* solidSpans(field,x,z,lo,hi,originX,originZ,state){
+ if(lo>hi)return;
+ const arch=field.arch;
+ if(!arch||hi<arch.floor||lo>arch.floor+arch.height||Math.abs(z-arch.z)>=arch.rz){
+  yield {x:x+originX,z:z+originZ,minY:lo,maxY:hi,state};
+  return;
+ }
+ let start=lo;
+ for(let y=lo;y<=hi;y++){
+  if(terrainSolid(field,x,y,z))continue;
+  if(start<y)yield {x:x+originX,z:z+originZ,minY:start,maxY:y-1,state};
+  start=y+1;
+ }
+ if(start<=hi)yield {x:x+originX,z:z+originZ,minY:start,maxY:hi,state};
+}
+
+export function* terrainSpans(field, options = {}) {
  const {
   minX = 0, minZ = 0, maxX = field.width - 1, maxZ = field.depth - 1,
   bottomY = Math.min(field.waterY - 25, field.counts.lo), originX = 0, originZ = 0, vegetation = true
@@ -456,32 +523,46 @@ export function* terrainBlocks(field, options = {}) {
  for (let z = minZ; z <= maxZ; z++) for (let x = minX; x <= maxX; x++) {
   const i = z * field.width + x, surface = field.surface[i], top = height[i];
   const geology = field.geology?.[i];
-  const floor = field.dunes?.[i] ? 'sandstone' : geology === limestoneCode ? 'calcite' : geology === volcanicCode ? 'blackstone'
-   : field.kind === 'badlands' || geology === sedimentCode ? 'terracotta' : 'stone';
+  const mixedRock=field.terrainProfile!==1&&field.layout&&field.biome?.[i]!==aridCode;
+  const floor = field.dunes?.[i] ? 'sandstone' : geology === limestoneCode ? (mixedRock?'stone':'calcite') : geology === volcanicCode ? 'blackstone'
+   : field.kind === 'badlands' || geology === sedimentCode ? (mixedRock?'andesite':'terracotta') : 'stone';
   const sandyLake = field.lakeMargin?.[i] === sandyLakeMargin;
   const lakeBed = sandyLake && field.wet[i];
   const grassyBank = sandyLake && field.highWet[i] && surface === grass;
   const liningStart = grassyBank ? 2 : 1;
-  for (let y = bottomY; y <= top; y++) {
-   if (!terrainSolid(field, x, y, z)) continue;
+  const firstLayer=(lakeBed||grassyBank)?top-(liningStart+2):top-2;
+  const topMaterial='minecraft:'+terrainMaterials[surface],subsoil=surface===grass||surface===podzol?'minecraft:dirt':topMaterial;
+  yield* solidSpans(field,x,z,bottomY,firstLayer-1,originX,originZ,'minecraft:'+floor);
+  for (let y = Math.max(bottomY,firstLayer); y <= top; y++) {
    const belowSurface = top - y;
    const lined = (lakeBed || grassyBank) && belowSurface >= liningStart && belowSurface < liningStart + 3;
-   const material = belowSurface === 0 ? terrainMaterials[surface]
-    : lined ? 'clay'
-      : belowSurface > 2 ? floor : surface === grass || surface === podzol ? 'dirt' : terrainMaterials[surface];
-   yield { x: x + originX, y, z: z + originZ, state: 'minecraft:' + material };
+   const state=belowSurface===0?topMaterial:lined?'minecraft:clay':belowSurface>2?'minecraft:'+floor:subsoil;
+   yield* solidSpans(field,x,z,y,y,originX,originZ,state);
   }
-  if (field.wet[i]) for (let y = top + 1; y <= field.waterY; y++) {
-   yield { x: x + originX, y, z: z + originZ, state: 'minecraft:water[level=0]' };
+  if (field.wet[i]) {
+   const waterY=field.waterLevels?.[i]??field.waterY;
+   if(top<waterY)yield {x:x+originX,z:z+originZ,minY:top+1,maxY:waterY,state:'minecraft:water[level=0]'};
   }
  }
  if (vegetation) for (let startZ = minZ; startZ <= maxZ; startZ += 64) {
   // Bound the tree overlap maps even when streaming an entire world.
   const endZ = Math.min(startZ + 63, maxZ);
   for (const b of treeBlocks(field, minX, startZ, maxX, endZ)) {
-   yield { ...b, x: b.x + originX, z: b.z + originZ };
+   yield {x:b.x+originX,z:b.z+originZ,minY:b.y,maxY:b.y,state:b.state};
   }
  }
+}
+
+export function* terrainBlocks(field,options){
+ for(const {x,z,minY,maxY,state} of terrainSpans(field,options)){
+  for(let y=minY;y<=maxY;y++)yield {x,y,z,state};
+ }
+}
+
+export function terrainChunkWindow(field,cx,cz,[originX,originZ]){
+ const minX=Math.max(0,cx*16-originX),minZ=Math.max(0,cz*16-originZ);
+ const maxX=Math.min(field.width-1,cx*16+15-originX),maxZ=Math.min(field.depth-1,cz*16+15-originZ);
+ return minX>maxX||minZ>maxZ?null:{minX,minZ,maxX,maxZ,originX,originZ,bottomY:-64};
 }
 
 const colours = [
@@ -493,7 +574,7 @@ export function terrainPreviewPpm(field) {
  const { width, depth, wet, ground, surface, waterY } = field;
  const bytes = Buffer.alloc(3 * width * depth);
  for (let i = 0; i < ground.length; i++) {
-  const deep = clamp((waterY - ground[i]) / 14);
+  const deep = clamp(((field.waterLevels?.[i]??waterY) - ground[i]) / 14);
   const colour = wet[i] ? [blend(85, 29, deep), blend(153, 78, deep), blend(158, 112, deep)] : colours[surface[i]];
   const shadow = i >= width && i % width ? clamp(1 + 0.065 * (ground[i-width] + ground[i-1] - 2 * ground[i]), 0.70, 1.2) : 1;
   for (let n = 0; n < 3; n++) bytes[3*i+n] = clamp(Math.round(colour[n] * (wet[i] ? 1 : shadow)), 0, 255);

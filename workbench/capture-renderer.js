@@ -21,6 +21,15 @@ export function captureFrustum(camera){
  camera.updateMatrixWorld();
  return new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
 }
+export function farthestSceneDepth(camera,bounds,origin){
+ const direction=camera.getWorldDirection(new THREE.Vector3());
+ let depth=0;
+ for(let axis=0;axis<3;axis++){
+  const forward=direction.getComponent(axis),edge=forward<0?bounds[axis]:bounds[axis+3]+1;
+  depth+=(edge-origin[axis]-camera.position.getComponent(axis))*forward;
+ }
+ return depth;
+}
 export function renderCapture(renderer,scene,camera,width,height){
  const target=new THREE.WebGLRenderTarget(width,height);
  target.texture.colorSpace=THREE.SRGBColorSpace;

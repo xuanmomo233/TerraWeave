@@ -10,7 +10,7 @@ import {backupProject,restoreProjectBackup} from './project-backup.mjs';
 import {DESIGN_CONVERSION_TOOLS,designConversion} from './design-conversion.mjs';
 import {WORLD_VERSION_AUDIT_TOOL,auditWorldVersion} from './world-version-audit.mjs';
 import {TAB_VIEW_TOOLS,tabViewService} from './tab-view-service.mjs';
-import {createProject,currentProject,deleteProject,listProjects,primaryRoot,primaryWorld,projectFor,projectLocations,renameProject,setProjectHidden} from './project-catalog.mjs';
+import {createProject,currentProject,deleteProject,importTerrainProject,listProjects,primaryRoot,primaryWorld,projectFor,projectLocations,renameProject,setProjectHidden} from './project-catalog.mjs';
 import {writeVoidWorld} from './void-world.mjs';
 import {planBounds,planningFocusY} from './planning-core.mjs';
 import {savedDetailSnapshot,savedBlocks} from './render-context.mjs';
@@ -307,7 +307,7 @@ function selectedAgentWorkflow(runtime,token){
  return workflow;
 }
 function allowsAgentTool(runtime,workflow,tool,codexTools=false){
- return (codexTools||!runtime.workflowTools.has(tool.name)||workflow?.tools.includes(tool.name))&&
+ return (codexTools||!workflow||!runtime.workflowTools.has(tool.name)||workflow.tools.includes(tool.name))&&
   (!workflow?.readOnly||tool.annotations?.readOnlyHint);
 }
 function validateWorkflowTarget(workflow,selection,expected){
@@ -328,7 +328,7 @@ async function advertisedTools(forAgent=false,workflowToken,codexTools=false){
  const runtime=await extensionRuntime();
  const {extensions:flags,tools,handlers,render,template_formats}=runtime;
  const workflow=forAgent?selectedAgentWorkflow(runtime,workflowToken):null;
- const designReview=flags.build_design&&(!forAgent||codexTools||workflow?.tools.includes('review_draft'));
+ const designReview=flags.build_design&&(!forAgent||codexTools||!workflow||workflow.tools.includes('review_draft'));
  const core=TOOLS.filter(tool=>(!forAgent||tool.agent)&&(tool.name!=='import_building_template'||flags.building_templates)&&
   (tool.name!=='load_mod_assets'||render.length)).map(({agent,...tool})=>{
   if(tool.name==='import_building_template')return {...tool,description:tool.description+' Enabled formats: '+template_formats.join(', ')+'.'};
@@ -431,7 +431,7 @@ function listCaptureRecords(limit){
   .filter(entry=>entry.isDirectory()&&valid(entry.name)&&fs.existsSync(path.join(directory,entry.name,'capture.json')))
   .reverse().slice(0,limit).map(entry=>captureWithOwner(captureRecord(entry.name)));
 }
-const needsVanilla = new Set(['load_region','open_region','browse_world','open_plan_detail','open_world_scene','capture_world_scene','capture_views','preview_draft','world_model_tile']);
+const needsVanilla = new Set(['load_region','open_region','browse_world','open_plan_detail','open_world_scene','capture_world_scene','capture_views','preview_draft','world_model_tile','world_model_tiles']);
 const emptySceneTools = new Set(['browse_world','open_plan_detail','open_world_scene']);
 async function projectWorlds(){
  const plan=fs.existsSync(path.join(ROOT,'planning.json'))?planning.read():null;
@@ -606,7 +606,7 @@ async function execute(name,args){
  }
  if(name==='model_library'&&invocation.getStore()?.origin==='desktop')return models.summary();
  if(name==='read_bbmodel'&&invocation.getStore()?.origin==='desktop')return models.read(args.model_id);
- if(MAP_TOOLS.some(t=>t.name===name))return maps.execute(name,args);
+ if(name==='world_model_tiles'||MAP_TOOLS.some(t=>t.name===name))return maps.execute(name,args);
  if(PLANNING_TOOLS.some(t=>t.name===name)){const result=planning.execute(name,args);if(name==='inspect_plan')result.designs=(await designs.execute('list_drafts',{})).filter(d=>d.plan_id===result.plan.id||!d.plan_id&&result.plan.detail_entity_id&&d.base_entity_id===result.plan.detail_entity_id);if(!PLANNING_TOOLS.find(t=>t.name===name).annotations?.readOnlyHint&&invocation.getStore()?.origin!=='desktop'){await desktopRequest({kind:'planning_update'});}return result;}
  if(name==='workspace_status')return store.summary();
  if(name==='save_workspace')return store.saveWorkspace(args.label);
@@ -702,13 +702,17 @@ async function invokeTool(name,args={}){
   return result;
  }
  if(name==='workbench_panel_event'&&invocation.getStore()?.origin==='desktop'){
-  const {entries,agentWorkflows}=await extensionRuntime();
+  const {entries,agentWorkflows,handlers,tools}=await extensionRuntime();
   const entry=entries.find(e=>e.id===args.plugin&&e.revision===args.revision&&e.panels?.some(p=>p.id===args.panel));
   if(!entry)throw Error('面板已停用或变更');
   const context={root:ROOT,project:PROJECT,primary:primaryRoot,selection:args.selection};
-  if(args.plugin==='ai_chat'){
+  if(args.plugin==='codex_workbench'){
+   const revisions=[...handlers].map(([name,{entry}])=>[name,entry.revision]).sort();
+   context.mcpToolRevision=hash(JSON.stringify([revisions,tools]));
+  }
+  if(args.plugin==='ai_chat'||args.plugin==='codex_workbench'){
    if(args.event?.action==='state')context.agentWorkflows=[...agentWorkflows.values()].map(({id,pluginTitle,title,requires})=>({id,pluginTitle,title,requires}));
-   if(args.event?.action==='send'&&args.event.workflow!==undefined){
+   if(args.plugin==='ai_chat'&&args.event?.action==='send'&&args.event.workflow!==undefined){
     context.agentWorkflow=agentWorkflows.get(args.event.workflow);
     if(!context.agentWorkflow)throw Error('工作流已停用，请重新选择');
     validateWorkflowTarget(context.agentWorkflow,args.selection,args.event.workflowTarget);
@@ -732,7 +736,8 @@ async function invokeTool(name,args={}){
  const dynamic=!core||workflowToken!==undefined?await extensionRuntime():null;
  const handler=dynamic?.handlers.get(name);
  const desktopRead=invocation.getStore()?.origin==='desktop'&&sceneModelReads.has(name);
- const privateModelTool=desktopRead?{inputSchema:schema(name==='read_bbmodel'?{model_id:regionId}:{},name==='read_bbmodel'?['model_id']:[]),annotations:{readOnlyHint:true}}:null;
+ const privateModelTool=desktopRead?{inputSchema:schema(name==='read_bbmodel'?{model_id:regionId}:{},name==='read_bbmodel'?['model_id']:[]),annotations:{readOnlyHint:true}}:
+  invocation.getStore()?.origin==='desktop'&&name==='world_model_tiles'?{inputSchema:schema({world_revision:regionId,tiles:{type:'array'}},['world_revision','tiles']),annotations:{readOnlyHint:true}}:null;
  const tool=core??handler?.definition??dynamic?.tools.find(tool=>tool.name===name)??privateModelTool;
  if(!tool)throw Error('Unknown or disabled workbench tool');
  if(agent&&dynamic&&!allowsAgentTool(dynamic,selectedAgentWorkflow(dynamic,workflowToken),tool,codexTools))throw Error('当前 Agent 任务未开放此工具');
@@ -743,12 +748,22 @@ async function invokeTool(name,args={}){
  if(args.physics!==undefined&&typeof args.physics!=='boolean')throw Error('Physics must be true or false');
  if(name==='load_region'){validateBounds(args.bounds);if(args.bounds.some((v,i)=>i<3&&args.bounds[i+3]-v>=128))throw Error('Preview spans at most 128 blocks along each axis');}
  async function call(){
-  if(!handler)return execute(name,args);
+  if(!handler)return execute(name,agent&&name==='world_scene_info'?{...args,summary_only:true}:args);
   const current=(await extensionRuntime()).handlers.get(name);
   if(!current||current.entry.worker!==handler.entry.worker)throw Error('此插件已停用或更新，请重新调用');
   if(current.operation)return pluginHostReads.get(current.operation)(args);
   const source=worldSource();
   const result=await handler.entry.worker.request('tool',name,args,{root:ROOT,planning:planning.read(),world_uuid:source?.world_uuid??null,paper_world_uuid:source?.paper_world_uuid??null});
+  if(handler.entry.id==='terrain_design'&&name==='generate_terrain_project'&&result?.complete){
+   const project=importTerrainProject(ROOT,args.design_id,args.revision);
+   const delivery={...result,project_id:project.id,project_name:project.name,project_directory:project.project_directory,
+    terrain_directory:project.directory,minecraft:'1.20.1',chunks:project.chunks,imported:true,reused_project:project.reused};
+   if(!project.reused&&desktopStatus(ROOT).running){
+    try{await desktopRequest({kind:'show'},{root:project.project_directory});delivery.opened=true;}
+    catch(error){delivery.opened=false;delivery.open_error=error.message;}
+   }
+   return delivery;
+  }
   if(!tool.annotations?.readOnlyHint&&name!=='export_arcartx_decorations'&&invocation.getStore()?.origin!=='desktop'&&handler.entry.id==='model_library')
    await desktopRequest({kind:'models_update'},{start:false}).catch(()=>null);
   return result;

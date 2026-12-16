@@ -7,6 +7,7 @@ import {callWorkbench,invokeProject} from './workbench-api.js';
 import {cameraMedium} from './tools/fluid-shape.mjs';
 import {celestial,effectiveDayTime} from './scene-lighting.js';
 import {LegacyFluidFog,legacyOverworldAtmosphere,legacyBiomeEffect} from './vanilla-atmosphere.js';
+import {panoramaAtlasSignature,seedPanoramaAtlas,untilPanoramaAbort} from './panorama-viewport.js';
 
 
 const blockEntity=/^minecraft:(?:conduit|chest|trapped_chest|ender_chest|.*_bed|.*_banner|.*_sign|.*_head|.*_skull|.*shulker_box|end_portal)(?:\[|$)/;
@@ -146,9 +147,13 @@ async function backgroundSources(items,atlas,pack,current){
 }
 
 const yieldPreparation=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0));
-async function collectScene(data,placed,inputs,animationTime,header=false,current,previousAtlas){
+async function collectScene(data,placed,inputs,animationTime,header=false,current,previousAtlas,captureAtlas){
  const {lod,snapshot}=data;
  const tiles=header?[]:loadedTiles(lod);
+ const residentAtlas=header?null:data.panoramaResidentAtlas;
+ const keys=residentAtlas?[...lod.meshes.values()].flatMap(({userData:{tile,profile,visibility_key}})=>
+  profile&&!profile.animated&&!profile.materials.some(material=>material.wireframe)?[
+   {key:JSON.stringify([tile.x+','+tile.z,visibility_key??'']),x:tile.x,z:tile.z}]:[]):[];
  const {items,missing}=terrainItems(data,[]);
  for(const [i,tile] of tiles.entries()){
   const next=terrainItems(data,[tile],false);
@@ -163,12 +168,14 @@ async function collectScene(data,placed,inputs,animationTime,header=false,curren
  const modelMaterials=placed.map(mesh=>mesh.material);
  await awaitTextures([...items.map(item=>item.material),...modelMaterials]);
  const shared=lod.atlas&&items.every(item=>!item.material.map||lod.atlas.rects.has(item.material.map));
- const textureAtlas=shared?lod.atlas:createTextureAtlas(items.map(item=>item.material),previousAtlas);
+ const useResidentAtlas=residentAtlas?.atlas.extend(items.map(item=>item.material.map));
+ const textureAtlas=captureAtlas??(useResidentAtlas?residentAtlas.atlas:shared?lod.atlas:createTextureAtlas(items.map(item=>item.material),previousAtlas));
+ const ownsAtlas=!captureAtlas&&!useResidentAtlas&&!shared;
  let modelAtlas;
  try {
   textureAtlas.animate(animationTime);
   const sources=current?await backgroundSources(items,textureAtlas,inputs.pack,current):terrainSources(items,textureAtlas,inputs.pack);
-  if(!sources){if(!shared)textureAtlas.texture.dispose();return null;}
+  if(!sources){if(ownsAtlas)textureAtlas.texture.dispose();return null;}
   const {models,batches}=sources;
   let placements,placementAtlas;
   if(placed.length){
@@ -187,9 +194,10 @@ async function collectScene(data,placed,inputs,animationTime,header=false,curren
   }
   const [sun,moon]=await celestialTextures(snapshot.minecraft);
   return {scene:{models,batches,placements,placement_atlas:placementAtlas,atlas:textureAtlas.canvas.toDataURL('image/png'),
-   atlas_mip:Math.floor(Math.log2(textureAtlas.tileSize)),placement_atlas_mip:Math.floor(Math.log2(modelAtlas?.tileSize??1)),sun,moon,light:inputs.world.chunks,origin:snapshot.bounds.slice(0,3)},missing:[...missing],atlas:textureAtlas,
-   atlasVersion:textureAtlas.texture.version,ownsAtlas:!shared,placed};
- }catch(error){if(!shared)textureAtlas.texture.dispose();throw error;}
+   atlas_mip:Math.floor(Math.log2(textureAtlas.tileSize)),placement_atlas_mip:Math.floor(Math.log2(modelAtlas?.tileSize??1)),sun,moon,light:inputs.world.chunks,origin:snapshot.bounds.slice(0,3),
+   ...(useResidentAtlas?{panorama_residency:{scope:residentAtlas.scope,keys}}:{})},missing:[...missing],atlas:textureAtlas,
+   atlasVersion:textureAtlas.texture.version,ownsAtlas,placed};
+ }catch(error){if(ownsAtlas)textureAtlas.texture.dispose();throw error;}
  finally{modelAtlas?.texture.dispose();}
 }
 
@@ -346,7 +354,7 @@ export class OfflineIrisView{
   });
  }
  shouldAnimate(now){
-  return this.active&&!document.hidden&&!this.canvas.hidden&&!this.pending&&now>=this.nextFrameAt;
+  return this.active&&!document.hidden&&!this.canvas.hidden&&!this.pending&&!this.panoramaWork&&now>=this.nextFrameAt;
  }
  configure(id){
   this.discardBackground();
@@ -355,7 +363,8 @@ export class OfflineIrisView{
   this.atlas=null;this.ownsAtlas=false;
   this.shader=id?.toLowerCase().endsWith('.zip')?id:null;
   this.key='';this.inputs=null;this.inputsKey='';
-  this.lightScope=null;this.cachedInputs=null;this.lightGeneration=(this.lightGeneration??0)+1;
+  this.savedLight=null;
+  this.panoramaAtlas?.atlas.texture.dispose();this.panoramaAtlas=null;
   this.backgroundErrorKey=null;
   this.shadowAnchor=null;
 
@@ -391,24 +400,52 @@ export class OfflineIrisView{
   return position;
  }
 
- async readInputs(data,shader,source,environment){
-  const generation=this.lightGeneration;
-  const positions=lightPositions(data);
-  const scope=JSON.stringify([shader,data.region.world_uuid,source,environment]);
-  const previous=this.lightScope===scope?this.cachedInputs:null;
-  const missing=previous?positions.filter(position=>!this.lightPositions.has(position.join(','))):positions;
-  const response=!previous||missing.length?await callWorkbench('offline_iris_inputs',{
-   shader,revision:source,environment_revision:environment,chunk_positions:missing,light_only:!!previous
-  }):previous;
-  const chunks=new Map((previous?.world.chunks??[]).map(chunk=>[chunk.x+','+chunk.z,chunk]));
-  for(const chunk of response.world.chunks)chunks.set(chunk.x+','+chunk.z,chunk);
-  const inputs={pack:previous?.pack??response.pack,world:{...response.world,chunks:positions.flatMap(position=>{
-   const chunk=chunks.get(position.join(','));return chunk?[chunk]:[];
-  })}};
-  if(generation===this.lightGeneration){
-   this.lightScope=scope;this.lightPositions=new Set(positions.map(position=>position.join(',')));this.cachedInputs=inputs;
+ readInputs(data,shader,source,environment,current){
+  return this.readSavedLight(data,shader,source,environment,lightPositions(data),{current});
+ }
+ readSavedLight(data,shader,revision,environment_revision,positions,{lookahead=positions,onRequest,current=()=>true}={}){
+  const worldId=data.region.world_uuid;
+  const scope=JSON.stringify([shader,worldId,revision,environment_revision]);
+  if(this.savedLight?.scope!==scope){
+   this.savedLight={scope,chunks:new Map(),queue:Promise.resolve(),requests:0,columns:0};
   }
-  return inputs;
+  const state=this.savedLight,{chunks}=state;
+  const job=state.queue.then(async()=>{
+   if(!current())return;
+   const uncached=position=>!chunks.has(position.join(','));
+   const required=new Set(positions.map(position=>position.join(',')));
+   const wanted=new Map([...positions,...lookahead].map(position=>[position.join(','),position]));
+   const missing=positions.some(uncached)?[...wanted.values()].filter(uncached):[];
+   // The terrain worker handles light requests sequentially. Resolve previous
+   // reads before choosing misses so preview and panorama share in-flight data.
+   for(let start=0;start<missing.length||start===0&&!state.pack;start+=256){
+    if(!current())return;
+    const request=missing.slice(start,start+256),started=performance.now();
+    const {pack,world}=await callWorkbench('offline_iris_inputs',{
+     shader,revision,environment_revision,chunk_positions:request,light_only:!!state.pack
+    });
+    if(world.world_uuid&&world.world_uuid!==worldId||world.world_revision&&revision&&world.world_revision!==revision||
+       world.environment_revision&&environment_revision&&world.environment_revision!==environment_revision)throw Error('原版光影输入与当前存档不一致');
+    state.requests++;state.columns+=request.length;
+    onRequest?.(request.length,performance.now()-started);
+    state.pack=state.pack??pack;
+    const {chunks:returned,...metadata}=world;
+    state.world=metadata;
+    for(const position of request)chunks.set(position.join(','),null);
+    for(const chunk of returned)chunks.set(chunk.x+','+chunk.z,chunk);
+   }
+   const selected=[];
+   for(const key of required){
+    const chunk=chunks.get(key);
+    if(chunk)selected.push(chunk);
+    if(chunks.has(key)){chunks.delete(key);chunks.set(key,chunk);}
+   }
+   const capacity=Math.min(2304,Math.max(data.lod.capacity?.cpuTiles??192,data.lod.capacity?.residentTiles??320)*4+512);
+   while(chunks.size>capacity)chunks.delete(chunks.keys().next().value);
+   return {pack:state.pack,world:{...state.world,chunks:selected}};
+  });
+  state.queue=job.then(()=>{},()=>{});
+  return job;
  }
  sceneInputKey(data){
   const {lod,region,snapshot}=data;
@@ -416,6 +453,12 @@ export class OfflineIrisView{
   const source=data.world_revision??(lod.enabled?lod.info?.revision:undefined);
   const coverage=lod.enabled?lod.coverageKey:'';
   return {environment,source,coverage,lightKey:JSON.stringify([this.shader,region.world_uuid,environment,source,coverage,snapshot.bounds])};
+ }
+ withPanoramaResidentAtlas(data){
+  if(!data.region.panorama||!data.lod.atlas?.rects||!data.lod.info)return data;
+  const signature=panoramaAtlasSignature(this,data);
+  const panoramaResidentAtlas=this.panoramaAtlas?.signature===signature?this.panoramaAtlas:seedPanoramaAtlas(this,data,signature);
+  return {...data,panoramaResidentAtlas};
  }
  renderKey(data,inputs,coverage,placed){
   const placementKey=placed.length?':'+placed.map(mesh=>mesh.id).join(','):'';
@@ -444,7 +487,7 @@ export class OfflineIrisView{
  async stop(){
   const background=this.backgroundWork?.task;
   this.setView(null);
-  await Promise.allSettled([this.pending,background]);
+  await Promise.allSettled([this.pending,background,this.panoramaWork]);
  }
  async deactivate(){
   await this.stop();
@@ -461,11 +504,11 @@ export class OfflineIrisView{
   const current=()=>this.background===job&&this.viewKey===job.key;
   let prepared,begun=false;
   job.task=(async()=>{
-   const inputs=lightKey===this.inputsKey?this.inputs:await this.readInputs(data,shader,source,environment);
+   const inputs=lightKey===this.inputsKey?this.inputs:await this.readInputs(data,shader,source,environment,current);
    if(!current())return;
    if(inputs.world.world_uuid!==data.region.world_uuid)throw Error('原版光影输入与当前存档不一致');
    const renderKey=this.renderKey(data,inputs,coverage,placed);
-   prepared=await collectScene(data,placed,inputs,performance.now(),false,current,this.atlas);
+   prepared=await collectScene(this.withPanoramaResidentAtlas(data),placed,inputs,performance.now(),false,current,this.atlas);
    await yieldPreparation();
    if(!prepared||!current())return;
    const {models,batches,light,...textures}=prepared.scene;
@@ -550,7 +593,7 @@ export class OfflineIrisView{
    if(this.key!==renderKey){
     if(cameraMoved())return;
 
-    const prepared=await collectScene(data,placed,this.inputs,animationTime,false,current);
+    const prepared=await collectScene(exportFrame?data:this.withPanoramaResidentAtlas(data),placed,this.inputs,animationTime,false,current);
     if(!exportFrame)await yieldPreparation();
     if(!prepared||!current()||cameraMoved()){
      if(prepared?.ownsAtlas)prepared.atlas.texture.dispose();
@@ -627,6 +670,7 @@ export class OfflineIrisView{
  }
  show(data){
   this.setView(data.key,data.region);
+  if(this.panoramaWork)return;
   if(this.active)this.connectPreviewBuffer();
   if(!this.residentFor(data)&&!data.modelGroup?.children.length&&!(data.lod.enabled&&data.lod.meshes.size)&&
     (data.region.panorama||!data.chunks.meshes().length))return;
@@ -653,13 +697,40 @@ export class OfflineIrisView{
   this.report={...await invoke('iris_report'),world_revision:this.inputs.world.world_revision,environment_revision:this.inputs.world.environment_revision,day_time:this.lastDayTime,missing_models:this.missing??[]};
   return canvas;
  }
- async captureBatched(data,batches,views,progress){
+ previewPanorama(data,batches,view,options){
+  const task=this.captureBatched(data,batches,[view],null,options);
+  this.panoramaWork=task;
+  return task.finally(()=>{
+   if(this.panoramaWork===task)this.panoramaWork=null;
+   this.requestDraw?.();
+  });
+ }
+ panoramaHits(selection,signal){
+  return untilPanoramaAbort(invoke('iris_panorama_hits',{selection}),signal);
+ }
+ presentPanorama(canvas,camera,key,report){
+  const {width,height}=canvas;
+  if(this.canvas.width!==width||this.canvas.height!==height){this.canvas.width=width;this.canvas.height=height;}
+  this.ctx.drawImage(canvas,0,0);
+  this.canvas.hidden=false;
+  const missing=report.missing_models??[];
+  this.error.hidden=!missing.length;
+  if(missing.length)this.error.textContent='光影预览缺少 '+missing.length+' 种方块模型 · '+missing.slice(0,3).join('、');
+  this.presented={key,camera,width,height,nightVision:report.night_vision,dayTime:report.day_time,reduced:false,
+   spatialAA:report.spatial_samples>1,transport:'ipc'};
+  this.present?.();
+ }
+ async captureBatched(data,batches,views,progress,{signal,atlas,spatialAA,selection,hits,pending,missingByTile,profile}={}){
   this.discardBackground();
   this.queued=null;
   await this.pending;
+  if(signal)await this.backgroundWork?.task;
+  signal?.throwIfAborted();
   const {snapshot,region,lod,lighting,animationTime,width,height}=data;
   const shader=this.shader,missing=new Set();
-  const source={revision:lod.info.revision,environment_revision:lod.info.environment_revision};
+  const {revision,environment_revision}=data.panoramaInfo??lod.info;
+  const source={revision,environment_revision};
+  const timings={light_ms:0,light_requests:0,light_columns:0,source_ms:0,submit_ms:0,submit_requests:0,prepare_ms:0,geometry_wall_ms:0,draw_ms:0};
   const origin=snapshot.bounds.slice(0,3),modelGroup=data.modelGroup,placed=modelMeshes(modelGroup);
   const eyeChunks=new Map();
   const keepLight=([x,,z])=>{
@@ -667,26 +738,94 @@ export class OfflineIrisView{
   };
   for(const {camera} of views)keepLight(camera.position.toArray().map((value,index)=>value+origin[index]));
   for(const placement of data.models?.placements??[])keepLight(placement.position);
-  const inputs=await callWorkbench('offline_iris_inputs',{shader,...source,chunk_positions:[...eyeChunks.values()]});
-  if(inputs.world.world_uuid!==region.world_uuid)throw Error('原版光影输入与当前存档不一致');
-  const header=await collectScene(data,placed,inputs,animationTime,true);
-  this.key='';
-  this.resident=null;
+  const wait=task=>signal?untilPanoramaAbort(task,signal):task;
+  const readLight=(positions,lookahead)=>wait(this.readSavedLight(data,shader,source.revision,source.environment_revision,positions,{
+   lookahead,current:()=>!signal?.aborted,onRequest:(count,ms)=>{
+    timings.light_requests++;timings.light_columns+=count;timings.light_ms+=ms;
+   }
+  }));
+  const inputs=await readLight([...eyeChunks.values()]);
+  if(hits)for(const key of hits)for(const state of missingByTile.get(key)??[])missing.add(state);
+  const headerStart=performance.now();
+  const header=await collectScene(data,placed,inputs,animationTime,true,signal?()=>!signal.aborted:undefined,undefined,atlas);
+  const token=signal?crypto.randomUUID():undefined;
+  const cancel=()=>{void invoke('iris_cancel_panorama',{token}).catch(()=>{});};
+  const submissions=[];
+  const retainedLight=new Set(),acknowledgedLight=new Set();
+  let submitError;
+  let begun=false;
   try{
-   await invoke('iris_prepare',{pack:inputs.pack,scene:header.scene,batched:true});
-   for(const [index,batch] of batches.entries()){
-    progress?.(index+1,batches.length);
+   signal?.throwIfAborted();
+   if(token){
+    await invoke('iris_begin_panorama',{token});
+    signal.addEventListener('abort',cancel,{once:true});
+    signal.throwIfAborted();
+   }else{this.key='';this.resident=null;}
+   begun=true;
+   const preparedScene=await invoke('iris_prepare',{pack:inputs.pack,scene:header.scene,batched:true,panoramaToken:token,panorama:selection});
+   const borrowed=new Set(preparedScene?.borrowed??[]);
+   const remaining=pending?.filter(tile=>!borrowed.has(tile.captureKey));
+   timings.prepare_ms=performance.now()-headerStart;
+   const geometryStart=performance.now();
+   let index=0,prepared=0;
+   for await(const batch of typeof batches==='function'?batches(borrowed):batches){
+    signal?.throwIfAborted();
+    progress?.(++index,batches.length);
     const tiles=batch.map(entry=>entry.tile);
-    const {world}=await callWorkbench('offline_iris_inputs',{shader,...source,chunk_positions:lightPositions(data,tiles),light_only:true});
-    if(world.world_uuid!==region.world_uuid)throw Error('全景光影批次的存档已变化');
+    const lookahead=remaining?.slice(prepared,prepared+32);
+    const {world:{chunks:light}}=await readLight(lightPositions(data,tiles),lookahead?lightPositions(data,lookahead):undefined);
+    prepared+=batch.length;
+    if(selection){
+     const page=[];
+     for(const {tile,key,profile:tileProfile} of batch){
+      signal.throwIfAborted();
+      const start=performance.now();
+      const terrain=terrainItems(data,[tile],true,animationTime);
+      if(terrain.missing.size)missingByTile.set(key,[...terrain.missing]);
+      for(const state of terrain.missing)missing.add(state);
+      const sources=await backgroundSources(terrain.items,header.atlas,inputs.pack,()=>!signal.aborted);
+      signal.throwIfAborted();
+      const parts=[...irisTerrainBatches(sources,Math.min(400_000,lod.capacity.maxVertices))];
+      timings.source_ms+=performance.now()-start;
+      page.push({key,parts,reusable:!tileProfile.animated});
+     }
+     signal.throwIfAborted();
+     const submission=performance.now();
+     timings.submit_requests++;
+     const temporary_light=[];
+     const freshLight=light.filter(({x,z})=>!acknowledgedLight.has(x+','+z)).map(({x,z,top,sections})=>{
+      const column=x+','+z;
+      if(retainedLight.size<2048)retainedLight.add(column);
+      if(!retainedLight.has(column))temporary_light.push([x,z]);
+      return {x,z,top,sections:sections.map(({y,block,sky})=>({y,block,sky}))};
+     });
+     // Keep a small number of pages in flight so the next light read and source
+     // conversion can run while the native worker prepares the previous pages.
+     submissions.push(invoke('iris_panorama_page',{page:{light:freshLight,temporary_light,tiles:page}}).then(()=>{
+      for(const {x,z} of freshLight){
+       const column=x+','+z;
+       if(retainedLight.has(column))acknowledgedLight.add(column);
+      }
+     }).catch(error=>{submitError??=error;})
+      .then(()=>{timings.submit_ms+=performance.now()-submission;}));
+     if(submissions.length>=3)await submissions.shift();
+     if(submitError)throw submitError;
+     continue;
+    }
     const terrain=terrainItems(data,tiles,true,animationTime);
     for(const state of terrain.missing)missing.add(state);
     for(const geometry of irisTerrainBatches(terrainSources(terrain.items,header.atlas,inputs.pack),Math.min(nativeTerrainLimit,lod.capacity.maxVertices))){
-     await invoke('iris_capture_batch',{source:{...geometry,light:world.chunks}});
+     await invoke('iris_capture_batch',{source:{...geometry,light}});
     }
    }
+   await Promise.all(submissions);
+   if(submitError)throw submitError;
+   timings.geometry_wall_ms=performance.now()-geometryStart;
    const dayTime=effectiveDayTime(inputs.world.day_time,lighting.manual),canvases=[];
-  for(const {camera} of views){
+   if(selection)header.atlas.animate(animationTime);
+   const atlasUpdate=selection&&header.atlas.texture.version!==header.atlasVersion?header.atlas.canvas.toDataURL('image/png'):undefined;
+   for(const {camera} of views){
+    signal?.throwIfAborted();
     data.models?.visuals?.animate(camera,animationTime);
     modelGroup?.updateWorldMatrix(true,true);
     const anchor=lighting.low_power?this.bakedShadowAnchor(camera,region,snapshot,inputs,false):undefined;
@@ -694,16 +833,26 @@ export class OfflineIrisView{
     frame.night_vision=lighting.night_vision===true;
     frame.reset_history=true;
     frame.isolated_capture=true;
+    if(atlasUpdate&&canvases.length===0)frame.atlas_update=atlasUpdate;
+    if(signal)frame.spatial_antialias=spatialAA===true;
     frame.placement_transforms=placed.map(mesh=>mesh.matrixWorld.toArray());
     // Each sample rereads the streamed geometry. Use one complete lighting pass for a large still.
-    canvases.push(rgbaCanvas(await invoke('iris_draw',{frame}),width,height));
+    const start=performance.now();
+    const rgba=await invoke('iris_draw',{frame});
+    timings.draw_ms+=performance.now()-start;
+    signal?.throwIfAborted();
+    canvases.push(rgbaCanvas(rgba,width,height));
    }
    const report={...await invoke('iris_report'),world_revision:inputs.world.world_revision,
     environment_revision:inputs.world.environment_revision,day_time:dayTime,missing_models:[...missing]};
+   if(profile)for(const [field,value] of Object.entries(timings))profile[field]=Math.round(value);
    return {canvases,report};
   }finally{
-   if(header.ownsAtlas)header.atlas.texture.dispose();
-   await invoke('iris_end_capture');
+   if(token&&signal.aborted)cancel();
+   await Promise.all(submissions);
+   if(header?.ownsAtlas)header.atlas.texture.dispose();
+   if(token){signal.removeEventListener('abort',cancel);cancel();}
+   if(begun)await invoke('iris_end_capture');
   }
  }
 }
