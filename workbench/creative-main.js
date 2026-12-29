@@ -16,6 +16,7 @@ import {inVoxelBounds,voxelBounds,voxelEditPosition} from './voxel-edit.js';
 import {createVoxelStroke} from './voxel-stroke.js';
 import {captureCamera,captureFrustum,farthestSceneDepth,paintCaptureBatch,readCapture,renderCapture} from './capture-renderer.js';
 import {composePanorama,composeShadedPanorama,PanoramaViewport} from './panorama-viewport.js';
+import {WholePanorama,useWholeScene} from './whole-panorama.js';
 import {createViewportAntialias} from './viewport-antialias.js';
 import {sortTransparentScene} from './transparent-sort.js';
 import {PlanningSketch,planningPoint,pointLabel} from './planning-sketch.js';
@@ -278,7 +279,7 @@ const macro=mountMapWorkspace({editor:ui,canvas:renderer.domElement,getRegion:()
   const next=visible&&settings.display_mode==='editor';
   if(diffGroup.visible!==next){diffGroup.visible=next;requestDraw();}
  },
- resumePanorama(){if(!region?.panorama||!ui.storedView(region)||!lod.meshes.size||lod.loading)return false;macro.showDetail();ui.setRegion(region);ui.setViewFields(settings);$('source-state').textContent='存档全景三维';$('source-status').textContent='完整模型与贴图 · 自由相机';cameraMode();requestDraw();syncConstruction(macro.getVisibilityRevision());return true;}});ui.bindMap(macro);
+ resumePanorama(){if(!region?.panorama||!ui.storedView(region)||(!whole.active&&!lod.meshes.size)||lod.loading)return false;macro.showDetail();ui.setRegion(region);ui.setViewFields(settings);$('source-state').textContent='存档全景三维';$('source-status').textContent='完整模型与贴图 · 自由相机';cameraMode();requestDraw();syncConstruction(macro.getVisibilityRevision());return true;}});ui.bindMap(macro);
 const sceneLoading=document.createElement('div');sceneLoading.id='scene-loading';sceneLoading.hidden=true;view.append(sceneLoading);
 const panoramaButton=document.createElement('button');
 panoramaButton.textContent='全景';
@@ -291,7 +292,7 @@ panoramaButton.onclick=()=>{
 $('detail-controls').querySelector('.view-buttons').prepend(panoramaButton);
 const completePreviewButton=document.createElement('button');
 completePreviewButton.textContent='完整预览';
-completePreviewButton.title='分批绘制整个存档的实景模型';
+completePreviewButton.title='按完整地图范围渲染当前存档';
 completePreviewButton.hidden=true;
 completePreviewButton.onclick=()=>{
  if(capturing||sceneChanging||ui.busy||!region?.panorama)return;
@@ -300,6 +301,7 @@ completePreviewButton.onclick=()=>{
 };
 panoramaButton.after(completePreviewButton);
 const lod=new TexturedWorld(worldGeometry,api,compiledParts,(done,total,incremental)=>{
+ if(whole.active)return;
  const pending=done<total,tiles=total/2;
  sceneLoading.hidden=macro.active||!pending||incremental;
  if(!pending)return;
@@ -307,6 +309,45 @@ const lod=new TexturedWorld(worldGeometry,api,compiledParts,(done,total,incremen
  sceneLoading.textContent='正在'+action+' '+tiles+' 个模型图块 · '+percent+'%';
  if(region?.panorama)$('render-stats').textContent=action+' '+tiles+' 个图块 · '+percent+'%';
 },chooseVariantGroups),planOverlay=new PlanningOverlay(view);let fly=true,lastFrame=performance.now(),flyLook=null,lastAngles=0;const heldKeys=new Set();
+let panoramaInfo=null,wholeFailed=false;
+const whole=new WholePanorama({
+ draw:requestDraw,
+ acceleration:(percent,error)=>{
+  if(!region?.panorama||macro.active)return;
+  $('source-status').textContent=error?'原生全分辨率渲染':percent===100?'全图已就绪 · GPU 加速':'正在准备 GPU 加速 · '+percent+'%';
+ },
+ progress:(done,total,info)=>{
+  if(!region?.panorama)return;
+  const message=info?'全图已载入 · '+info.tiles.toLocaleString()+' 图块'+(info.missing_chunks?' · '+info.missing_chunks+' 个未生成区块保留空缺':''):
+   done===total?'正在准备全图材质…':'载入整张地图 · '+done.toLocaleString()+' / '+total.toLocaleString()+' 区块';
+  sceneLoading.textContent=message;sceneLoading.hidden=!!info||macro.active;
+  $('render-stats').textContent=message;
+  $('source-status').textContent=info?'完整模型与贴图 · 可移动相机':'正在读取存档 · 可随时切换视图';
+  $('object-summary').textContent=info?info.chunks.toLocaleString()+' 个区块已载入 · '+info.materials+' 份贴图\n双击表面进入局部三维':message;
+  if(info){ui.say('全图已载入 · 双击表面进入局部三维');ui.recovery.schedule();}
+ },
+ fail:error=>{
+  wholeFailed=true;sceneLoading.hidden=true;
+  ui.say('整图读取失败，继续按区块加载 · '+error);
+  volumeQueued=true;
+  if(panoramaInfo?.preview_index)refineVolumeIndex(panoramaInfo);
+  requestDraw();
+ }
+});
+function refreshWholeScene(shaded=usesIris()){
+ const needed=region?.panorama&&!wholeFailed&&window.__TAURI_INTERNALS__&&
+  useWholeScene(panoramaInfo,settings,{shaded,models:!!modelLibrary?.placements?.length});
+ if(needed&&!whole.active){
+  panorama.invalidate();lod.cancelUpdate();volumeQueued=false;
+  sceneLoading.hidden=false;completePreviewButton.hidden=false;
+  void whole.open(panoramaInfo);
+ }else if(!needed&&whole.active){
+  whole.close();sceneLoading.hidden=true;volumeQueued=true;
+  if(panoramaInfo?.preview_index)refineVolumeIndex(panoramaInfo);
+  requestDraw();
+ }
+ return whole.active;
+}
 const cameraDraft=new Map();let cameraDirty=false;const cameraFields=['camera-x','camera-y','camera-z','camera-yaw','camera-pitch'];
 const navigationInputs={move_speed:$('camera-speed'),wheel_sensitivity:$('wheel-sensitivity')};
 let navigationRevision=0,legacyWheelSaved=false;
@@ -398,6 +439,13 @@ function sceneLightingStatus(){
 function irisPreviewKey(){return sceneKey()+':'+Number(previewLighting.low_power);}
 function drawViewport(){
  if(viewportSuspended){viewportSuspended=false;resizeViewport();}
+ if(whole.active&&region?.panorama){
+  iris.setView(null);view.classList.remove('iris-active');
+  sceneSpatialSamples=whole.present(renderer);
+  if(!sceneSpatialSamples)renderer.clear();
+  if(lightingPanel.matches(':popover-open'))syncLightingControls(lightingFor(region));
+  return;
+ }
  if(modelEditor?.active&&snapshot)modelEditor.syncView(documentKey(region),snapshot.bounds.slice(0,3));
  placedModels.view(region?.world_uuid,snapshot?.bounds.slice(0,3),settings.min_y,settings.max_y);
  if(worldVisuals)worldVisuals.group.visible=settings.display_mode==='scene';
@@ -410,7 +458,7 @@ function drawViewport(){
  if(shaded&&!panorama.ready?.shaded&&(!panorama.pending?.shaded||iris.canvas.hidden)){
   iris.show({lod,chunks,snapshot,region,camera,modelGroup:placedModels.group,width:renderer.domElement.width,height:renderer.domElement.height,lowPower:lighting.low_power,
    maxTextureSize:renderer.capabilities.maxTextureSize,
-   reduced:lighting.low_power&&performance.now()-lastCameraMove<400,spatialAA:sceneAntialias&&!lighting.low_power,key:irisPreviewKey(),manualDayTime:lighting.manual,nightVision:lighting.night_vision});
+   reduced:false,spatialAA:sceneAntialias&&!lighting.low_power,key:irisPreviewKey(),manualDayTime:lighting.manual,nightVision:lighting.night_vision});
  }else if(!shaded)iris.setView(null);
  if(!shaded&&panorama.ready){
   panorama.ready.draw();
@@ -444,6 +492,7 @@ function setTool(name){
  requestPlanOverlay(true);
 }
 function clearDocument({keepWorld=false,keepLocal=false}={}){
+ whole.close();panoramaInfo=null;wholeFailed=false;
  panorama.invalidate();
  hideCameraMoveHint();
  modelEditor?.close();
@@ -854,13 +903,14 @@ function sceneView(){
  if(!snapshot)return {mode:'empty',render_stats:{render_capacity}};
  const position=camera.position.toArray().map((n,i)=>n+snapshot.bounds[i]),target=controls.target.toArray().map((n,i)=>n+snapshot.bounds[i]),direction=camera.getWorldDirection(new THREE.Vector3());
  const iris_light_io=iris.savedLight?{requests:iris.savedLight.requests,columns:iris.savedLight.columns}:undefined;
- return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,panorama:region.panorama?panorama.stats:undefined,scene_spatial_samples:sceneSpatialSamples,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:lod.enabled?lod.meshes.size:0,model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_requests:lod.tileReadRequests,model_tile_read_ms:lod.tileReadMs,model_tiles_prepared:lod.tilePrepares,model_tile_prepare_ms:lod.tilePrepareMs,model_tile_update:lod.lastUpdate,iris_light_io,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:!!lod.loading}};
+ const fullStats=whole.stats;
+ return {mode:fly?'free':'orbit',panoramic:!!region.panorama,view_id:region.view_id,label:region.label,position,target,up:camera.up.toArray(),yaw:(THREE.MathUtils.radToDeg(Math.atan2(direction.x,-direction.z))+360)%360,pitch:THREE.MathUtils.radToDeg(Math.asin(direction.y)),fov:camera.fov,width:view.clientWidth,height:view.clientHeight,world_uuid:region.world_uuid,region_id:region.panorama?undefined:region.id,world_revision:region.world_revision,view_settings:{...settings},loaded_bounds:snapshot.bounds,render_stats:{render_capacity,panorama:region.panorama?(fullStats??panorama.stats):undefined,scene_spatial_samples:sceneSpatialSamples,saved_visuals:worldVisuals?.summary,viewport_frames:viewportFrames,texture_animation_frames:textureAnimationFrames,draw_calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,gpu_geometries:renderer.info.memory.geometries,gpu_textures:renderer.info.memory.textures,model_tiles:fullStats?.tiles??(lod.enabled?lod.meshes.size:0),model_tiles_baked:lod.bakedTiles,model_tiles_read:lod.tileReads,model_tile_requests:lod.tileReadRequests,model_tile_read_ms:lod.tileReadMs,model_tiles_prepared:lod.tilePrepares,model_tile_prepare_ms:lod.tilePrepareMs,model_tile_update:lod.lastUpdate,iris_light_io,visibility_revision:lod.info?.visibility_revision??'',model_vertices:lod.enabled?lod.loadedVertices??0:0,local_geometry_builds:geometryBuilds,cached_tiles:lod.cache.size,loading:fullStats?.pending??!!lod.loading}};
 }
 function localVertices(collection){
  return collection.meshes().reduce((n,mesh)=>n+(mesh.count??1)*(mesh.geometry.index?.count??mesh.geometry.getAttribute('position').count),0);
 }
 async function updateWorldVolume(tileLimit){
- if(!snapshot||!region||!lod.enabled)return;
+ if(!snapshot||!region||!lod.enabled||whole.active)return;
  const owner=region,origin=snapshot.bounds.slice(0,3);
  lod.batchTileReads=!!owner.panorama;
  const eye=camera.position.toArray().map((n,i)=>n+origin[i]),target=controls.target.toArray().map((n,i)=>n+origin[i]);
@@ -877,7 +927,7 @@ async function updateWorldVolume(tileLimit){
  const limit=streamingPanorama?Math.min(residentLimit,lod.meshes.size+lod.capacity.streamTiles):tileLimit;
  volumeLoadEye=eye;
  await lod.update(target[0],target[2],camera.position.distanceTo(controls.target),origin,cut,eye,undefined,frustum,budget,limit,keepResidents,residentCapacity);
- if(owner!==region||lod.loading||lod.residentRevision!==lod.info?.revision)return;
+ if(owner!==region||whole.active||lod.loading||lod.residentRevision!==lod.info?.revision)return;
  if(!lod.info.preview_index&&!lod.budgetLimited&&owner.panorama&&lod.meshes.size<residentLimit)volumeQueued=true;
  trimLocalCache();
  if(owner.panorama){
@@ -931,7 +981,9 @@ function syncConstruction(revision){
   if((lod.info?.visibility_revision??'')===revision)return;
   api('world_scene_info',{preview:true,render_view:true}).then(async info=>{
    if(ticket!==constructionChange||region!==owner||macro.active)return;
+   if(owner.panorama){panoramaInfo=info;wholeFailed=false;}
    await lod.initialize(info);
+   if(owner.panorama&&refreshWholeScene())return;
    volumeQueued=true;
    if(info.preview_index)refineVolumeIndex(info);
   }).catch(error=>{if(ticket===constructionChange)ui.say(String(error));});
@@ -1065,6 +1117,11 @@ async function openPanorama(q,current=()=>true,prepared=false){
  $('source-status').textContent='完整模型与贴图 · 自由相机';
  $('object-summary').textContent=info.occupied_chunks.length+(info.preview_index?' 个候选区块 · 相机周围优先加载':' 个有内容区块 · 全部使用方块模型与贴图')+'\n自由移动观察，双击表面进入方块编辑';
  ui.setLimits(q.scene.limits);
+ panoramaInfo=info;
+ if(refreshWholeScene()){
+  cameraMode();
+  return {world_uuid:region.world_uuid,world_revision:q.scene.revision,view_id:region.view_id,representation:'minecraft_block_models',tiles:0,whole:true};
+ }
  if(prepared){
   volumeQueued=true;
   refineVolumeIndex(info);
@@ -1202,6 +1259,15 @@ async function capturePanorama(q,lighting=lightingFor(q.scene)){
  return captureScope(async cleanup=>{
   const plans=await api('planning_state');
   if(plans.revision!==q.planning_revision)throw Error('规划已变化，请重新截图');
+  if(whole.active&&whole.job.source.revision===q.scene.revision&&!q.show_plans&&!q.show_invisible){
+   const poses=current?[{...current,name:'当前实景'}]:q.views?.length?q.views:q.angles.map(name=>({name}));
+   return whole.capture(q,poses,lighting,plans);
+  }
+  if(!q.scene.occupied_chunks){
+   const scene=await api('world_scene_info',{render_view:true});
+   if(scene.revision!==q.scene.revision)throw Error('存档已变化，请刷新实景');
+   q={...q,scene};
+  }
   const bounds=q.scene.bounds,scene=captureScene(q.display_mode??'scene',lighting);
   const staged=new TexturedWorld(scene,api,compiledParts,undefined,chooseVariantGroups);
   staged.setCapacity(lod.capacity);
@@ -1362,7 +1428,7 @@ async function captureViewport(q){
  if(macro.active||!snapshot)throw Error('当前为地图，请使用地图截图');
  const r=region,snap=snapshot,viewSettings={...settings},pose=sceneView(),lighting=lightingFor(r);
  if(r.panorama){
-  const [world,plans]=await Promise.all([api('world_scene_info',{render_view:true}),api('planning_state')]);
+  const [world,plans]=await Promise.all([api('world_scene_info',{render_view:true,summary_only:whole.active}),api('planning_state')]);
   if(region!==r||world.revision!==r.world_revision)throw Error('场景或存档已变化，请刷新后截图');
   return capturePanorama({...q,...viewSettings,scene:world,planning_revision:plans.revision,
    views:[{...pose,name:'当前完整实景'}]},lighting);
@@ -1532,6 +1598,7 @@ function screenPosition(e){
 function hit(e,pose=displayedCamera()){
  const [x,y,width,height]=screenPosition(e);
  if(!pose||!width||!height||x<0||x>width||y<0||y>height)return null;
+ if(whole.active)return whole.hit([x,y,width,height]);
  mouse.set(x/width*2-1,-y/height*2+1);
  pose.updateMatrixWorld();
  ray.setFromCamera(mouse,pose);
@@ -1583,7 +1650,7 @@ function clearSceneSketch(){
  refreshPlanningControls();
  requestPlanOverlay();
 }
-renderer.domElement.addEventListener('pointermove',e=>{
+renderer.domElement.addEventListener('pointermove',async e=>{
  if(voxelStroke.move(e))return;
  if(!region||sceneChanging||capturing||flyLook||modelEditor?.active)return;
  if(planningTool()){
@@ -1594,7 +1661,7 @@ renderer.domElement.addEventListener('pointermove',e=>{
  const editing=marking||paintingTool();
  if(performance.now()-lastHover<(editing?34:90)||document.body.classList.contains('fullscreen-preview'))return;
  lastHover=performance.now();
- const block=hit(e);
+ const block=whole.active?await whole.pick(screenPosition(e)):hit(e);
  if(editing){
   voxelHover=block&&(tool!=='erase'||block.source!=='construction_grid')?
    (marking?block.coordinate:voxelEditPosition(block,tool==='erase',e.shiftKey)):null;
@@ -1609,11 +1676,11 @@ renderer.domElement.addEventListener('pointerleave',()=>{
  sceneSketch.hover(null);
  requestPlanOverlay();
 });
-renderer.domElement.addEventListener('pointerdown',e=>{
+renderer.domElement.addEventListener('pointerdown',async e=>{
  if(modelEditor?.active&&e.button===0)return;
  if(e.button===0)primaryPointer={clientX:e.clientX,clientY:e.clientY,timeStamp:e.timeStamp,planning:planningTool()};
  if(e.button!==0||e.altKey||tool==='orbit'||sceneChanging&&!(ui.painting&&paintingTool())||capturing||!region)return;
- const pose=displayedCamera(),h=hit(e,pose);
+ const pose=displayedCamera(),h=whole.active?await whole.pick(screenPosition(e)):hit(e,pose);
  if(tool==='select'&&pose&&ui.modelEditingEnabled){
   const placement=placedModels.pickPlacement(ray,h?.distance);
   if(placement){void editPickedModel(placement);return;}
@@ -1649,11 +1716,11 @@ renderer.domElement.addEventListener('pointerdown',e=>{
  ui.picked(h.coordinate,h.state,h.appearance??snapshot.block_entities?.[h.coordinate.join()]);
  if(blockOutline){scene.remove(blockOutline);blockOutline.geometry.dispose();blockOutline.material.dispose();}const shape=new THREE.BoxGeometry(1.005,1.005,1.005);blockOutline=new THREE.LineSegments(new THREE.EdgesGeometry(shape),new THREE.LineBasicMaterial({color:0x65acff,depthTest:false}));shape.dispose();blockOutline.position.copy(local(h.coordinate.map(v=>v+.5)));scene.add(blockOutline);requestDraw();
 });
-renderer.domElement.addEventListener('pointerup',e=>{
+renderer.domElement.addEventListener('pointerup',async e=>{
  if(voxelStroke.release(e))return;
  if(sceneDrag!==e.pointerId)return;
  sceneDrag=null;
- const target=region&&!sceneChanging&&!capturing?sceneTarget(hit(e)):null;
+ const target=region&&!sceneChanging&&!capturing?sceneTarget(whole.active?await whole.pick(screenPosition(e)):hit(e)):null;
  sceneSketch.finish(target,screenPosition(e));
  if(!target)ui.say('请在场景表面放置控制点');
  redrawSketch();
@@ -1667,13 +1734,14 @@ for(const event of ['pointercancel','lostpointercapture'])renderer.domElement.ad
 });
 renderer.domElement.addEventListener('pointerdown',e=>{if(voxelStroke.active&&e.button!==0){e.stopImmediatePropagation();e.preventDefault();return;}controls.mouseButtons.LEFT=!modelEditor?.active&&(e.altKey||tool==='orbit')?THREE.MOUSE.ROTATE:null;controls.mouseButtons.RIGHT=e.shiftKey?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;},true);
 renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
-renderer.domElement.addEventListener('dblclick',e=>{
+renderer.domElement.addEventListener('dblclick',async e=>{
  if(modelEditor?.active||planningTool()||primaryPointer?.planning)return;
  if(e.button!==0||!region?.panorama||sceneChanging||capturing)return;
  // Pointer events retain subpixel coordinates on high-DPI displays.
  const recentPointer=primaryPointer&&e.timeStamp-primaryPointer.timeStamp<=500
   &&Math.abs(e.clientX-primaryPointer.clientX)<=1&&Math.abs(e.clientY-primaryPointer.clientY)<=1;
- const selected=hit(recentPointer?primaryPointer:e);
+ const pointer=recentPointer?primaryPointer:e;
+ const selected=whole.active?await whole.pick(screenPosition(pointer)):hit(pointer);
  if(!selected)return;
  const [x,y,z]=selected.coordinate;
  ui.run(()=>api('browse_world',{x,y,z,view_id:crypto.randomUUID(),plan_id:macro.getSelected()?.id,allow_saved:true}),'正在进入此位置的三维细化…');
@@ -1762,11 +1830,14 @@ function drawPlanningOverlay(){
  if(stroke?.brush.epoch===epoch)for(const point of stroke.points.values())boxes.push({bounds:voxelBounds(point,point),color:voxelColor(stroke.brush.erase)});
  planOverlay.draw(pose,snapshot?.bounds,sceneSketch.preview(),sceneSketch.cursor,pin,boxes);
 }
-function updatePlanningTarget(now){
+async function updatePlanningTarget(now){
  if(!planTargetDirty||now-lastPlanHover<30)return;
  planTargetDirty=false;
  lastPlanHover=now;
- const block=sceneSketch.active&&scenePointer&&region&&!flyLook&&!sceneChanging?hit(scenePointer):null;
+ const pointer=scenePointer,owner=region;
+ const block=sceneSketch.active&&pointer&&region&&!flyLook&&!sceneChanging?
+  (whole.active?await whole.pick(screenPosition(pointer)):hit(pointer)):null;
+ if(owner!==region||pointer!==scenePointer)return;
  sceneSketch.hover(sceneTarget(block));
  refreshPlanningControls();
  requestPlanOverlay();
@@ -1785,7 +1856,7 @@ renderer.setAnimationLoop(()=>{
  const largePanorama=region?.panorama&&lod.meshes.size>0&&
   (lod.tiles.length>lod.capacity.residentTiles||lod.budgetLimited);
  if(cameraChanged&&largePanorama&&lod.loading){lod.cancelUpdate();volumeQueued=true;}
- const spatialAA=settings.display_mode==='scene'&&now-lastCameraMove>=400;
+ const spatialAA=settings.display_mode==='scene';
  if(spatialAA!==sceneAntialias){sceneAntialias=spatialAA;requestDraw();}
  const animate=!lowPower||needsDraw;
  const lowPowerDecoration=lowPower&&!animate&&now-lastLowPowerDecorationFrame>=125;
@@ -1795,8 +1866,12 @@ renderer.setAnimationLoop(()=>{
  const visualAnimation=settings.display_mode==='scene'&&(worldVisuals?.summary.particles>0||worldVisuals?.summary.captives>0)&&now-lastVisualFrame>=(lowPower?125:50);
  if(visualAnimation||cameraChanged&&worldVisuals){worldVisuals.animate(camera,now);if(visualAnimation)lastVisualFrame=now;}
  if(cameraChanged&&region&&now-lastSessionPersist>350){lastSessionPersist=now;ui.recovery.schedule();}
- schedulePanorama(now,cameraChanged,shaded);
- scheduleVolumeRefresh(now,cameraChanged,lowPower&&!!iris.presented||largePanorama);
+ if(refreshWholeScene(shaded)){
+  whole.update(camera,controls.target,renderer,lightingFor(region));
+ }else{
+  schedulePanorama(now,cameraChanged,shaded);
+  scheduleVolumeRefresh(now,cameraChanged,lowPower&&!!iris.presented||largePanorama);
+ }
  if(needsDraw||cameraChanged||localAnimation||sceneAnimation||modelAnimation||visualAnimation){
   if(!needsDraw&&!cameraChanged&&(localAnimation&&chunks.texturesChanged||sceneAnimation&&lod.texturesChanged))textureAnimationFrames++;
   requestPlanOverlay(!usesIris());

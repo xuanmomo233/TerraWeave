@@ -448,6 +448,7 @@ pub async fn switch_project(window:tauri::Window,id:String,project_epoch:u64)->R
    }
    *active=DesktopProject{root:target,_instance:instance,last_heartbeat:now,epoch:project_epoch+1,operations:0};
   }
+  crate::whole_scene::clear();
   crate::ui_worker::retire(&source);
   if window.is_visible().unwrap_or(false)&&window.is_focused().unwrap_or(false){
    remember_project(&startup().primary,&root());

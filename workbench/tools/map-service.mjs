@@ -11,6 +11,28 @@ import {projectConstructionSnapshot,savedChunkReader,savedDetailSnapshot} from '
 import {constructionView} from './construction-view.mjs';
 import {readWorldVisuals} from './world-visuals.mjs';
 
+// The compressed volume is immutable: updates publish by rename. Captures of
+// one revision can therefore share its bytes without keeping a live reference
+// to a mutable world or duplicating the entire save for every image.
+export function freezeWholeScene(root,folder,geometry){
+ if(geometry?.representation!=='minecraft_block_models_whole')return;
+ const file=path.join(root,'volume-cache','full-scene.bin'),name='full-scene.bin';
+ const target=path.join(folder,name);
+ try{
+  try{fs.linkSync(file,target);}catch(err){
+   if(!['EXDEV','EPERM','ENOTSUP','EMLINK'].includes(err.code))throw err;
+   fs.copyFileSync(file,target,fs.constants.COPYFILE_EXCL);
+  }
+  const fd=fs.openSync(target,'r'),header=Buffer.alloc(72);
+  try{fs.readSync(fd,header,0,72,0);}finally{fs.closeSync(fd);}
+  if(header.toString('ascii')!=='TWFULL03'+geometry.revision)throw Error('截图期间存档已变化');
+  geometry.volume_file=name;
+ }catch(error){
+  if(error.code!=='ENOENT')throw error;
+  geometry.volume_unavailable=true;
+ }
+}
+
 const n={type:'number'},i={type:'integer'},id={type:'string'},schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const camera=schema({x:n,z:n,scale:n,rotation:n,slice_y:{type:['integer','null']}},['x','z','scale','rotation']);
 const xyz={type:'array',items:n,minItems:3,maxItems:3};
@@ -199,7 +221,11 @@ export function mapService(ctx){
    if(!Object.keys(lighting).length)throw Error('请提供要更改的光照设置');
    return desktopRequest({kind:'scene_lighting',lighting});
   }
-  if(name==='inspect_captured_scene'){if(!/^[a-zA-Z0-9-]{1,99}$/.test(args.capture_id))throw Error('Invalid scene capture ID');const folder=path.join(root,'captures',args.capture_id),metadata=JSON.parse(fs.readFileSync(path.join(folder,'capture.json'))),bytes=fs.readFileSync(path.join(folder,'scene-geometry.json'));if(createHash('sha256').update(bytes).digest('hex')!==metadata.scene_geometry_sha256)throw Error('Saved scene geometry changed');const scene=JSON.parse(bytes);return {...scene,models:undefined,atlas_png:undefined,model_count:Object.keys(scene.models??{}).length,tiles:scene.tiles.map(t=>({...t,groups:undefined,quads:undefined,quad_count:t.quads?.length,visible_blocks:t.visible_blocks})),scope:scene.representation?.startsWith('minecraft_block_models')?'Frozen actual block models, exposed faces, texture atlas and world coordinates used for this image.':'Historical voxel LOD capture.'};}
+  if(name==='inspect_captured_scene'){if(!/^[a-zA-Z0-9-]{1,99}$/.test(args.capture_id))throw Error('Invalid scene capture ID');const folder=path.join(root,'captures',args.capture_id),metadata=JSON.parse(fs.readFileSync(path.join(folder,'capture.json'))),bytes=fs.readFileSync(path.join(folder,'scene-geometry.json'));if(createHash('sha256').update(bytes).digest('hex')!==metadata.scene_geometry_sha256)throw Error('Saved scene geometry changed');const scene=JSON.parse(bytes);if(scene.representation==='minecraft_block_models_whole'){
+    const {models,atlas_rgba16,...summary}=scene;
+    return {...summary,model_count:models.length,volume_frozen:scene.volume_file==='full-scene.bin'&&fs.existsSync(path.join(folder,'full-scene.bin')),scope:'Full-scene capture with palette, block models, texture samples and revision-bound volume.'};
+   }
+   return {...scene,models:undefined,atlas_png:undefined,model_count:Object.keys(scene.models??{}).length,tiles:scene.tiles.map(t=>({...t,groups:undefined,quads:undefined,quad_count:t.quads?.length,visible_blocks:t.visible_blocks})),scope:scene.representation?.startsWith('minecraft_block_models')?'Frozen actual block models, exposed faces, texture atlas and world coordinates used for this image.':'Historical voxel LOD capture.'};}
   if(name==='world_scene_info'){
    const scene=sceneInfo(worldIndex(),args.preview===true||args.summary_only===true,args.render_view===true);
    if(!args.summary_only)return scene;
@@ -224,12 +250,15 @@ export function mapService(ctx){
    const width=args.width??1280,height=args.height??800,angles=args.angles??[],views=args.views??[],current_view=args.angles===undefined&&args.views===undefined;
    if(![width,height].every(v=>Number.isInteger(v)&&v>=256&&v<=1920))throw Error('3D PNG dimensions must be 256..1920');
    if(!Array.isArray(angles)||angles.length>6||angles.some(a=>!['north','south','east','west','top','isometric'].includes(a))||!Array.isArray(views)||views.length>8||views.some(v=>!v||typeof v.name!=='string'||v.name.length>80||['position','target'].some(k=>!Array.isArray(v[k])||v[k].length!==3||!v[k].every(n=>Number.isFinite(n)&&Math.abs(n)<=30000000)))||!current_view&&!views.length&&!angles.length)throw Error('Invalid panoramic cameras');
-   const scene=sceneInfo(worldIndex(),false,true),state=planning.publicState(planning.read());let focus;
+   const index=worldIndex(),scene=sceneInfo(index,index.chunk_count>=4096,true),state=planning.publicState(planning.read());let focus;
+   // Desktop resolves the same revision locally. Do not send a multi-megabyte
+   // chunk list through the bounded operation queue for a large panorama.
+   if(scene.chunk_count>=4096)delete scene.occupied_chunks;
    if(!scene.bounds)throw Error('No saved world content to preview');if(args.plan_id){const {plan}=planning.object(args.plan_id),b=planBounds(plan);focus=[b[0],plan.min_y??scene.bounds[1],b[1],b[2],plan.max_y??scene.bounds[4],b[3]];}
    const result=await desktopRequest({kind:'capture_scene',scene,width,height,angles:views.length?[]:angles,views,current_view,focus,show_plans:args.show_plans??false,show_invisible:args.show_invisible??false,planning_revision:state.revision},{timeout:desktopCaptureTimeout});
    if(result.world_revision!==scene.revision||worldIndex().revision!==scene.revision)throw Error('世界存档在截图期间发生变化，请刷新重试');
    if(result.planning_revision!==state.revision)throw Error('Planning revision changed during panoramic capture');
-   const folder=path.dirname(result.images[0].path),geometry=JSON.stringify(result.scene_geometry),plans=JSON.stringify(state);fs.writeFileSync(path.join(folder,'scene-geometry.json'),geometry);fs.writeFileSync(path.join(folder,'planning.json'),plans);delete result.scene_geometry;delete result.planning_snapshot;result.scene_geometry_sha256=createHash('sha256').update(geometry).digest('hex');result.planning_snapshot_hash=createHash('sha256').update(plans).digest('hex');fs.writeFileSync(path.join(folder,'capture.json'),JSON.stringify(result));return result;
+   const folder=path.dirname(result.images[0].path);freezeWholeScene(root,folder,result.scene_geometry);const geometry=JSON.stringify(result.scene_geometry),plans=JSON.stringify(state);fs.writeFileSync(path.join(folder,'scene-geometry.json'),geometry);fs.writeFileSync(path.join(folder,'planning.json'),plans);delete result.scene_geometry;delete result.planning_snapshot;result.scene_geometry_sha256=createHash('sha256').update(geometry).digest('hex');result.planning_snapshot_hash=createHash('sha256').update(plans).digest('hex');fs.writeFileSync(path.join(folder,'capture.json'),JSON.stringify(result));return result;
   }
   if(name==='world_map_tile'){
    const index=worldIndex(),view=args.visibility_revision===undefined&&args.visibility_key===undefined?null:construction(index);

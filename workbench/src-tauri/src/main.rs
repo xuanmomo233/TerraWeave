@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod workbench;
+mod whole_scene;
 mod ui_worker;
 mod render_capacity;
 mod clipboard;
@@ -284,7 +285,7 @@ fn main(){
  }).plugin(tauri_plugin_dialog::init()).setup(|app|{
   if let Some(window)=app.get_webview_window("main"){workbench::monitor_window(window);}
   Ok(())
- }).invoke_handler(tauri::generate_handler![render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_begin_panorama,iris_native::iris_cancel_panorama,iris_native::iris_panorama_hits,iris_native::iris_capture_batch,iris_native::iris_panorama_page,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,open_reference_link,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
+ }).invoke_handler(tauri::generate_handler![whole_scene::whole_prepare,whole_scene::whole_geometry,whole_scene::whole_frame,whole_scene::whole_cancel,whole_scene::whole_progress,render_capacity::render_capacity,pick_world_directory,pick_design_export,pick_bbmodel,center_view_cursor,iris_native::iris_check_pack,iris_native::iris_prepare,iris_native::iris_begin_preview,iris_native::iris_preview_part,iris_native::iris_stage_preview,iris_native::iris_upload_preview,iris_native::iris_activate_preview,iris_native::iris_discard_preview,iris_native::iris_begin_panorama,iris_native::iris_cancel_panorama,iris_native::iris_panorama_hits,iris_native::iris_capture_batch,iris_native::iris_panorama_page,iris_native::iris_end_capture,iris_native::iris_draw,iris_native::iris_preview_buffer,iris_native::iris_report,iris_native::iris_release_gpu,read_asset,open_pack_folder,open_project_folder,open_reference_link,clipboard::workbench_clipboard,workbench::switch_project,workbench::workbench_heartbeat,workbench::workbench_poll,workbench::workbench_complete,workbench::workbench_call,workbench::workbench_show,workbench::workbench_read_image,workbench::workbench_window_action]).run(context).expect("TerraWeave startup failed");
 }
 #[cfg(test)]mod tests{
  use super::*;
